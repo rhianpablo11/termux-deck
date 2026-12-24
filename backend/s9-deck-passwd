@@ -1,0 +1,203 @@
+#!/data/data/com.termux/files/usr/bin/python3
+"""CLI para alterar/criar usuário e senha do Termux Deck diretamente no Termux."""
+
+import argparse
+import getpass
+import hashlib
+import json
+import os
+import re
+import secrets
+import sys
+import tempfile
+from pathlib import Path
+
+AUTH_FILE = Path(os.environ.get("S9_DECK_DIR", "~/.s9-deck")).expanduser() / "auth.json"
+ITERATIONS = 120_000
+USERNAME_RE = re.compile(r"^[a-zA-Z0-9._-]{2,32}$")
+
+ALL_ADMIN_PERMISSIONS = {
+    "dashboard": True,
+    "services": True,
+    "cinema": True,
+    "downloader": True,
+    "torrents": True,
+    "files": True,
+    "files_scope": "full",
+    "files_root": None,
+    "terminal": True,
+    "logs": True,
+    "vault": True,
+    "system": True,
+}
+
+DEFAULT_USER_PERMISSIONS = {
+    "dashboard": True,
+    "services": False,
+    "cinema": True,
+    "downloader": False,
+    "torrents": False,
+    "files": True,
+    "files_scope": "media",
+    "files_root": None,
+    "terminal": False,
+    "logs": False,
+    "vault": False,
+    "system": False,
+}
+
+
+def hash_password(password: str, salt_hex: str) -> str:
+    return hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), ITERATIONS
+    ).hex()
+
+
+def load_auth_v2() -> dict:
+    if not AUTH_FILE.exists():
+        return {"version": 2, "session_secret": secrets.token_hex(32), "users": {}}
+    try:
+        with AUTH_FILE.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return {"version": 2, "session_secret": secrets.token_hex(32), "users": {}}
+
+    if not isinstance(data, dict):
+        return {"version": 2, "session_secret": secrets.token_hex(32), "users": {}}
+
+    if data.get("version") != 2 or not isinstance(data.get("users"), dict):
+        users = {}
+        pw_hash = data.get("password_hash") or data.get("pin_hash") or ""
+        salt = data.get("salt") or ""
+        uname = (data.get("username") or "admin").strip()
+        if pw_hash and salt and uname:
+            users[uname.lower()] = {
+                "username": uname,
+                "role": "admin",
+                "salt": salt,
+                "password_hash": pw_hash,
+                "permissions": dict(ALL_ADMIN_PERMISSIONS),
+            }
+        return {
+            "version": 2,
+            "session_secret": data.get("session_secret") or secrets.token_hex(32),
+            "users": users,
+        }
+    return data
+
+
+def save_auth(data: dict) -> None:
+    AUTH_FILE.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(AUTH_FILE.parent, 0o700)
+    except OSError:
+        pass
+    fd, tmp_name = tempfile.mkstemp(prefix=".auth.json.", dir=str(AUTH_FILE.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, AUTH_FILE)
+        os.chmod(AUTH_FILE, 0o600)
+    except Exception:
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        raise
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Alterar senha ou criar usuários do painel Termux Deck."
+    )
+    parser.add_argument("--user", "-u", dest="user", help="Nome do usuário alvo.")
+    parser.add_argument(
+        "--create",
+        action="store_true",
+        help="Criar um novo usuário se ainda não existir.",
+    )
+    parser.add_argument(
+        "--admin",
+        action="store_true",
+        help="Com --create, definir o novo usuário como administrador.",
+    )
+    args = parser.parse_args()
+
+    data = load_auth_v2()
+    users = data["users"]
+    if users:
+        names = ", ".join(f"{u['username']} ({u.get('role', 'user')})" for u in users.values())
+        print(f"Usuários existentes: {names}")
+
+    default_user = "admin"
+    if users:
+        for u in users.values():
+            if u.get("role") == "admin":
+                default_user = u["username"]
+                break
+
+    if args.user is not None:
+        target = args.user.strip()
+    else:
+        entered = input(f"Usuário [Enter para '{default_user}']: ").strip()
+        target = entered or default_user
+
+    if not USERNAME_RE.match(target):
+        print(
+            "ERRO: Usuário deve ter 2–32 caracteres (letras, números, '.', '_' ou '-').",
+            file=sys.stderr,
+        )
+        return 1
+
+    key = target.lower()
+    exists = key in users
+    if not exists and not args.create and users:
+        resp = input(f"Usuário '{target}' não existe. Deseja criar como admin? [s/N]: ").strip().lower()
+        if resp not in ("s", "sim", "y", "yes"):
+            print("Cancelado.")
+            return 1
+        make_admin = True
+    else:
+        make_admin = args.admin or not users
+
+    try:
+        pw1 = getpass.getpass(f"Nova senha para '{target}': ")
+        if len(pw1) < 4:
+            print("ERRO: A senha deve ter pelo menos 4 caracteres.", file=sys.stderr)
+            return 1
+        pw2 = getpass.getpass("Confirmar nova senha: ")
+    except (KeyboardInterrupt, EOFError):
+        print("\nOperação cancelada.")
+        return 1
+
+    if pw1 != pw2:
+        print("ERRO: As senhas não coincidem.", file=sys.stderr)
+        return 1
+
+    salt_hex = secrets.token_hex(16)
+    if exists:
+        users[key]["salt"] = salt_hex
+        users[key]["password_hash"] = hash_password(pw1, salt_hex)
+    else:
+        role = "admin" if make_admin else "user"
+        users[key] = {
+            "username": target,
+            "role": role,
+            "salt": salt_hex,
+            "password_hash": hash_password(pw1, salt_hex),
+            "permissions": dict(ALL_ADMIN_PERMISSIONS if role == "admin" else DEFAULT_USER_PERMISSIONS),
+        }
+
+    data["session_secret"] = secrets.token_hex(32)
+    save_auth(data)
+    print(f"Credenciais de '{target}' salvas! Sessões antigas foram desconectadas.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

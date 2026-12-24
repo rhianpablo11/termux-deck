@@ -1,0 +1,1367 @@
+import { DragEvent, FormEvent, TouchEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowUp,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Download,
+  Eye,
+  EyeOff,
+  File as FileIcon,
+  FileCode,
+  FilePlus,
+  FileText,
+  Film,
+  Folder,
+  FolderInput,
+  FolderPlus,
+  Image as ImageIcon,
+  Lock,
+  Music,
+  Pencil,
+  RefreshCw,
+  Save,
+  Search,
+  ShieldCheck,
+  Trash2,
+  Unlock,
+  Upload,
+  X,
+} from 'lucide-react';
+import { api, ApiError } from '../lib/api';
+import { copyToClipboard, formatBytes } from '../lib/format';
+import type { FileBookmark, FileEntry, NavTab, VaultStatus } from '../lib/types';
+
+interface Props {
+  initialPath?: string | null;
+  canVault?: boolean;
+  onOpenTab?: (tab: NavTab) => void;
+  onAuthRequired: () => void;
+  onNotify: (type: 'ok' | 'err', text: string) => void;
+}
+
+const VIDEO_EXTS = /\.(mp4|mkv|avi|mov|webm|m4v|wmv|flv)$/i;
+const SUB_EXTS = /\.(srt|vtt|ass|sub)$/i;
+
+function EntryIcon({ entry }: { entry: FileEntry }) {
+  if (entry.is_dir) return <Folder className="h-5 w-5 text-amber-400 shrink-0" />;
+  if (entry.is_image) return <ImageIcon className="h-5 w-5 text-sky-400 shrink-0" />;
+  if (entry.is_video || VIDEO_EXTS.test(entry.name)) return <Film className="h-5 w-5 text-emerald-400 shrink-0" />;
+  if (entry.is_audio) return <Music className="h-5 w-5 text-pink-400 shrink-0" />;
+  if (SUB_EXTS.test(entry.name)) return <FileText className="h-5 w-5 text-violet-400 shrink-0" />;
+  if (entry.editable) return <FileCode className="h-5 w-5 text-zinc-300 shrink-0" />;
+  return <FileIcon className="h-5 w-5 text-zinc-500 shrink-0" />;
+}
+
+function formatDate(ts: number): string {
+  try {
+    return new Date(ts * 1000).toLocaleString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '—';
+  }
+}
+
+export function FilesView({
+  initialPath,
+  canVault = false,
+  onOpenTab,
+  onAuthRequired,
+  onNotify,
+}: Props) {
+  const [bookmarks, setBookmarks] = useState<FileBookmark[]>([]);
+  const [currentPath, setCurrentPath] = useState<string>('');
+  const [parentPath, setParentPath] = useState<string | null>(null);
+  const [entries, setEntries] = useState<FileEntry[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [showHidden, setShowHidden] = useState(false);
+  const [search, setSearch] = useState('');
+  const [dragOver, setDragOver] = useState(false);
+  const [uploadState, setUploadState] = useState<{ name: string; pct: number } | null>(null);
+  const [copiedPath, setCopiedPath] = useState(false);
+  const [editingPath, setEditingPath] = useState(false);
+  const [pathInput, setPathInput] = useState('');
+  const [pathSuggestions, setPathSuggestions] = useState<string[]>([]);
+  const breadcrumbRef = useRef<HTMLDivElement>(null);
+  const pathInputRef = useRef<HTMLInputElement>(null);
+
+  // Modals
+  const [mkdirOpen, setMkdirOpen] = useState(false);
+  const [mkdirName, setMkdirName] = useState('');
+  const [newFileOpen, setNewFileOpen] = useState(false);
+  const [newFileName, setNewFileName] = useState('');
+  const [moving, setMoving] = useState<FileEntry | null>(null);
+  const [moveDest, setMoveDest] = useState('');
+  const [editing, setEditing] = useState<{ path: string; name: string; content: string } | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [activeMediaPath, setActiveMediaPath] = useState<string | null>(null);
+  const [videoError, setVideoError] = useState(false);
+  const touchStartX = useRef<number | null>(null);
+
+  // Enviar para o Cofre
+  const [vaultTarget, setVaultTarget] = useState<FileEntry | null>(null);
+  const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
+  const [vaultLoading, setVaultLoading] = useState(false);
+  const [vaultUnlockPw, setVaultUnlockPw] = useState('');
+  const [vaultUnlockErr, setVaultUnlockErr] = useState('');
+  const [vaultUnlockBusy, setVaultUnlockBusy] = useState(false);
+  const [vaultMode, setVaultMode] = useState<'open' | 'encrypted'>('open');
+  const [vaultOpenDirs, setVaultOpenDirs] = useState<string[]>(['']);
+  const [vaultSubpath, setVaultSubpath] = useState('');
+  const [vaultDeleteOrig, setVaultDeleteOrig] = useState(true);
+  const [vaultSendBusy, setVaultSendBusy] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleError = useCallback(
+    (err: unknown) => {
+      if (err instanceof ApiError && err.status === 401) {
+        onAuthRequired();
+        return;
+      }
+      onNotify('err', err instanceof Error ? err.message : 'Erro no gerenciador de arquivos.');
+    },
+    [onAuthRequired, onNotify]
+  );
+
+  const loadDir = useCallback(
+    async (targetPath?: string, hiddenOverride?: boolean) => {
+      setLoading(true);
+      try {
+        const res = await api.listFiles(
+          targetPath,
+          hiddenOverride !== undefined ? hiddenOverride : showHidden
+        );
+        setCurrentPath(res.path);
+        setParentPath(res.parent);
+        setEntries(res.entries);
+      } catch (err) {
+        handleError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [showHidden, handleError]
+  );
+
+  useEffect(() => {
+    api
+      .getBookmarks()
+      .then((bms) => {
+        setBookmarks(bms);
+        if (initialPath) {
+          loadDir(initialPath);
+          return;
+        }
+        const homeBm = bms.find((b) => b.label === 'Home');
+        loadDir(homeBm ? homeBm.path : bms[0]?.path);
+      })
+      .catch(() => loadDir(initialPath || undefined));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialPath]);
+
+  const filteredEntries = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return entries;
+    return entries.filter((e) => e.name.toLowerCase().includes(q));
+  }, [entries, search]);
+
+  const mediaEntries = useMemo(
+    () =>
+      filteredEntries.filter(
+        (e) => !e.is_dir && (e.is_image || e.is_video || e.is_audio)
+      ),
+    [filteredEntries]
+  );
+
+  const activeMediaIndex = useMemo(() => {
+    if (!activeMediaPath) return -1;
+    return mediaEntries.findIndex((e) => e.path === activeMediaPath);
+  }, [activeMediaPath, mediaEntries]);
+
+  const activeMedia = activeMediaIndex >= 0 ? mediaEntries[activeMediaIndex] : null;
+
+  useEffect(() => {
+    setVideoError(false);
+  }, [activeMediaPath]);
+
+  const goPrev = useCallback(() => {
+    if (mediaEntries.length < 2 || activeMediaIndex < 0) return;
+    const prevIdx = (activeMediaIndex - 1 + mediaEntries.length) % mediaEntries.length;
+    setActiveMediaPath(mediaEntries[prevIdx].path);
+  }, [mediaEntries, activeMediaIndex]);
+
+  const goNext = useCallback(() => {
+    if (mediaEntries.length < 2 || activeMediaIndex < 0) return;
+    const nextIdx = (activeMediaIndex + 1) % mediaEntries.length;
+    setActiveMediaPath(mediaEntries[nextIdx].path);
+  }, [mediaEntries, activeMediaIndex]);
+
+  // Navegação por teclado (Esc, ←, →)
+  useEffect(() => {
+    if (!activeMedia) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setActiveMediaPath(null);
+        return;
+      }
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        const videoFocused = document.activeElement?.tagName === 'VIDEO';
+        if (activeMedia.is_video && videoFocused && !e.shiftKey) {
+          return;
+        }
+        e.preventDefault();
+        if (e.key === 'ArrowLeft') goPrev();
+        else goNext();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeMedia, goPrev, goNext]);
+
+  // Pré-carrega imagens adjacentes para navegação instantânea
+  useEffect(() => {
+    if (!activeMedia || mediaEntries.length < 2 || activeMediaIndex < 0) return;
+    const prev = mediaEntries[(activeMediaIndex - 1 + mediaEntries.length) % mediaEntries.length];
+    const next = mediaEntries[(activeMediaIndex + 1) % mediaEntries.length];
+    for (const item of [prev, next]) {
+      if (item && item.is_image) {
+        const img = new Image();
+        img.src = api.downloadUrl(item.path, true);
+      }
+    }
+  }, [activeMedia, mediaEntries, activeMediaIndex]);
+
+  const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    touchStartX.current = e.touches[0]?.clientX ?? null;
+  };
+
+  const handleTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
+    if (touchStartX.current === null || mediaEntries.length < 2) return;
+    const endX = e.changedTouches[0]?.clientX ?? touchStartX.current;
+    const delta = endX - touchStartX.current;
+    touchStartX.current = null;
+    if (Math.abs(delta) >= 50) {
+      if (delta > 0) goPrev();
+      else goNext();
+    }
+  };
+
+  const homePath = useMemo(
+    () => bookmarks.find((b) => b.label === 'Home')?.path || null,
+    [bookmarks]
+  );
+
+  const breadcrumbs = useMemo(() => {
+    if (!currentPath) return [];
+    if (homePath && (currentPath === homePath || currentPath.startsWith(`${homePath}/`))) {
+      const items: { label: string; path: string }[] = [{ label: '~', path: homePath }];
+      const rel = currentPath.slice(homePath.length).replace(/^\/+/, '');
+      if (rel) {
+        let acc = homePath;
+        for (const part of rel.split('/').filter(Boolean)) {
+          acc += '/' + part;
+          items.push({ label: part, path: acc });
+        }
+      }
+      return items;
+    }
+    const parts = currentPath.split('/').filter(Boolean);
+    const items: { label: string; path: string }[] = [{ label: '/', path: '/' }];
+    let acc = '';
+    for (const part of parts) {
+      acc += '/' + part;
+      items.push({ label: part, path: acc });
+    }
+    return items;
+  }, [currentPath, homePath]);
+
+  useEffect(() => {
+    if (breadcrumbRef.current && !editingPath) {
+      breadcrumbRef.current.scrollLeft = breadcrumbRef.current.scrollWidth;
+    }
+  }, [currentPath, editingPath]);
+
+  useEffect(() => {
+    if (!editingPath) {
+      setPathSuggestions([]);
+      return;
+    }
+    const t = setTimeout(() => {
+      api
+        .suggestDirs(pathInput, 10)
+        .then(setPathSuggestions)
+        .catch(() => setPathSuggestions([]));
+    }, 180);
+    return () => clearTimeout(t);
+  }, [editingPath, pathInput]);
+
+  const handleCopyPath = async () => {
+    if (!currentPath) return;
+    const ok = await copyToClipboard(currentPath);
+    if (ok) {
+      setCopiedPath(true);
+      onNotify('ok', 'Caminho copiado!');
+      setTimeout(() => setCopiedPath(false), 1800);
+    } else {
+      onNotify('err', 'Não foi possível copiar o caminho.');
+    }
+  };
+
+  const startEditPath = () => {
+    setPathInput(currentPath || '/');
+    setEditingPath(true);
+    setTimeout(() => {
+      pathInputRef.current?.focus();
+      pathInputRef.current?.select();
+    }, 0);
+  };
+
+  const submitPathJump = (target?: string) => {
+    const dest = (target ?? pathInput).trim();
+    if (!dest) {
+      setEditingPath(false);
+      return;
+    }
+    setEditingPath(false);
+    setSearch('');
+    loadDir(dest);
+  };
+
+  const handleUploadFiles = async (files: FileList | File[]) => {
+    const list = Array.from(files);
+    if (!list.length || !currentPath) return;
+    for (const file of list) {
+      setUploadState({ name: file.name, pct: 0 });
+      try {
+        await api.uploadFileWithProgress(currentPath, file, (pct) => {
+          setUploadState({ name: file.name, pct });
+        });
+        onNotify('ok', `Upload concluído: ${file.name}`);
+      } catch (err) {
+        handleError(err);
+        break;
+      }
+    }
+    setUploadState(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    loadDir(currentPath);
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    if (e.dataTransfer.files?.length) {
+      handleUploadFiles(e.dataTransfer.files);
+    }
+  };
+
+  const handleOpenEntry = async (entry: FileEntry) => {
+    if (entry.is_dir) {
+      loadDir(entry.path);
+      setSearch('');
+      return;
+    }
+    if (entry.is_image || entry.is_video || entry.is_audio) {
+      setActiveMediaPath(entry.path);
+      return;
+    }
+    if (entry.editable) {
+      try {
+        const res = await api.readFileContent(entry.path);
+        setEditing({ path: res.path, name: res.name, content: res.content });
+      } catch (err) {
+        handleError(err);
+      }
+      return;
+    }
+    window.open(api.downloadUrl(entry.path), '_blank');
+  };
+
+  const handleCreateDir = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!mkdirName.trim()) return;
+    try {
+      await api.mkdir(currentPath, mkdirName.trim());
+      setMkdirName('');
+      setMkdirOpen(false);
+      onNotify('ok', 'Pasta criada.');
+      loadDir(currentPath);
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleCreateFile = async (e: FormEvent) => {
+    e.preventDefault();
+    const name = newFileName.trim();
+    if (!name || name.includes('/')) return;
+    const full = currentPath.endsWith('/') ? `${currentPath}${name}` : `${currentPath}/${name}`;
+    try {
+      await api.saveFileContent(full, '');
+      setNewFileName('');
+      setNewFileOpen(false);
+      onNotify('ok', 'Arquivo criado.');
+      loadDir(currentPath);
+      setEditing({ path: full, name, content: '' });
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleMove = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!moving || !moveDest.trim()) return;
+    try {
+      await api.moveFile(moving.path, moveDest.trim());
+      setMoving(null);
+      onNotify('ok', 'Item movido/renomeado.');
+      loadDir(currentPath);
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleDelete = async (entry: FileEntry) => {
+    const label = entry.is_dir ? `a pasta '${entry.name}' e todo o conteúdo` : `'${entry.name}'`;
+    if (!window.confirm(`Tem certeza que deseja excluir ${label}?`)) return;
+    try {
+      await api.deleteFile(entry.path);
+      onNotify('ok', `Excluído: ${entry.name}`);
+      loadDir(currentPath);
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleSaveEdit = async () => {
+    if (!editing) return;
+    setSavingEdit(true);
+    try {
+      await api.saveFileContent(editing.path, editing.content);
+      onNotify('ok', `Salvo: ${editing.name}`);
+      setEditing(null);
+      loadDir(currentPath);
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const openSendToVaultModal = async (entry: FileEntry) => {
+    setVaultTarget(entry);
+    setVaultMode('open');
+    setVaultSubpath('');
+    setVaultDeleteOrig(true);
+    setVaultUnlockPw('');
+    setVaultUnlockErr('');
+    setVaultLoading(true);
+    try {
+      const st = await api.vaultStatus();
+      setVaultStatus(st);
+      if (st.unlocked) {
+        const dirs = await api.vaultOpenDirs().catch(() => ['']);
+        setVaultOpenDirs(dirs);
+      }
+    } catch (err) {
+      handleError(err);
+      setVaultTarget(null);
+    } finally {
+      setVaultLoading(false);
+    }
+  };
+
+  const handleVaultInlineUnlock = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!vaultUnlockPw) return;
+    setVaultUnlockErr('');
+    setVaultUnlockBusy(true);
+    try {
+      const st = await api.vaultUnlock(vaultUnlockPw);
+      setVaultStatus(st);
+      setVaultUnlockPw('');
+      const dirs = await api.vaultOpenDirs().catch(() => ['']);
+      setVaultOpenDirs(dirs);
+    } catch (err) {
+      setVaultUnlockErr(err instanceof Error ? err.message : 'Senha incorreta.');
+    } finally {
+      setVaultUnlockBusy(false);
+    }
+  };
+
+  const handleConfirmSendToVault = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!vaultTarget) return;
+    setVaultSendBusy(true);
+    try {
+      await api.vaultImportFromServer({
+        source_path: vaultTarget.path,
+        target_mode: vaultTarget.is_dir ? 'open' : vaultMode,
+        dest_rel_dir: vaultMode === 'open' || vaultTarget.is_dir ? vaultSubpath : '',
+        delete_original: vaultDeleteOrig,
+      });
+      onNotify(
+        'ok',
+        vaultDeleteOrig
+          ? `Movido para o Cofre: ${vaultTarget.name}`
+          : `Copiado para o Cofre: ${vaultTarget.name}`
+      );
+      setVaultTarget(null);
+      loadDir(currentPath);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 423) {
+        setVaultStatus((prev) => (prev ? { ...prev, unlocked: false } : prev));
+        setVaultUnlockErr(err.message || 'Cofre trancado.');
+      } else {
+        handleError(err);
+      }
+    } finally {
+      setVaultSendBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="space-y-4"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragOver(true);
+      }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={handleDrop}
+    >
+      {/* Bookmarks */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {bookmarks.map((bm) => {
+          const active = currentPath === bm.path;
+          return (
+            <button
+              key={bm.path}
+              type="button"
+              onClick={() => {
+                setSearch('');
+                loadDir(bm.path);
+              }}
+              className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                active
+                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                  : 'bg-white/[0.04] border-white/[0.08] text-zinc-300 hover:bg-white/[0.08]'
+              }`}
+            >
+              {bm.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Toolbar */}
+      <div className="glass-card p-3 sm:p-4 space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={!parentPath}
+            onClick={() => parentPath && loadDir(parentPath)}
+            className="btn-secondary py-2 px-2.5 text-xs"
+            title="Pasta acima"
+          >
+            <ArrowUp className="h-3.5 w-3.5" />
+          </button>
+
+          {editingPath ? (
+            <div className="relative flex-1 min-w-[200px]">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  submitPathJump();
+                }}
+              >
+                <input
+                  ref={pathInputRef}
+                  className="input-dark py-1.5 px-3 font-mono text-xs"
+                  value={pathInput}
+                  onChange={(e) => setPathInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setEditingPath(false);
+                    }
+                  }}
+                  onBlur={() => setTimeout(() => setEditingPath(false), 180)}
+                  placeholder="/caminho/para/pasta"
+                />
+              </form>
+              {pathSuggestions.length > 0 && (
+                <div className="absolute left-0 right-0 z-30 mt-1 max-h-48 overflow-y-auto rounded-xl border border-white/[0.1] bg-[#0B0E15]/95 p-1 shadow-xl backdrop-blur-xl">
+                  {pathSuggestions.map((dir) => (
+                    <button
+                      key={dir}
+                      type="button"
+                      onMouseDown={(ev) => {
+                        ev.preventDefault();
+                        submitPathJump(dir);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-[11px] text-zinc-200 hover:bg-emerald-500/15 hover:text-emerald-200"
+                    >
+                      <Folder className="h-3 w-3 shrink-0 text-amber-400" />
+                      <span className="truncate">{dir}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div
+              ref={breadcrumbRef}
+              onDoubleClick={startEditPath}
+              title="Duplo clique para digitar um caminho"
+              className="flex flex-1 min-w-[200px] items-center gap-0.5 overflow-x-auto rounded-xl bg-[#0A0C12] border border-white/[0.07] px-2.5 py-1.5 font-mono text-xs"
+            >
+              {breadcrumbs.map((b, i) => (
+                <div key={b.path} className="flex items-center shrink-0">
+                  {i > 0 && (i > 1 || b.label !== '~') && breadcrumbs[0]?.label === '~' && (
+                    <ChevronRight className="h-3 w-3 text-zinc-600 mx-0.5" />
+                  )}
+                  {i > 1 && breadcrumbs[0]?.label !== '~' && (
+                    <ChevronRight className="h-3 w-3 text-zinc-600 mx-0.5" />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => loadDir(b.path)}
+                    className={`rounded px-1.5 py-0.5 transition ${
+                      i === breadcrumbs.length - 1
+                        ? 'text-emerald-300 font-medium'
+                        : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
+                    }`}
+                  >
+                    {b.label}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={editingPath ? () => submitPathJump() : startEditPath}
+            className={`btn-secondary py-2 px-2.5 text-xs ${
+              editingPath ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300' : ''
+            }`}
+            title={editingPath ? 'Ir para o caminho' : 'Digitar / ir para caminho'}
+          >
+            {editingPath ? <Check className="h-3.5 w-3.5" /> : <Pencil className="h-3.5 w-3.5" />}
+          </button>
+
+          <button
+            type="button"
+            disabled={!currentPath}
+            onClick={handleCopyPath}
+            className={`btn-secondary py-2 px-2.5 text-xs ${
+              copiedPath ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300' : ''
+            }`}
+            title="Copiar caminho completo"
+          >
+            {copiedPath ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => loadDir(currentPath)}
+            className="btn-secondary py-2 px-2.5 text-xs"
+            title="Atualizar"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[160px]">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+            <input
+              className="input-dark pl-8 py-1.5 text-xs"
+              placeholder="Filtrar nesta pasta..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              const next = !showHidden;
+              setShowHidden(next);
+              loadDir(currentPath, next);
+            }}
+            className={`btn-secondary py-1.5 px-2.5 text-xs ${
+              showHidden ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300' : ''
+            }`}
+            title="Mostrar arquivos ocultos"
+          >
+            {showHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMkdirOpen(true)}
+            className="btn-secondary py-1.5 px-3 text-xs"
+          >
+            <FolderPlus className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Nova Pasta</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setNewFileOpen(true)}
+            className="btn-secondary py-1.5 px-3 text-xs"
+          >
+            <FilePlus className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Novo Arquivo</span>
+          </button>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => e.target.files && handleUploadFiles(e.target.files)}
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="btn-primary py-1.5 px-3 text-xs"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            Upload
+          </button>
+        </div>
+
+        {uploadState && (
+          <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 p-3">
+            <div className="flex items-center justify-between text-xs text-emerald-200 mb-1.5">
+              <span className="truncate font-medium">Enviando {uploadState.name}...</span>
+              <span className="font-mono ml-2">{uploadState.pct}%</span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+              <div
+                className="h-full rounded-full bg-emerald-400 transition-all"
+                style={{ width: `${uploadState.pct}%` }}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Lista de arquivos */}
+      <div
+        className={`glass-card overflow-hidden transition ${
+          dragOver ? 'ring-2 ring-emerald-400 bg-emerald-500/5' : ''
+        }`}
+      >
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-white/[0.07] bg-white/[0.02] text-[11px] uppercase tracking-wider text-zinc-500">
+              <tr>
+                <th className="px-4 py-3 font-medium">Nome</th>
+                <th className="hidden sm:table-cell px-4 py-3 font-medium w-28">Tamanho</th>
+                <th className="hidden md:table-cell px-4 py-3 font-medium w-36">Modificado</th>
+                <th className="px-4 py-3 font-medium text-right w-40">Ações</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/[0.05]">
+              {filteredEntries.map((entry) => (
+                <tr
+                  key={entry.path}
+                  className="transition hover:bg-white/[0.03]"
+                >
+                  <td className="px-4 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEntry(entry)}
+                      className="flex items-center gap-2.5 text-left min-w-0 max-w-[440px] group"
+                    >
+                      <EntryIcon entry={entry} />
+                      <span className="truncate text-[13px] text-zinc-200 group-hover:text-emerald-300">
+                        {entry.name}
+                      </span>
+                    </button>
+                  </td>
+                  <td className="hidden sm:table-cell px-4 py-2.5 font-mono text-zinc-400">
+                    {entry.is_dir ? '—' : formatBytes(entry.size)}
+                  </td>
+                  <td className="hidden md:table-cell px-4 py-2.5 text-zinc-500">
+                    {formatDate(entry.modified)}
+                  </td>
+                  <td className="px-4 py-2.5">
+                    <div className="flex items-center justify-end gap-1">
+                      {!entry.is_dir && (
+                        <a
+                          href={api.downloadUrl(entry.path)}
+                          className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                          title="Download"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                        </a>
+                      )}
+                      {!entry.protected && (
+                        <>
+                          {canVault && (
+                            <button
+                              type="button"
+                              onClick={() => openSendToVaultModal(entry)}
+                              className="rounded-lg p-1.5 text-amber-300 hover:bg-amber-500/15"
+                              title="Enviar para o Cofre Seguro"
+                            >
+                              <Lock className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMoving(entry);
+                              setMoveDest(entry.path);
+                            }}
+                            className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                            title="Renomear / Mover"
+                          >
+                            <FolderInput className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(entry)}
+                            className="rounded-lg p-1.5 text-zinc-400 hover:bg-red-500/15 hover:text-red-300"
+                            title="Excluir"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {filteredEntries.length === 0 && (
+                <tr>
+                  <td colSpan={4} className="px-4 py-12 text-center text-zinc-500">
+                    {loading
+                      ? 'Carregando pasta...'
+                      : dragOver
+                      ? 'Solte os arquivos aqui para fazer upload!'
+                      : 'Pasta vazia.'}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Modal Nova Pasta */}
+      {mkdirOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <form onSubmit={handleCreateDir} className="glass-card w-full max-w-sm p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-zinc-100">Nova Pasta</h3>
+              <button type="button" onClick={() => setMkdirOpen(false)} className="text-zinc-400 hover:text-zinc-100">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <input
+              autoFocus
+              className="input-dark"
+              placeholder="Nome da pasta"
+              value={mkdirName}
+              onChange={(e) => setMkdirName(e.target.value)}
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setMkdirOpen(false)} className="btn-secondary text-xs">
+                Cancelar
+              </button>
+              <button type="submit" className="btn-primary text-xs">
+                Criar
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Novo Arquivo */}
+      {newFileOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <form onSubmit={handleCreateFile} className="glass-card w-full max-w-sm p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-zinc-100">Novo Arquivo</h3>
+              <button type="button" onClick={() => setNewFileOpen(false)} className="text-zinc-400 hover:text-zinc-100">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <input
+              autoFocus
+              className="input-dark font-mono text-xs"
+              placeholder="exemplo.txt"
+              value={newFileName}
+              onChange={(e) => setNewFileName(e.target.value)}
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setNewFileOpen(false)} className="btn-secondary text-xs">
+                Cancelar
+              </button>
+              <button type="submit" className="btn-primary text-xs">
+                Criar e Editar
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Mover / Renomear */}
+      {moving && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <form onSubmit={handleMove} className="glass-card w-full max-w-lg p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-zinc-100">
+                Renomear / Mover: {moving.name}
+              </h3>
+              <button type="button" onClick={() => setMoving(null)} className="text-zinc-400 hover:text-zinc-100">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-zinc-400">
+                Caminho completo de destino (ou pasta existente)
+              </label>
+              <input
+                autoFocus
+                className="input-dark font-mono text-xs"
+                value={moveDest}
+                onChange={(e) => setMoveDest(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {bookmarks
+                .filter((b) => ['Filmes', 'Séries', 'Mídia', 'Downloads'].includes(b.label))
+                .map((b) => (
+                  <button
+                    key={b.path}
+                    type="button"
+                    onClick={() => setMoveDest(`${b.path}/${moving.name}`)}
+                    className="rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-white/[0.09]"
+                  >
+                    → {b.label}
+                  </button>
+                ))}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setMoving(null)} className="btn-secondary text-xs">
+                Cancelar
+              </button>
+              <button type="submit" className="btn-primary text-xs">
+                Confirmar
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Enviar para o Cofre Seguro */}
+      {vaultTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+          <div className="glass-card w-full max-w-md p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                <Lock className="h-4 w-4 text-amber-300" />
+                Enviar para o Cofre Seguro
+              </h3>
+              <button
+                type="button"
+                onClick={() => setVaultTarget(null)}
+                className="text-zinc-400 hover:text-zinc-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-[#0A0C12] border border-white/[0.06] px-3 py-2 text-xs text-zinc-300 truncate flex items-center gap-2">
+              <EntryIcon entry={vaultTarget} />
+              <span className="truncate">{vaultTarget.name}</span>
+            </div>
+
+            {vaultLoading ? (
+              <div className="py-4 text-center text-xs text-zinc-400">
+                Verificando status do Cofre...
+              </div>
+            ) : !vaultStatus?.configured ? (
+              <div className="space-y-3">
+                <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 p-3 text-xs text-amber-200">
+                  O Cofre Seguro ainda não foi configurado. Defina uma senha primeiro na aba Cofre.
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setVaultTarget(null)}
+                    className="btn-secondary text-xs"
+                  >
+                    Fechar
+                  </button>
+                  {onOpenTab && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVaultTarget(null);
+                        onOpenTab('vault');
+                      }}
+                      className="btn-primary text-xs"
+                    >
+                      Configurar Cofre
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : !vaultStatus.unlocked ? (
+              <form onSubmit={handleVaultInlineUnlock} className="space-y-3">
+                <p className="text-xs text-zinc-400">
+                  Cofre trancado. Digite a senha do Cofre para destrancar sem sair desta pasta:
+                </p>
+                <input
+                  type="password"
+                  autoFocus
+                  className="input-dark"
+                  placeholder="Senha do Cofre"
+                  value={vaultUnlockPw}
+                  onChange={(e) => setVaultUnlockPw(e.target.value)}
+                />
+                {vaultUnlockErr && (
+                  <div className="rounded-xl bg-red-500/10 border border-red-500/25 px-3 py-2 text-xs text-red-300">
+                    {vaultUnlockErr}
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  {onOpenTab ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVaultTarget(null);
+                        onOpenTab('vault');
+                      }}
+                      className="text-[11px] text-amber-300 hover:underline"
+                    >
+                      Abrir aba Cofre
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setVaultTarget(null)}
+                      className="btn-secondary text-xs"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={vaultUnlockBusy || !vaultUnlockPw}
+                      className="btn-primary text-xs"
+                    >
+                      <Unlock className="h-3.5 w-3.5" />
+                      {vaultUnlockBusy ? 'Abrindo...' : 'Destrancar'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={handleConfirmSendToVault} className="space-y-3.5">
+                <div className="space-y-1.5">
+                  <div className="text-[11px] text-zinc-400">Espaço de destino</div>
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setVaultMode('open')}
+                      className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 font-medium transition ${
+                        vaultMode === 'open' || vaultTarget.is_dir
+                          ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                          : 'bg-white/[0.03] border-white/[0.08] text-zinc-400'
+                      }`}
+                    >
+                      <Lock className="h-3.5 w-3.5" />
+                      Isolado (A)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={vaultTarget.is_dir}
+                      onClick={() => setVaultMode('encrypted')}
+                      className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 font-medium transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                        !vaultTarget.is_dir && vaultMode === 'encrypted'
+                          ? 'bg-amber-500/15 border-amber-500/35 text-amber-200'
+                          : 'bg-white/[0.03] border-white/[0.08] text-zinc-400'
+                      }`}
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      AES-256 (B)
+                    </button>
+                  </div>
+                  {vaultTarget.is_dir && (
+                    <p className="text-[10px] text-zinc-500">
+                      Pastas só podem ser enviadas para o Espaço Isolado (Opção A).
+                    </p>
+                  )}
+                </div>
+
+                {(vaultMode === 'open' || vaultTarget.is_dir) && (
+                  <div>
+                    <label className="mb-1 block text-[11px] text-zinc-400">
+                      Subpasta no Espaço Isolado
+                    </label>
+                    <select
+                      className="input-dark font-mono text-xs"
+                      value={vaultSubpath}
+                      onChange={(e) => setVaultSubpath(e.target.value)}
+                    >
+                      {vaultOpenDirs.map((d) => (
+                        <option key={d || '/'} value={d}>
+                          {d ? `/${d}` : '/ (Raiz do Espaço Isolado)'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <div className="text-[11px] text-zinc-400">Ação</div>
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setVaultDeleteOrig(true)}
+                      className={`rounded-xl border px-3 py-2 font-medium transition ${
+                        vaultDeleteOrig
+                          ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                          : 'bg-white/[0.03] border-white/[0.08] text-zinc-400'
+                      }`}
+                    >
+                      Mover (apagar original)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVaultDeleteOrig(false)}
+                      className={`rounded-xl border px-3 py-2 font-medium transition ${
+                        !vaultDeleteOrig
+                          ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                          : 'bg-white/[0.03] border-white/[0.08] text-zinc-400'
+                      }`}
+                    >
+                      Copiar (manter ambos)
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setVaultTarget(null)}
+                    className="btn-secondary text-xs"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={vaultSendBusy}
+                    className="btn-primary text-xs"
+                  >
+                    {vaultSendBusy
+                      ? 'Processando...'
+                      : vaultDeleteOrig
+                      ? 'Mover para o Cofre'
+                      : 'Copiar para o Cofre'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal Editor de Texto */}
+      {editing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+          <div className="glass-card flex h-[80vh] w-full max-w-4xl flex-col p-5">
+            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
+              <div className="min-w-0">
+                <h3 className="truncate text-sm font-semibold text-zinc-100">{editing.name}</h3>
+                <p className="truncate font-mono text-[11px] text-zinc-500">{editing.path}</p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={savingEdit}
+                  onClick={handleSaveEdit}
+                  className="btn-primary py-1.5 px-3 text-xs"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {savingEdit ? 'Salvando...' : 'Salvar'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditing(null)}
+                  className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <textarea
+              className="mt-3 flex-1 w-full resize-none rounded-xl bg-[#06070B] border border-white/[0.08] p-4 font-mono text-xs leading-relaxed text-zinc-200 outline-none focus:border-emerald-500/50"
+              value={editing.content}
+              onChange={(e) => setEditing({ ...editing, content: e.target.value })}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Modal Lightbox de Mídia (Imagem, Vídeo, Áudio) */}
+      {activeMedia && (
+        <div
+          className="preserve-dark fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-md p-3 sm:p-6"
+          onClick={() => setActiveMediaPath(null)}
+        >
+          {mediaEntries.length > 1 && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  goPrev();
+                }}
+                aria-label="Anterior"
+                className="fixed left-2 sm:left-5 top-1/2 -translate-y-1/2 z-50 flex h-11 w-11 items-center justify-center rounded-full border border-white/[0.15] bg-black/60 text-zinc-100 backdrop-blur-md transition hover:bg-white/15 active:scale-95"
+              >
+                <ChevronLeft className="h-6 w-6" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  goNext();
+                }}
+                aria-label="Próximo"
+                className="fixed right-2 sm:right-5 top-1/2 -translate-y-1/2 z-50 flex h-11 w-11 items-center justify-center rounded-full border border-white/[0.15] bg-black/60 text-zinc-100 backdrop-blur-md transition hover:bg-white/15 active:scale-95"
+              >
+                <ChevronRight className="h-6 w-6" />
+              </button>
+            </>
+          )}
+
+          <div
+            className="glass-card relative w-full max-w-5xl max-h-[92vh] overflow-hidden p-4 flex flex-col gap-3"
+            onClick={(e) => e.stopPropagation()}
+            onTouchStart={handleTouchStart}
+            onTouchEnd={handleTouchEnd}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0 flex items-center gap-2.5">
+                <EntryIcon entry={activeMedia} />
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-medium text-zinc-100">
+                    {activeMedia.name}
+                  </div>
+                  <div className="text-[11px] text-zinc-400 font-mono">
+                    {activeMediaIndex + 1} / {mediaEntries.length} · {formatBytes(activeMedia.size)}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={api.downloadUrl(activeMedia.path)}
+                  className="btn-secondary py-1.5 px-3 text-xs"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Baixar</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setActiveMediaPath(null)}
+                  className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                  title="Fechar (Esc)"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-center min-h-[240px]">
+              {activeMedia.is_image && (
+                <img
+                  key={activeMedia.path}
+                  src={api.downloadUrl(activeMedia.path, true)}
+                  alt={activeMedia.name}
+                  className="max-h-[75vh] max-w-full rounded-xl object-contain select-none"
+                />
+              )}
+
+              {activeMedia.is_video && !videoError && (
+                <video
+                  key={activeMedia.path}
+                  src={api.downloadUrl(activeMedia.path, true)}
+                  controls
+                  autoPlay
+                  playsInline
+                  onError={() => setVideoError(true)}
+                  className="max-h-[75vh] w-full max-w-4xl rounded-xl bg-black outline-none"
+                />
+              )}
+
+              {activeMedia.is_video && videoError && (
+                <div className="flex flex-col items-center gap-3 rounded-2xl border border-amber-500/25 bg-amber-500/10 p-6 text-center max-w-md">
+                  <Film className="h-10 w-10 text-amber-300" />
+                  <div className="text-sm font-medium text-amber-200">
+                    Codec não suportado pelo navegador
+                  </div>
+                  <p className="text-xs text-amber-100/80">
+                    Arquivos como <span className="font-mono">.mkv</span> com áudio AC3/DTS ou vídeo HEVC podem não tocar direto no navegador. Baixe o arquivo ou assista pelo <strong>Jellyfin</strong> na aba <strong>Cinema</strong> (com transcoding automático).
+                  </p>
+                  <a
+                    href={api.downloadUrl(activeMedia.path)}
+                    className="btn-primary mt-1 py-2 px-4 text-xs"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Baixar vídeo
+                  </a>
+                </div>
+              )}
+
+              {activeMedia.is_audio && (
+                <div className="flex w-full max-w-md flex-col items-center gap-5 rounded-2xl border border-white/[0.08] bg-[#0A0C12]/80 p-8">
+                  <div className="flex h-20 w-20 items-center justify-center rounded-3xl bg-pink-500/15 border border-pink-500/25">
+                    <Music className="h-9 w-9 text-pink-300" />
+                  </div>
+                  <div className="text-center text-sm font-medium text-zinc-100 break-all">
+                    {activeMedia.name}
+                  </div>
+                  <audio
+                    key={activeMedia.path}
+                    src={api.downloadUrl(activeMedia.path, true)}
+                    controls
+                    autoPlay
+                    className="w-full"
+                  />
+                </div>
+              )}
+            </div>
+
+            {mediaEntries.length > 1 && (
+              <div className="text-center text-[11px] text-zinc-500">
+                Use <kbd className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-zinc-300">←</kbd>{' '}
+                <kbd className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-zinc-300">→</kbd>{' '}
+                {activeMedia.is_video ? '(ou Shift+←/→ com foco no vídeo) ' : ''}
+                para navegar · <kbd className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-zinc-300">Esc</kbd> para fechar
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
