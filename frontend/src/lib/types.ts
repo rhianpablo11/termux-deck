@@ -131,6 +131,35 @@ export interface ServiceFormPayload {
   working_dir?: string | null;
 }
 
+export interface DiscoveredProcess {
+  pid: number;
+  name: string;
+  command: string[];
+  memory_mb: number;
+}
+
+export interface ServiceDiscoveryResult {
+  port: number;
+  port_open: boolean;
+  confidence: 'process' | 'http' | 'banner' | 'known_port' | 'none';
+  id: string;
+  name: string;
+  description: string;
+  command: string[];
+  match_pattern: string;
+  match_mode: 'exact' | 'cmdline';
+  protocol: 'http' | 'https' | 'ftp' | 'ssh' | 'tcp';
+  url_path: string;
+  category: string;
+  working_dir?: string | null;
+  pid?: number | null;
+  memory_mb: number;
+  detected_title?: string | null;
+  server_header?: string | null;
+  banner?: string | null;
+  running_processes: DiscoveredProcess[];
+}
+
 export interface LogSource {
   id: string;
   name: string;

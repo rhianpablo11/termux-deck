@@ -1,11 +1,15 @@
 import datetime
 import os
+import re
 import shutil
 import signal
 import socket
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -23,7 +27,35 @@ from .config import (
 from .log_manager import append_log_line, get_log_path, read_tail, rotate_log_if_needed
 
 _IGNORED_NAMES = {"pgrep", "pkill", "ps", "grep"}
+_SHELL_NAMES = {"sh", "bash", "zsh", "dash", "ash", "fish", "login", "su"}
 _STARTING_TIMEOUT = 90.0
+
+_KNOWN_SERVICES: List[Dict[str, Any]] = [
+    {"id": "sshd", "name": "SSH Server", "ports": (8022, 22), "keywords": ("sshd",), "protocol": "ssh", "url_path": "/", "category": "system", "mode": "exact", "pattern": "sshd", "cmd": ["sshd"]},
+    {"id": "transmission", "name": "Transmission", "ports": (9091,), "keywords": ("transmission",), "protocol": "http", "url_path": "/transmission/web/", "category": "media", "mode": "exact", "pattern": "transmission-daemon", "cmd": ["transmission-daemon"]},
+    {"id": "jellyfin", "name": "Jellyfin", "ports": (8096,), "keywords": ("jellyfin",), "protocol": "http", "url_path": "/", "category": "cinema", "mode": "exact", "pattern": "jellyfin", "cmd": []},
+    {"id": "ftp", "name": "FTP (pyftpdlib)", "ports": (2121,), "keywords": ("pyftpdlib",), "protocol": "ftp", "url_path": "/", "category": "storage", "mode": "cmdline", "pattern": "pyftpdlib", "cmd": []},
+    {"id": "syncthing", "name": "Syncthing", "ports": (8384,), "keywords": ("syncthing",), "protocol": "http", "url_path": "/", "category": "storage", "mode": "exact", "pattern": "syncthing", "cmd": ["syncthing", "--no-browser"]},
+    {"id": "navidrome", "name": "Navidrome", "ports": (4533,), "keywords": ("navidrome",), "protocol": "http", "url_path": "/", "category": "media", "mode": "exact", "pattern": "navidrome", "cmd": ["navidrome"]},
+    {"id": "prowlarr", "name": "Prowlarr", "ports": (9696,), "keywords": ("prowlarr",), "protocol": "http", "url_path": "/", "category": "media", "mode": "cmdline", "pattern": "prowlarr", "cmd": []},
+    {"id": "jackett", "name": "Jackett", "ports": (9117,), "keywords": ("jackett",), "protocol": "http", "url_path": "/", "category": "media", "mode": "cmdline", "pattern": "jackett", "cmd": []},
+    {"id": "sonarr", "name": "Sonarr", "ports": (8989,), "keywords": ("sonarr",), "protocol": "http", "url_path": "/", "category": "media", "mode": "cmdline", "pattern": "sonarr", "cmd": []},
+    {"id": "radarr", "name": "Radarr", "ports": (7878,), "keywords": ("radarr",), "protocol": "http", "url_path": "/", "category": "media", "mode": "cmdline", "pattern": "radarr", "cmd": []},
+    {"id": "nginx", "name": "Nginx", "ports": (80, 8080), "keywords": ("nginx",), "protocol": "http", "url_path": "/", "category": "system", "mode": "exact", "pattern": "nginx", "cmd": ["nginx"]},
+    {"id": "caddy", "name": "Caddy", "ports": (2019, 80, 443), "keywords": ("caddy",), "protocol": "http", "url_path": "/", "category": "system", "mode": "exact", "pattern": "caddy", "cmd": ["caddy", "run"]},
+    {"id": "filebrowser", "name": "FileBrowser", "ports": (8080,), "keywords": ("filebrowser",), "protocol": "http", "url_path": "/", "category": "storage", "mode": "exact", "pattern": "filebrowser", "cmd": ["filebrowser"]},
+    {"id": "code-server", "name": "Code Server", "ports": (8080, 8443), "keywords": ("code-server",), "protocol": "http", "url_path": "/", "category": "custom", "mode": "cmdline", "pattern": "code-server", "cmd": ["code-server"]},
+    {"id": "redis", "name": "Redis", "ports": (6379,), "keywords": ("redis-server", "redis"), "protocol": "tcp", "url_path": "/", "category": "system", "mode": "exact", "pattern": "redis-server", "cmd": ["redis-server"]},
+    {"id": "mariadb", "name": "MariaDB / MySQL", "ports": (3306,), "keywords": ("mariadbd", "mysqld"), "protocol": "tcp", "url_path": "/", "category": "system", "mode": "exact", "pattern": "mariadbd", "cmd": ["mariadbd"]},
+    {"id": "postgres", "name": "PostgreSQL", "ports": (5432,), "keywords": ("postgres",), "protocol": "tcp", "url_path": "/", "category": "system", "mode": "exact", "pattern": "postgres", "cmd": ["postgres"]},
+    {"id": "node", "name": "Node.js App", "ports": (3000, 5173), "keywords": ("vite", "next-server", "node"), "protocol": "http", "url_path": "/", "category": "custom", "mode": "cmdline", "pattern": "node", "cmd": []},
+    {"id": "python-web", "name": "Python Web App", "ports": (5000, 8001, 8008), "keywords": ("uvicorn", "gunicorn", "flask", "http.server"), "protocol": "http", "url_path": "/", "category": "custom", "mode": "cmdline", "pattern": "uvicorn", "cmd": []},
+]
+
+
+def _slugify(value: str) -> str:
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", (value or "").strip().lower()).strip("-_")
+    return slug[:48] or "servico"
 
 
 class ProcessManager:
@@ -31,9 +63,11 @@ class ProcessManager:
         self._lock = threading.RLock()
         self._starting_since: Dict[str, float] = {}
         self._last_errors: Dict[str, str] = {}
+        self._snap_ts: float = 0.0
+        self._snap_cache: List[Dict[str, Any]] = []
 
     @staticmethod
-    def is_port_open(port: Optional[int], timeout: float = 0.3) -> bool:
+    def is_port_open(port: Optional[int], timeout: float = 0.15) -> bool:
         if not port:
             return False
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -92,7 +126,10 @@ class ProcessManager:
             url_path = "/" + url_path
         return f"{protocol}://{host}:{port}{url_path}"
 
-    def _snapshot_processes(self) -> List[Dict[str, Any]]:
+    def _snapshot_processes(self, force: bool = False) -> List[Dict[str, Any]]:
+        now = time.monotonic()
+        if not force and self._snap_cache and (now - self._snap_ts) < 1.5:
+            return self._snap_cache
         own_pid = os.getpid()
         procs: List[Dict[str, Any]] = []
         for p in psutil.process_iter(
@@ -117,6 +154,7 @@ class ProcessManager:
                         "pid": pid,
                         "name": name,
                         "cmdline": cmdline,
+                        "cmdline_list": cmdline_list,
                         "rss": rss,
                         "create_time": p.info.get("create_time"),
                         "proc": p,
@@ -124,7 +162,232 @@ class ProcessManager:
                 )
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 continue
+        self._snap_ts = now
+        self._snap_cache = procs
         return procs
+
+    @staticmethod
+    def _probe_http(port: int, use_https: bool = False) -> Dict[str, Any]:
+        scheme = "https" if use_https else "http"
+        url = f"{scheme}://127.0.0.1:{port}/"
+        req = urllib.request.Request(url, headers={"User-Agent": "TermuxDeck-Probe/1.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                server_hdr = (resp.headers.get("Server") or "").strip()
+                final_path = urllib.parse.urlparse(resp.geturl() or url).path or "/"
+                body = resp.read(16384).decode("utf-8", errors="ignore") if "html" in ctype or "xml" in ctype else ""
+                m_title = re.search(r"<title[^>]*>(.*?)</title>", body, re.IGNORECASE | re.DOTALL)
+                title = re.sub(r"\s+", " ", m_title.group(1)).strip()[:80] if m_title else ""
+                return {"ok": True, "protocol": scheme, "url_path": final_path, "title": title, "server": server_hdr}
+        except urllib.error.HTTPError as exc:
+            server_hdr = (exc.headers.get("Server") or "").strip() if exc.headers else ""
+            raw = ""
+            try:
+                raw = exc.read(4096).decode("utf-8", errors="ignore")
+            except Exception:
+                pass
+            if not use_https and exc.code == 400 and "https" in raw.lower():
+                return {"ok": False, "needs_https": True}
+            m_title = re.search(r"<title[^>]*>(.*?)</title>", raw, re.IGNORECASE | re.DOTALL)
+            title = re.sub(r"\s+", " ", m_title.group(1)).strip()[:80] if m_title else ""
+            return {"ok": True, "protocol": scheme, "url_path": "/", "title": title, "server": server_hdr, "status": exc.code}
+        except Exception:
+            return {"ok": False}
+
+    @staticmethod
+    def _probe_tcp_banner(port: int) -> str:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(1.0)
+        try:
+            s.connect(("127.0.0.1", port))
+            try:
+                data = s.recv(128)
+                return data.decode("utf-8", errors="ignore").strip()
+            except socket.timeout:
+                return ""
+        except OSError:
+            return ""
+        finally:
+            try:
+                s.close()
+            except OSError:
+                pass
+
+    def discover_service_by_port(self, port: int) -> Dict[str, Any]:
+        port_open = self.is_port_open(port, timeout=0.35)
+        snapshot = self._snapshot_processes(force=True)
+
+        protocol = "http"
+        url_path = "/"
+        detected_title = ""
+        server_header = ""
+        banner = ""
+        probe_kind = "none"
+
+        if port_open:
+            http_res = self._probe_http(port, use_https=False)
+            if http_res.get("needs_https"):
+                http_res = self._probe_http(port, use_https=True)
+            if http_res.get("ok"):
+                protocol = http_res.get("protocol", "http")
+                url_path = http_res.get("url_path") or "/"
+                detected_title = http_res.get("title") or ""
+                server_header = http_res.get("server") or ""
+                probe_kind = "http"
+            else:
+                banner = self._probe_tcp_banner(port)
+                b_low = banner.lower()
+                if b_low.startswith("ssh-"):
+                    protocol = "ssh"
+                    probe_kind = "banner"
+                elif b_low.startswith("220") and ("ftp" in b_low or "pyftpdlib" in b_low):
+                    protocol = "ftp"
+                    probe_kind = "banner"
+                else:
+                    protocol = "tcp"
+                    probe_kind = "banner" if banner else "none"
+
+        port_re = re.compile(
+            rf"(?:^|\s)(?:-p|--port|--bind|--listen|--http-port)(?:\s+|=)[^\s]*\b{port}\b"
+            rf"|:{port}(?:\b|/|\s|$)"
+            rf"|\b{port}\b"
+        )
+        matched_proc: Optional[Dict[str, Any]] = None
+        known_fp: Optional[Dict[str, Any]] = None
+
+        # 1) Procura processo com a porta explícita na linha de comando
+        for entry in snapshot:
+            name_low = entry["name"].lower()
+            if name_low in _SHELL_NAMES:
+                continue
+            cmd = entry["cmdline"]
+            if cmd and port_re.search(cmd):
+                matched_proc = entry
+                break
+
+        # 2) Procura fingerprint conhecido pelo título/Server/banner ou porta padrão
+        haystack = f"{detected_title} {server_header} {banner} {matched_proc['cmdline'] if matched_proc else ''} {matched_proc['name'] if matched_proc else ''}".lower()
+        for fp in _KNOWN_SERVICES:
+            if any(kw in haystack for kw in fp["keywords"]):
+                known_fp = fp
+                break
+        if known_fp is None:
+            for fp in _KNOWN_SERVICES:
+                if port in fp["ports"]:
+                    known_fp = fp
+                    break
+
+        # 3) Se ainda não achou processo mas temos fingerprint, tenta casar pelo nome do processo
+        if matched_proc is None and known_fp is not None:
+            for entry in snapshot:
+                if entry["name"].lower() in _SHELL_NAMES:
+                    continue
+                if any(kw in entry["name"].lower() or kw in entry["cmdline"].lower() for kw in known_fp["keywords"]):
+                    matched_proc = entry
+                    break
+
+        # Monta sugestão final
+        working_dir: Optional[str] = None
+        pid: Optional[int] = None
+        memory_mb = 0.0
+        command_list: List[str] = []
+        match_pattern = ""
+        match_mode = "cmdline"
+        category = "custom"
+        name = f"Serviço {port}"
+        svc_id = f"svc-{port}"
+        description = ""
+        confidence = "none"
+
+        if matched_proc is not None:
+            pid = matched_proc["pid"]
+            memory_mb = round((matched_proc.get("rss") or 0) / (1024 * 1024), 1)
+            command_list = sanitize_command(matched_proc.get("cmdline_list") or [matched_proc["name"]])
+            try:
+                working_dir = matched_proc["proc"].cwd()
+            except Exception:
+                working_dir = None
+            match_pattern = known_fp["pattern"] if known_fp else matched_proc["name"]
+            match_mode = known_fp["mode"] if known_fp else "exact"
+            confidence = "process"
+
+        if known_fp is not None:
+            svc_id = known_fp["id"]
+            name = known_fp["name"]
+            category = known_fp["category"]
+            if probe_kind == "none":
+                protocol = known_fp["protocol"]
+            if url_path == "/" and known_fp.get("url_path"):
+                url_path = known_fp["url_path"]
+            if not command_list and known_fp.get("cmd"):
+                command_list = list(known_fp["cmd"])
+            if not match_pattern:
+                match_pattern = known_fp["pattern"]
+                match_mode = known_fp["mode"]
+            if confidence == "none":
+                confidence = "known_port" if port in known_fp["ports"] else probe_kind
+            description = f"Serviço {name} detectado na porta {port}"
+        elif detected_title:
+            name = detected_title[:60]
+            svc_id = _slugify(detected_title)
+            description = f"Aplicação web detectada na porta {port}"
+            if confidence == "none":
+                confidence = "http"
+        elif server_header:
+            name = server_header.split("/")[0][:40] or name
+            svc_id = _slugify(name)
+            description = f"Servidor ({server_header}) detectado na porta {port}"
+            if confidence == "none":
+                confidence = "http"
+        elif probe_kind == "banner" and banner:
+            description = f"Serviço {protocol.upper()} detectado na porta {port}"
+            if confidence == "none":
+                confidence = "banner"
+
+        if matched_proc is not None and known_fp is None and not detected_title:
+            name = matched_proc["name"]
+            svc_id = _slugify(name)
+            description = f"Processo '{name}' detectado na porta {port}"
+
+        # Lista compacta de processos candidatos (máx 12) para seleção manual em 1 clique
+        running_candidates: List[Dict[str, Any]] = []
+        seen_names = set()
+        for entry in sorted(snapshot, key=lambda x: x.get("rss") or 0, reverse=True):
+            n = entry["name"]
+            if not n or n.lower() in _SHELL_NAMES or n in seen_names:
+                continue
+            seen_names.add(n)
+            running_candidates.append({
+                "pid": entry["pid"],
+                "name": n,
+                "command": sanitize_command(entry.get("cmdline_list") or [n]),
+                "memory_mb": round((entry.get("rss") or 0) / (1024 * 1024), 1),
+            })
+            if len(running_candidates) >= 12:
+                break
+
+        return {
+            "port": port,
+            "port_open": port_open,
+            "confidence": confidence,
+            "id": svc_id,
+            "name": name,
+            "description": description,
+            "command": command_list,
+            "match_pattern": match_pattern,
+            "match_mode": match_mode,
+            "protocol": protocol,
+            "url_path": url_path,
+            "category": category,
+            "working_dir": working_dir,
+            "pid": pid,
+            "memory_mb": memory_mb,
+            "detected_title": detected_title or None,
+            "server_header": server_header or None,
+            "banner": banner[:80] if banner else None,
+            "running_processes": running_candidates,
+        }
 
     @staticmethod
     def _match_processes(
@@ -284,6 +547,7 @@ class ProcessManager:
 
             self._last_errors.pop(service_id, None)
             self._starting_since[service_id] = time.monotonic()
+            self._snap_ts = 0.0
 
             try:
                 log_fh = log_path.open("a", encoding="utf-8", errors="replace")
@@ -387,6 +651,7 @@ class ProcessManager:
 
             self._starting_since.pop(service_id, None)
             self._last_errors.pop(service_id, None)
+            self._snap_ts = 0.0
             return self.get_service_runtime(service_id, request_host)
 
     def restart_service(self, service_id: str, request_host: str = "localhost") -> Dict[str, Any]:
@@ -399,6 +664,7 @@ class ProcessManager:
                 )
             self.stop_service(service_id, request_host)
             time.sleep(0.3)
+            self._snap_ts = 0.0
             return self.start_service(service_id, request_host)
 
     def set_autostart(

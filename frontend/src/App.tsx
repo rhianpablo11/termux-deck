@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   ArrowDownUp,
@@ -28,16 +28,43 @@ import type {
   ServiceItem,
   TelemetryData,
 } from './lib/types';
-import { CinemaView } from './views/CinemaView';
 import { DashboardView } from './views/DashboardView';
-import { DownloaderView } from './views/DownloaderView';
-import { FilesView } from './views/FilesView';
-import { LogsView } from './views/LogsView';
-import { ServicesView } from './views/ServicesView';
-import { SystemView } from './views/SystemView';
-import { TerminalView } from './views/TerminalView';
-import { TorrentsView } from './views/TorrentsView';
-import { VaultView } from './views/VaultView';
+
+const ServicesView = lazy(() =>
+  import('./views/ServicesView').then((m) => ({ default: m.ServicesView }))
+);
+const CinemaView = lazy(() =>
+  import('./views/CinemaView').then((m) => ({ default: m.CinemaView }))
+);
+const DownloaderView = lazy(() =>
+  import('./views/DownloaderView').then((m) => ({ default: m.DownloaderView }))
+);
+const TorrentsView = lazy(() =>
+  import('./views/TorrentsView').then((m) => ({ default: m.TorrentsView }))
+);
+const FilesView = lazy(() =>
+  import('./views/FilesView').then((m) => ({ default: m.FilesView }))
+);
+const VaultView = lazy(() =>
+  import('./views/VaultView').then((m) => ({ default: m.VaultView }))
+);
+const TerminalView = lazy(() =>
+  import('./views/TerminalView').then((m) => ({ default: m.TerminalView }))
+);
+const LogsView = lazy(() =>
+  import('./views/LogsView').then((m) => ({ default: m.LogsView }))
+);
+const SystemView = lazy(() =>
+  import('./views/SystemView').then((m) => ({ default: m.SystemView }))
+);
+
+function ViewFallback() {
+  return (
+    <div className="flex min-h-[260px] items-center justify-center">
+      <Loader2 className="h-6 w-6 text-emerald-400 animate-spin" />
+    </div>
+  );
+}
 
 const NAV_ITEMS: { id: NavTab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -63,6 +90,15 @@ export default function App() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [online, setOnline] = useState(true);
+  const [pageVisible, setPageVisible] = useState(() =>
+    typeof document !== 'undefined' ? !document.hidden : true
+  );
+
+  useEffect(() => {
+    const onVis = () => setPageVisible(!document.hidden);
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
 
   const notify = useCallback((type: 'ok' | 'err', text: string) => {
     setToast({ type, text });
@@ -147,24 +183,28 @@ export default function App() {
     refreshAuth();
   }, [refreshAuth]);
 
-  useEffect(() => {
-    if (!auth?.authenticated) return;
-    refreshAll();
-    const timer = setInterval(refreshAll, 4000);
-    return () => clearInterval(timer);
-  }, [auth?.authenticated, refreshAll]);
+  const isTelemetryTab =
+    tab === 'dashboard' || tab === 'services' || tab === 'cinema' || tab === 'system';
 
   useEffect(() => {
-    if (!auth?.authenticated || !needsServices) return;
+    if (!auth?.authenticated || !pageVisible) return;
+    refreshAll();
+    const intervalMs = isTelemetryTab ? 5000 : 20000;
+    const timer = setInterval(refreshAll, intervalMs);
+    return () => clearInterval(timer);
+  }, [auth?.authenticated, pageVisible, isTelemetryTab, refreshAll]);
+
+  useEffect(() => {
+    if (!auth?.authenticated || !needsServices || !pageVisible) return;
     const hasStarting = services.some(
       (s) =>
         s.status === 'starting' ||
         (s.id === 'jellyfin' && s.status === 'running' && !s.port_open)
     );
     if (!hasStarting) return;
-    const fast = setInterval(refreshAll, 1500);
+    const fast = setInterval(refreshAll, 2000);
     return () => clearInterval(fast);
-  }, [auth?.authenticated, needsServices, services, refreshAll]);
+  }, [auth?.authenticated, needsServices, pageVisible, services, refreshAll]);
 
   const handleActionError = (err: unknown) => {
     if (err instanceof ApiError && err.status === 401) {
@@ -404,6 +444,7 @@ export default function App() {
         </header>
 
         <main className="mx-auto w-full max-w-6xl px-4 sm:px-6 py-6">
+          <Suspense fallback={<ViewFallback />}>
           {tab === 'dashboard' && can('dashboard') && (
             <DashboardView
               telemetry={telemetry}
@@ -500,6 +541,7 @@ export default function App() {
               onThemeChange={setTheme}
             />
           )}
+          </Suspense>
         </main>
       </div>
 

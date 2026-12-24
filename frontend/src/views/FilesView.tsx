@@ -17,17 +17,24 @@ import {
   FolderInput,
   FolderPlus,
   Image as ImageIcon,
+  LayoutGrid,
+  List,
+  Loader2,
   Lock,
   Music,
   Pencil,
+  Play,
   RefreshCw,
   Save,
   Search,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Unlock,
   Upload,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { copyToClipboard, formatBytes } from '../lib/format';
@@ -102,7 +109,19 @@ export function FilesView({
   const [savingEdit, setSavingEdit] = useState(false);
   const [activeMediaPath, setActiveMediaPath] = useState<string | null>(null);
   const [videoError, setVideoError] = useState(false);
+  const [compatMode, setCompatMode] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState(false);
+  const [imgZoom, setImgZoom] = useState(false);
+  const [viewMode, setViewMode] = useState<'list' | 'grid'>(() => {
+    try {
+      return localStorage.getItem('termux_deck_files_view') === 'grid' ? 'grid' : 'list';
+    } catch {
+      return 'list';
+    }
+  });
+  const [failedThumbs, setFailedThumbs] = useState<Record<string, boolean>>({});
   const touchStartX = useRef<number | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
 
   // Enviar para o Cofre
   const [vaultTarget, setVaultTarget] = useState<FileEntry | null>(null);
@@ -189,7 +208,23 @@ export function FilesView({
 
   useEffect(() => {
     setVideoError(false);
+    setCompatMode(false);
+    setImgLoaded(false);
+    setImgZoom(false);
   }, [activeMediaPath]);
+
+  const toggleViewMode = (mode: 'list' | 'grid') => {
+    setViewMode(mode);
+    try {
+      localStorage.setItem('termux_deck_files_view', mode);
+    } catch {
+      // ignore
+    }
+  };
+
+  const markThumbFailed = (path: string) => {
+    setFailedThumbs((prev) => (prev[path] ? prev : { ...prev, [path]: true }));
+  };
 
   const goPrev = useCallback(() => {
     if (mediaEntries.length < 2 || activeMediaIndex < 0) return;
@@ -203,13 +238,34 @@ export function FilesView({
     setActiveMediaPath(mediaEntries[nextIdx].path);
   }, [mediaEntries, activeMediaIndex]);
 
-  // Navegação por teclado (Esc, ←, →)
+  // Navegação por teclado (Esc, ←, →, Space, F)
   useEffect(() => {
     if (!activeMedia) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (imgZoom) {
+          setImgZoom(false);
+          return;
+        }
         setActiveMediaPath(null);
         return;
+      }
+      if (activeMedia.is_video && videoRef.current) {
+        if (e.key === ' ' && document.activeElement?.tagName !== 'BUTTON') {
+          e.preventDefault();
+          if (videoRef.current.paused) videoRef.current.play().catch(() => {});
+          else videoRef.current.pause();
+          return;
+        }
+        if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          if (document.fullscreenElement) {
+            document.exitFullscreen().catch(() => {});
+          } else {
+            videoRef.current.requestFullscreen?.().catch(() => {});
+          }
+          return;
+        }
       }
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         const videoFocused = document.activeElement?.tagName === 'VIDEO';
@@ -223,15 +279,18 @@ export function FilesView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeMedia, goPrev, goNext]);
+  }, [activeMedia, goPrev, goNext, imgZoom]);
 
-  // Pré-carrega imagens adjacentes para navegação instantânea
+  // Pré-carrega até 2 imagens adjacentes em cada direção para navegação instantânea
   useEffect(() => {
     if (!activeMedia || mediaEntries.length < 2 || activeMediaIndex < 0) return;
-    const prev = mediaEntries[(activeMediaIndex - 1 + mediaEntries.length) % mediaEntries.length];
-    const next = mediaEntries[(activeMediaIndex + 1) % mediaEntries.length];
-    for (const item of [prev, next]) {
-      if (item && item.is_image) {
+    const offsets = [-2, -1, 1, 2];
+    const seen = new Set<string>();
+    for (const off of offsets) {
+      const idx = (activeMediaIndex + off + mediaEntries.length) % mediaEntries.length;
+      const item = mediaEntries[idx];
+      if (item && item.is_image && item.path !== activeMedia.path && !seen.has(item.path)) {
+        seen.add(item.path);
         const img = new Image();
         img.src = api.downloadUrl(item.path, true);
       }
@@ -690,6 +749,33 @@ export function FilesView({
             />
           </div>
 
+          <div className="flex rounded-xl border border-white/[0.08] bg-white/[0.04] p-0.5">
+            <button
+              type="button"
+              onClick={() => toggleViewMode('list')}
+              className={`rounded-lg p-1.5 transition ${
+                viewMode === 'list'
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+              title="Visualização em lista"
+            >
+              <List className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => toggleViewMode('grid')}
+              className={`rounded-lg p-1.5 transition ${
+                viewMode === 'grid'
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+              title="Visualização em grade (galeria)"
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => {
@@ -756,12 +842,94 @@ export function FilesView({
         )}
       </div>
 
-      {/* Lista de arquivos */}
+      {/* Lista ou Grade de arquivos */}
       <div
         className={`glass-card overflow-hidden transition ${
           dragOver ? 'ring-2 ring-emerald-400 bg-emerald-500/5' : ''
         }`}
       >
+        {viewMode === 'grid' ? (
+          <div className="p-3 sm:p-4">
+            {filteredEntries.length === 0 ? (
+              <div className="py-12 text-center text-xs text-zinc-500">
+                {loading
+                  ? 'Carregando pasta...'
+                  : dragOver
+                  ? 'Solte os arquivos aqui para fazer upload!'
+                  : 'Pasta vazia.'}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+                {filteredEntries.map((entry) => {
+                  const hasThumb =
+                    !entry.is_dir &&
+                    (entry.is_image || entry.is_video) &&
+                    !failedThumbs[entry.path];
+                  return (
+                    <div
+                      key={entry.path}
+                      className="group relative flex flex-col overflow-hidden rounded-xl border border-white/[0.07] bg-white/[0.03] transition hover:border-emerald-500/35 hover:bg-white/[0.06]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEntry(entry)}
+                        className="relative aspect-[4/3] w-full overflow-hidden bg-[#0A0C12] flex items-center justify-center"
+                      >
+                        {hasThumb ? (
+                          <img
+                            src={api.thumbUrl(entry.path, 480)}
+                            alt={entry.name}
+                            loading="lazy"
+                            decoding="async"
+                            onError={() => markThumbFailed(entry.path)}
+                            className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                          />
+                        ) : (
+                          <div className="scale-150">
+                            <EntryIcon entry={entry} />
+                          </div>
+                        )}
+                        {entry.is_video && (
+                          <span className="absolute inset-0 flex items-center justify-center bg-black/20">
+                            <span className="flex h-9 w-9 items-center justify-center rounded-full bg-black/65 text-white border border-white/25 backdrop-blur-sm">
+                              <Play className="h-4 w-4 fill-current ml-0.5" />
+                            </span>
+                          </span>
+                        )}
+                        {!entry.is_dir && (
+                          <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-zinc-100 backdrop-blur-sm">
+                            {formatBytes(entry.size)}
+                          </span>
+                        )}
+                      </button>
+
+                      <div className="flex items-center justify-between gap-1 px-2.5 py-2">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEntry(entry)}
+                          className="min-w-0 flex-1 truncate text-left text-[11px] font-medium text-zinc-200 group-hover:text-emerald-300"
+                          title={entry.name}
+                        >
+                          {entry.name}
+                        </button>
+                        {!entry.protected && canVault && (
+                          <button
+                            type="button"
+                            onClick={() => openSendToVaultModal(entry)}
+                            className="rounded p-1 text-amber-300 hover:bg-amber-500/15 shrink-0"
+                            title="Enviar para o Cofre"
+                          >
+                            <Lock className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-white/[0.07] bg-white/[0.02] text-[11px] uppercase tracking-wider text-zinc-500">
@@ -784,7 +952,18 @@ export function FilesView({
                       onClick={() => handleOpenEntry(entry)}
                       className="flex items-center gap-2.5 text-left min-w-0 max-w-[440px] group"
                     >
-                      <EntryIcon entry={entry} />
+                      {!entry.is_dir && entry.is_image && !failedThumbs[entry.path] ? (
+                        <img
+                          src={api.thumbUrl(entry.path, 240)}
+                          alt=""
+                          loading="lazy"
+                          decoding="async"
+                          onError={() => markThumbFailed(entry.path)}
+                          className="h-7 w-7 rounded-md object-cover shrink-0 border border-white/[0.08] bg-[#0A0C12]"
+                        />
+                      ) : (
+                        <EntryIcon entry={entry} />
+                      )}
                       <span className="truncate text-[13px] text-zinc-200 group-hover:text-emerald-300">
                         {entry.name}
                       </span>
@@ -858,6 +1037,7 @@ export function FilesView({
             </tbody>
           </table>
         </div>
+        )}
       </div>
 
       {/* Modal Nova Pasta */}
@@ -1273,6 +1453,34 @@ export function FilesView({
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
+                {activeMedia.is_image && (
+                  <button
+                    type="button"
+                    onClick={() => setImgZoom((z) => !z)}
+                    className="btn-secondary py-1.5 px-2.5 text-xs"
+                    title={imgZoom ? 'Reduzir zoom' : 'Ampliar (2x)'}
+                  >
+                    {imgZoom ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}
+                  </button>
+                )}
+                {activeMedia.is_video && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVideoError(false);
+                      setCompatMode((m) => !m);
+                    }}
+                    className={`btn-secondary py-1.5 px-2.5 text-xs ${
+                      compatMode ? 'border-emerald-500/40 bg-emerald-500/20 text-emerald-300' : ''
+                    }`}
+                    title="Ativar modo compatível (transcode/remux ao vivo via ffmpeg para codecs como MKV/HEVC/AC3)"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">
+                      {compatMode ? 'Compatível ON' : 'Compatível'}
+                    </span>
+                  </button>
+                )}
                 <a
                   href={api.downloadUrl(activeMedia.path)}
                   className="btn-secondary py-1.5 px-3 text-xs"
@@ -1291,23 +1499,38 @@ export function FilesView({
               </div>
             </div>
 
-            <div className="flex items-center justify-center min-h-[240px]">
+            <div className="relative flex items-center justify-center min-h-[240px] overflow-auto">
               {activeMedia.is_image && (
-                <img
-                  key={activeMedia.path}
-                  src={api.downloadUrl(activeMedia.path, true)}
-                  alt={activeMedia.name}
-                  className="max-h-[75vh] max-w-full rounded-xl object-contain select-none"
-                />
+                <>
+                  {!imgLoaded && (
+                    <Loader2 className="absolute h-7 w-7 text-emerald-400 animate-spin" />
+                  )}
+                  <img
+                    key={activeMedia.path}
+                    src={api.downloadUrl(activeMedia.path, true)}
+                    alt={activeMedia.name}
+                    onLoad={() => setImgLoaded(true)}
+                    onClick={() => setImgZoom((z) => !z)}
+                    className={`max-h-[75vh] max-w-full rounded-xl object-contain select-none transition duration-200 ${
+                      imgLoaded ? 'opacity-100' : 'opacity-0'
+                    } ${imgZoom ? 'scale-150 cursor-zoom-out' : 'cursor-zoom-in'}`}
+                  />
+                </>
               )}
 
               {activeMedia.is_video && !videoError && (
                 <video
-                  key={activeMedia.path}
-                  src={api.downloadUrl(activeMedia.path, true)}
+                  ref={videoRef}
+                  key={`${activeMedia.path}:${compatMode ? 'compat' : 'direct'}`}
+                  src={
+                    compatMode
+                      ? api.compatVideoUrl(activeMedia.path)
+                      : api.downloadUrl(activeMedia.path, true)
+                  }
                   controls
                   autoPlay
                   playsInline
+                  preload="auto"
                   onError={() => setVideoError(true)}
                   className="max-h-[75vh] w-full max-w-4xl rounded-xl bg-black outline-none"
                 />
@@ -1317,18 +1540,37 @@ export function FilesView({
                 <div className="flex flex-col items-center gap-3 rounded-2xl border border-amber-500/25 bg-amber-500/10 p-6 text-center max-w-md">
                   <Film className="h-10 w-10 text-amber-300" />
                   <div className="text-sm font-medium text-amber-200">
-                    Codec não suportado pelo navegador
+                    {compatMode
+                      ? 'Falha ao converter vídeo ao vivo'
+                      : 'Codec não suportado diretamente pelo navegador'}
                   </div>
                   <p className="text-xs text-amber-100/80">
-                    Arquivos como <span className="font-mono">.mkv</span> com áudio AC3/DTS ou vídeo HEVC podem não tocar direto no navegador. Baixe o arquivo ou assista pelo <strong>Jellyfin</strong> na aba <strong>Cinema</strong> (com transcoding automático).
+                    {compatMode
+                      ? 'Não foi possível transcodificar este arquivo agora. Você pode baixá-lo ou abrir pelo Jellyfin na aba Cinema.'
+                      : 'Arquivos como .mkv com áudio AC3/DTS ou vídeo HEVC podem usar o Modo Compatível (conversão/remux ao vivo via ffmpeg) ou o Jellyfin.'}
                   </p>
-                  <a
-                    href={api.downloadUrl(activeMedia.path)}
-                    className="btn-primary mt-1 py-2 px-4 text-xs"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    Baixar vídeo
-                  </a>
+                  <div className="flex flex-wrap justify-center gap-2 mt-1">
+                    {!compatMode && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVideoError(false);
+                          setCompatMode(true);
+                        }}
+                        className="btn-primary py-2 px-4 text-xs"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        Tentar Modo Compatível
+                      </button>
+                    )}
+                    <a
+                      href={api.downloadUrl(activeMedia.path)}
+                      className="btn-secondary py-2 px-4 text-xs"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Baixar vídeo
+                    </a>
+                  </div>
                 </div>
               )}
 

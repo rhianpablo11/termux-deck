@@ -1,18 +1,26 @@
+import hashlib
 import mimetypes
 import os
 import shutil
 import stat
+import subprocess
 import tempfile
+import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from fastapi import HTTPException, Request
+from fastapi.responses import StreamingResponse
 
 from .config import AUTH_FILE, DECK_DIR, SECRETS_FILE
 
 HOME_DIR = Path.home().resolve()
 MEDIA_ROOT = (HOME_DIR / "Downloads" / "media").resolve()
 VAULT_DIR = (DECK_DIR / "vault").resolve()
+THUMB_CACHE_DIR = (DECK_DIR / "cache" / "thumbs").resolve()
+_THUMB_MAX_CACHE_BYTES = 60 * 1024 * 1024  # 60 MB
+_THUMB_SEM = threading.Semaphore(2)
+_TRANSCODE_SEM = threading.Semaphore(1)
 MAX_EDIT_BYTES = 1 * 1024 * 1024  # 1 MB
 
 PROTECTED_ROOTS = {
@@ -309,6 +317,240 @@ def resolve_download_path(
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="Arquivo não encontrado.")
     return target
+
+
+def build_etag(path: Path) -> str:
+    st = path.stat()
+    return f'"{st.st_mtime_ns}-{st.st_size}"'
+
+
+def _prune_thumb_cache() -> None:
+    try:
+        files = []
+        total = 0
+        with os.scandir(THUMB_CACHE_DIR) as it:
+            for item in it:
+                if not item.name.endswith(".jpg"):
+                    continue
+                try:
+                    st = item.stat()
+                    total += st.st_size
+                    files.append((st.st_atime, st.st_size, Path(item.path)))
+                except OSError:
+                    continue
+        if total <= _THUMB_MAX_CACHE_BYTES:
+            return
+        files.sort(key=lambda x: x[0])
+        for _atime, sz, fp in files:
+            try:
+                fp.unlink()
+                total -= sz
+            except OSError:
+                continue
+            if total <= int(_THUMB_MAX_CACHE_BYTES * 0.75):
+                break
+    except OSError:
+        pass
+
+
+def _run_ffmpeg_thumb(src: Path, out_tmp: Path, width: int, is_video: bool) -> bool:
+    vf = f"scale='min({width},iw)':-2"
+    attempts = (
+        [
+            ["-ss", "1", "-i", str(src), "-vf", vf, "-q:v", "5", "-frames:v", "1"],
+            ["-ss", "0", "-i", str(src), "-vf", vf, "-q:v", "5", "-frames:v", "1"],
+        ]
+        if is_video
+        else [["-i", str(src), "-vf", vf, "-q:v", "4", "-frames:v", "1"]]
+    )
+    for args in attempts:
+        try:
+            res = subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args, str(out_tmp)],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+            if res.returncode == 0 and out_tmp.is_file() and out_tmp.stat().st_size > 0:
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def generate_thumbnail(
+    path_str: str,
+    width: int = 480,
+    scope: str = "full",
+    custom_root: Optional[str] = None,
+) -> Path:
+    target = resolve_download_path(path_str, scope=scope, custom_root=custom_root)
+    ext = target.suffix.lower()
+    is_img = ext in _IMAGE_EXTS
+    is_vid = ext in _VIDEO_EXTS
+    if not is_img and not is_vid:
+        raise HTTPException(status_code=400, detail="Miniatura disponível apenas para imagens e vídeos.")
+
+    w = max(120, min(960, int(width)))
+    if w <= 300:
+        bucket = 240
+    elif w <= 560:
+        bucket = 480
+    else:
+        bucket = 720
+
+    st = target.stat()
+    key = hashlib.sha256(f"{target}|{st.st_mtime_ns}|{st.st_size}|{bucket}".encode("utf-8")).hexdigest()[:24]
+    THUMB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cache_path = THUMB_CACHE_DIR / f"{key}.jpg"
+    if cache_path.is_file() and cache_path.stat().st_size > 0:
+        try:
+            os.utime(cache_path, None)
+        except OSError:
+            pass
+        return cache_path
+
+    if not shutil.which("ffmpeg"):
+        raise HTTPException(status_code=404, detail="ffmpeg indisponível para gerar miniaturas.")
+
+    if not _THUMB_SEM.acquire(timeout=8.0):
+        raise HTTPException(status_code=503, detail="Gerador de miniaturas ocupado.")
+
+    tmp_name = None
+    try:
+        # Double-check cache after waiting
+        if cache_path.is_file() and cache_path.stat().st_size > 0:
+            return cache_path
+        fd, tmp_name = tempfile.mkstemp(prefix=".thumb.", suffix=".jpg", dir=str(THUMB_CACHE_DIR))
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        ok = _run_ffmpeg_thumb(target, tmp_path, bucket, is_video=is_vid)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Não foi possível gerar miniatura.")
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, cache_path)
+        tmp_name = None
+        _prune_thumb_cache()
+        return cache_path
+    finally:
+        if tmp_name and os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        _THUMB_SEM.release()
+
+
+def _probe_video_codec(target: Path) -> str:
+    if not shutil.which("ffprobe"):
+        return ""
+    try:
+        res = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=codec_name",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(target),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            check=False,
+        )
+        if res.returncode == 0:
+            return (res.stdout or "").strip().lower()
+    except Exception:
+        pass
+    return ""
+
+
+def stream_compat_video(
+    path_str: str,
+    start: float = 0.0,
+    scope: str = "full",
+    custom_root: Optional[str] = None,
+) -> StreamingResponse:
+    if not shutil.which("ffmpeg"):
+        raise HTTPException(status_code=503, detail="ffmpeg não está instalado no servidor.")
+    target = resolve_download_path(path_str, scope=scope, custom_root=custom_root)
+    if not _TRANSCODE_SEM.acquire(timeout=2.0):
+        raise HTTPException(
+            status_code=429,
+            detail="Já existe uma conversão de vídeo ao vivo em andamento. Feche o vídeo anterior primeiro.",
+        )
+
+    try:
+        vcodec = _probe_video_codec(target)
+        cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error"]
+        if start and start > 0:
+            cmd += ["-ss", f"{max(0.0, float(start)):.2f}"]
+        cmd += ["-i", str(target)]
+        if vcodec == "h264":
+            # Remux quase sem custo de CPU (converte apenas o áudio para AAC)
+            cmd += ["-c:v", "copy"]
+        else:
+            cmd += [
+                "-c:v", "libx264",
+                "-preset", "ultrafast",
+                "-crf", "24",
+                "-pix_fmt", "yuv420p",
+                "-vf", "scale='min(1280,iw)':-2",
+            ]
+        cmd += [
+            "-c:a", "aac",
+            "-b:a", "128k",
+            "-ac", "2",
+            "-movflags", "frag_keyframe+empty_moov+faststart",
+            "-f", "mp4",
+            "pipe:1",
+        ]
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=64 * 1024,
+        )
+    except Exception:
+        _TRANSCODE_SEM.release()
+        raise
+
+    def _gen() -> Iterator[bytes]:
+        try:
+            assert proc.stdout is not None
+            while True:
+                chunk = proc.stdout.read(64 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=1.0)
+            except Exception:
+                pass
+            try:
+                if proc.stdout:
+                    proc.stdout.close()
+            except Exception:
+                pass
+            _TRANSCODE_SEM.release()
+
+    return StreamingResponse(
+        _gen(),
+        media_type="video/mp4",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 def _is_suggest_blocked(path: Path) -> bool:

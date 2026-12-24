@@ -1,7 +1,13 @@
 import { FormEvent, useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import { CheckCircle2, Loader2, Search, Sparkles, X } from 'lucide-react';
+import { api } from '../lib/api';
 import { splitCommand } from '../lib/format';
-import type { ServiceFormPayload, ServiceItem } from '../lib/types';
+import type {
+  DiscoveredProcess,
+  ServiceDiscoveryResult,
+  ServiceFormPayload,
+  ServiceItem,
+} from '../lib/types';
 
 interface Props {
   open: boolean;
@@ -24,10 +30,15 @@ export function ServiceModal({ open, editing, onClose, onSave }: Props) {
   const [autostart, setAutostart] = useState(false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [probePort, setProbePort] = useState('');
+  const [probing, setProbing] = useState(false);
+  const [discovery, setDiscovery] = useState<ServiceDiscoveryResult | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setError('');
+    setDiscovery(null);
+    setProbePort('');
     if (editing) {
       setId(editing.id);
       setName(editing.name);
@@ -56,6 +67,43 @@ export function ServiceModal({ open, editing, onClose, onSave }: Props) {
   }, [open, editing]);
 
   if (!open) return null;
+
+  const handleDiscoverPort = async () => {
+    const p = Number((probePort || port).trim());
+    if (!p || isNaN(p) || p < 1 || p > 65535) {
+      setError('Informe uma porta válida (1 a 65535) para detectar o serviço.');
+      return;
+    }
+    setError('');
+    setProbing(true);
+    try {
+      const res = await api.discoverService(p);
+      setDiscovery(res);
+      setPort(String(res.port));
+      setProtocol(res.protocol);
+      setUrlPath(res.url_path || '/');
+      setCategory(res.category || 'custom');
+      if (res.id) setId(res.id);
+      if (res.name) setName(res.name);
+      if (res.description) setDescription(res.description);
+      if (res.command && res.command.length > 0) setCommand(res.command.join(' '));
+      if (res.match_pattern) setMatchPattern(res.match_pattern);
+      setMatchMode(res.match_mode);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Falha ao detectar serviço pela porta.');
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const handlePickProcess = (proc: DiscoveredProcess) => {
+    const cleanId = proc.name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 48);
+    if (!id.trim() || id.startsWith('svc-')) setId(cleanId || 'servico');
+    if (!name.trim() || name.startsWith('Serviço ')) setName(proc.name);
+    setCommand(proc.command.join(' '));
+    setMatchPattern(proc.name);
+    setMatchMode('exact');
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -127,6 +175,103 @@ export function ServiceModal({ open, editing, onClose, onSave }: Props) {
         </div>
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+          {!editing && (
+            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] p-3.5 space-y-2.5">
+              <div className="flex items-center gap-2 text-xs font-medium text-emerald-300">
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Detectar serviço automaticamente pela porta</span>
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  className="input-dark py-1.5 font-mono text-xs flex-1"
+                  placeholder="Ex: 8080, 8384, 4533, 9091..."
+                  value={probePort}
+                  onChange={(e) => setProbePort(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleDiscoverPort();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={probing}
+                  onClick={handleDiscoverPort}
+                  className="btn-primary py-1.5 px-3 text-xs shrink-0"
+                >
+                  {probing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Search className="h-3.5 w-3.5" />
+                  )}
+                  Detectar
+                </button>
+              </div>
+
+              {discovery && (
+                <div className="space-y-2 pt-1 text-[11px]">
+                  <div className="flex items-start gap-2 rounded-lg border border-white/[0.08] bg-[#0A0C12]/70 px-2.5 py-2 text-zinc-300">
+                    <CheckCircle2
+                      className={`h-3.5 w-3.5 shrink-0 mt-0.5 ${
+                        discovery.port_open ? 'text-emerald-400' : 'text-amber-400'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div>
+                        Porta <span className="font-mono font-medium">{discovery.port}</span>{' '}
+                        {discovery.port_open ? 'aberta' : 'fechada'} · Protocolo{' '}
+                        <span className="font-mono uppercase">{discovery.protocol}</span>
+                        {discovery.pid ? ` · PID ${discovery.pid} (${discovery.memory_mb} MB)` : ''}
+                      </div>
+                      {(discovery.detected_title || discovery.server_header) && (
+                        <div className="text-zinc-400 truncate">
+                          {discovery.detected_title ? `Título: ${discovery.detected_title}` : ''}
+                          {discovery.detected_title && discovery.server_header ? ' · ' : ''}
+                          {discovery.server_header ? `Server: ${discovery.server_header}` : ''}
+                        </div>
+                      )}
+                      {discovery.confidence === 'none' && (
+                        <div className="text-amber-300/90">
+                          Não foi possível identificar o comando automaticamente. Selecione um processo abaixo ou preencha manualmente.
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {discovery.running_processes.length > 0 && (
+                    <div>
+                      <label className="mb-1 block text-[10px] text-zinc-400">
+                        Ou vincular a um processo em execução:
+                      </label>
+                      <select
+                        className="input-dark py-1.5 text-[11px] font-mono"
+                        defaultValue=""
+                        onChange={(e) => {
+                          const pid = Number(e.target.value);
+                          const found = discovery.running_processes.find((p) => p.pid === pid);
+                          if (found) handlePickProcess(found);
+                        }}
+                      >
+                        <option value="" disabled>
+                          Selecionar processo ativo...
+                        </option>
+                        {discovery.running_processes.map((p) => (
+                          <option key={p.pid} value={p.pid}>
+                            {p.name} (PID {p.pid} · {p.memory_mb} MB)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-zinc-400">
@@ -272,7 +417,7 @@ export function ServiceModal({ open, editing, onClose, onSave }: Props) {
 
           <label className="flex items-center justify-between rounded-xl bg-white/[0.03] border border-white/[0.07] px-3.5 py-2.5 cursor-pointer">
             <span className="text-sm text-zinc-200">
-              Iniciar automaticamente com o S9 Deck
+              Iniciar automaticamente com o Termux Deck
             </span>
             <input
               type="checkbox"

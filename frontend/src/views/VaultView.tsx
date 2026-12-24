@@ -15,6 +15,7 @@ import {
   FolderPlus,
   Image as ImageIcon,
   KeyRound,
+  Loader2,
   Lock,
   Music,
   Pencil,
@@ -25,6 +26,8 @@ import {
   Unlock,
   Upload,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { formatBytes } from '../lib/format';
@@ -94,6 +97,9 @@ export function VaultView({
   const [transferBusy, setTransferBusy] = useState(false);
   const [activeMediaKey, setActiveMediaKey] = useState<string | null>(null);
   const [videoError, setVideoError] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState(false);
+  const [imgZoom, setImgZoom] = useState(false);
+  const vaultVideoRef = useRef<HTMLVideoElement>(null);
 
   // Exportar (Cofre -> S9)
   const [exportTarget, setExportTarget] = useState<{
@@ -593,6 +599,8 @@ export function VaultView({
 
   useEffect(() => {
     setVideoError(false);
+    setImgLoaded(false);
+    setImgZoom(false);
   }, [activeMediaKey]);
 
   const goPrev = useCallback(() => {
@@ -609,7 +617,19 @@ export function VaultView({
     if (!activeMedia) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (imgZoom) {
+          setImgZoom(false);
+          return;
+        }
         setActiveMediaKey(null);
+      } else if (activeMedia.is_video && vaultVideoRef.current && e.key === ' ' && document.activeElement?.tagName !== 'BUTTON') {
+        e.preventDefault();
+        if (vaultVideoRef.current.paused) vaultVideoRef.current.play().catch(() => {});
+        else vaultVideoRef.current.pause();
+      } else if (activeMedia.is_video && vaultVideoRef.current && (e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+        else vaultVideoRef.current.requestFullscreen?.().catch(() => {});
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         const videoFocused = document.activeElement?.tagName === 'VIDEO';
         if (activeMedia.is_video && videoFocused && !e.shiftKey) return;
@@ -620,7 +640,18 @@ export function VaultView({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeMedia, goPrev, goNext]);
+  }, [activeMedia, goPrev, goNext, imgZoom]);
+
+  useEffect(() => {
+    if (!activeMedia || mediaItems.length < 2 || activeIdx < 0) return;
+    for (const off of [-1, 1]) {
+      const it = mediaItems[(activeIdx + off + mediaItems.length) % mediaItems.length];
+      if (it && it.is_image && it.key !== activeMedia.key) {
+        const img = new Image();
+        img.src = it.inlineUrl;
+      }
+    }
+  }, [activeMedia, mediaItems, activeIdx]);
 
   const onTouchStart = (e: TouchEvent<HTMLDivElement>) => {
     touchStartX.current = e.touches[0]?.clientX ?? null;
@@ -1228,6 +1259,16 @@ export function VaultView({
                 </div>
               </div>
               <div className="flex items-center gap-2">
+                {activeMedia.is_image && (
+                  <button
+                    type="button"
+                    onClick={() => setImgZoom((z) => !z)}
+                    className="btn-secondary py-1.5 px-2.5 text-xs"
+                    title={imgZoom ? 'Reduzir zoom' : 'Ampliar (2x)'}
+                  >
+                    {imgZoom ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}
+                  </button>
+                )}
                 <a href={activeMedia.downloadUrl} className="btn-secondary py-1.5 px-3 text-xs">
                   <Download className="h-3.5 w-3.5" />
                   Baixar
@@ -1241,22 +1282,33 @@ export function VaultView({
                 </button>
               </div>
             </div>
-            <div className="flex items-center justify-center min-h-[220px]">
+            <div className="relative flex items-center justify-center min-h-[220px] overflow-auto">
               {activeMedia.is_image && (
-                <img
-                  key={activeMedia.key}
-                  src={activeMedia.inlineUrl}
-                  alt={activeMedia.name}
-                  className="max-h-[75vh] max-w-full rounded-xl object-contain"
-                />
+                <>
+                  {!imgLoaded && (
+                    <Loader2 className="absolute h-7 w-7 text-emerald-400 animate-spin" />
+                  )}
+                  <img
+                    key={activeMedia.key}
+                    src={activeMedia.inlineUrl}
+                    alt={activeMedia.name}
+                    onLoad={() => setImgLoaded(true)}
+                    onClick={() => setImgZoom((z) => !z)}
+                    className={`max-h-[75vh] max-w-full rounded-xl object-contain transition duration-200 ${
+                      imgLoaded ? 'opacity-100' : 'opacity-0'
+                    } ${imgZoom ? 'scale-150 cursor-zoom-out' : 'cursor-zoom-in'}`}
+                  />
+                </>
               )}
               {activeMedia.is_video && !videoError && (
                 <video
+                  ref={vaultVideoRef}
                   key={activeMedia.key}
                   src={activeMedia.inlineUrl}
                   controls
                   autoPlay
                   playsInline
+                  preload="auto"
                   onError={() => setVideoError(true)}
                   className="max-h-[75vh] w-full max-w-4xl rounded-xl bg-black"
                 />

@@ -2,6 +2,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -34,7 +35,9 @@ from .file_manager import (
     _effective_root,
     _is_protected_root,
     _resolve_path,
+    build_etag,
     delete_entry,
+    generate_thumbnail,
     get_bookmarks,
     guess_media_type,
     list_directory,
@@ -42,6 +45,7 @@ from .file_manager import (
     move_entry,
     read_file_content,
     resolve_download_path,
+    stream_compat_video,
     stream_upload,
     suggest_directories,
     write_file_content,
@@ -85,6 +89,15 @@ from . import torrents, vault
 ensure_dirs()
 
 app = FastAPI(title="Termux Deck", version=__version__)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+
+@app.middleware("http")
+async def cache_assets_middleware(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/assets/") and response.status_code == 200:
+        response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+    return response
 
 
 def _set_session_cookie(response: Response, token: str) -> None:
@@ -267,6 +280,11 @@ def _req_host(request: Request) -> str:
     return request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost"
 
 
+@app.get("/api/services/discover", dependencies=[Depends(require_permission("services"))])
+def discover_service(port: int = Query(..., ge=1, le=65535)) -> Dict[str, Any]:
+    return process_manager.discover_service_by_port(port)
+
+
 @app.get("/api/services", response_model=List[ServiceRuntime])
 def list_services(
     request: Request,
@@ -404,16 +422,59 @@ def files_list(
 
 @app.get("/api/files/download")
 def files_download(
+    request: Request,
     path: str = Query(...),
     inline: bool = Query(default=False),
     user: Dict[str, Any] = Depends(require_permission("files")),
-) -> FileResponse:
+):
     scope, root = _user_files_access(user)
     target = resolve_download_path(path, scope=scope, custom_root=root)
     media_type = guess_media_type(target)
     if inline:
-        return FileResponse(str(target), media_type=media_type)
+        etag = build_etag(target)
+        inm = request.headers.get("if-none-match")
+        if inm and inm == etag:
+            return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, max-age=300"})
+        return FileResponse(
+            str(target),
+            media_type=media_type,
+            headers={
+                "ETag": etag,
+                "Cache-Control": "private, max-age=300",
+                "Accept-Ranges": "bytes",
+            },
+        )
     return FileResponse(str(target), filename=target.name, media_type=media_type)
+
+
+@app.get("/api/files/thumb")
+def files_thumb(
+    request: Request,
+    path: str = Query(...),
+    w: int = Query(default=480, ge=120, le=960),
+    user: Dict[str, Any] = Depends(require_permission("files")),
+):
+    scope, root = _user_files_access(user)
+    thumb_path = generate_thumbnail(path, width=w, scope=scope, custom_root=root)
+    etag = f'"{thumb_path.stem}"'
+    inm = request.headers.get("if-none-match")
+    if inm and inm == etag:
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, max-age=86400"})
+    return FileResponse(
+        str(thumb_path),
+        media_type="image/jpeg",
+        headers={"ETag": etag, "Cache-Control": "private, max-age=86400"},
+    )
+
+
+@app.get("/api/files/stream-compat")
+def files_stream_compat(
+    path: str = Query(...),
+    start: float = Query(default=0.0, ge=0.0),
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> StreamingResponse:
+    scope, root = _user_files_access(user)
+    return stream_compat_video(path, start=start, scope=scope, custom_root=root)
 
 
 @app.get("/api/files/content")

@@ -7,6 +7,7 @@ import type {
   FileContentResponse,
   FileListResponse,
   LogSource,
+  ServiceDiscoveryResult,
   ServiceFormPayload,
   ServiceItem,
   TelemetryData,
@@ -93,6 +94,8 @@ function xhrUpload<T>(
 export const api = {
   getTelemetry: () => request<TelemetryData>('/api/telemetry'),
   getServices: () => request<ServiceItem[]>('/api/services'),
+  discoverService: (port: number) =>
+    request<ServiceDiscoveryResult>(`/api/services/discover?port=${port}`),
 
   startService: (id: string) =>
     request<ServiceItem>(`/api/services/${encodeURIComponent(id)}/start`, {
@@ -229,6 +232,10 @@ export const api = {
     ),
   downloadUrl: (path: string, inline = false) =>
     `/api/files/download?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
+  thumbUrl: (path: string, w = 480) =>
+    `/api/files/thumb?path=${encodeURIComponent(path)}&w=${w}`,
+  compatVideoUrl: (path: string, start = 0) =>
+    `/api/files/stream-compat?path=${encodeURIComponent(path)}${start > 0 ? `&start=${start}` : ''}`,
   uploadFileWithProgress: (
     dir: string,
     file: File,

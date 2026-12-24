@@ -4,6 +4,7 @@ import platform
 import re
 import socket
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -11,9 +12,13 @@ from typing import Any, Dict, List, Optional, Tuple
 import psutil
 
 _BATTERY_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
-_DOWNLOADS_CACHE: Dict[str, Any] = {"ts": 0.0, "bytes": None}
+_NETWORK_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+_DOWNLOADS_CACHE: Dict[str, Any] = {"ts": 0.0, "bytes": None, "refreshing": False}
+_TELEMETRY_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+_TELEMETRY_LOCK = threading.Lock()
 _DEVICE_CACHE: Optional[Dict[str, Any]] = None
 _CPU_PRIMED = False
+_PROC_STAT_BLOCKED = False
 
 _UPTIME_RE = re.compile(
     r"up\s+(?P<uptime>.+?),\s+(?:\d+\s+user[s]?,\s+)?load average:\s*"
@@ -77,16 +82,19 @@ def _get_uptime_and_load() -> Tuple[Optional[str], List[float]]:
 
 
 def _get_cpu_percent(load_1m: float, cores: int) -> Tuple[float, str]:
-    global _CPU_PRIMED
-    try:
-        if not _CPU_PRIMED:
-            psutil.cpu_percent(interval=None)
-            _CPU_PRIMED = True
-        pct = psutil.cpu_percent(interval=None)
-        if pct is not None:
-            return round(float(pct), 1), "proc_stat"
-    except Exception:
-        pass
+    global _CPU_PRIMED, _PROC_STAT_BLOCKED
+    if not _PROC_STAT_BLOCKED:
+        try:
+            if not _CPU_PRIMED:
+                psutil.cpu_percent(interval=None)
+                _CPU_PRIMED = True
+            pct = psutil.cpu_percent(interval=None)
+            if pct is not None:
+                return round(float(pct), 1), "proc_stat"
+        except (PermissionError, OSError):
+            _PROC_STAT_BLOCKED = True
+        except Exception:
+            _PROC_STAT_BLOCKED = True
     est = min(100.0, round((load_1m / max(1, cores)) * 100.0, 1))
     return est, "load_estimate"
 
@@ -175,6 +183,10 @@ def _is_tailscale_ip(ip_str: str) -> bool:
 
 
 def _get_network_info() -> Dict[str, Any]:
+    now = time.monotonic()
+    if _NETWORK_CACHE["data"] is not None and (now - _NETWORK_CACHE["ts"]) < 20.0:
+        return _NETWORK_CACHE["data"]
+
     out = _run_cmd(["ip", "-4", "addr", "show"], timeout=2.0) or ""
     interfaces: List[Dict[str, str]] = []
     lan_ip: Optional[str] = None
@@ -198,16 +210,35 @@ def _get_network_info() -> Dict[str, Any]:
             elif lan_ip is None:
                 lan_ip = ip
 
-    return {
+    data = {
         "interfaces": interfaces,
         "lan_ip": lan_ip,
         "tailscale_ip": tailscale_ip,
     }
+    _NETWORK_CACHE["ts"] = now
+    _NETWORK_CACHE["data"] = data
+    return data
+
+
+def _refresh_downloads_bg(dl_dir: Path) -> None:
+    try:
+        out = _run_cmd(["du", "-sk", str(dl_dir)], timeout=8.0)
+        total_bytes: Optional[int] = None
+        if out:
+            try:
+                kb = int(out.split()[0])
+                total_bytes = kb * 1024
+            except (ValueError, IndexError):
+                total_bytes = None
+        _DOWNLOADS_CACHE["bytes"] = total_bytes
+        _DOWNLOADS_CACHE["ts"] = time.monotonic()
+    finally:
+        _DOWNLOADS_CACHE["refreshing"] = False
 
 
 def _get_downloads_bytes() -> Optional[int]:
     now = time.monotonic()
-    if _DOWNLOADS_CACHE["ts"] > 0 and (now - _DOWNLOADS_CACHE["ts"]) < 60.0:
+    if _DOWNLOADS_CACHE["ts"] > 0 and (now - _DOWNLOADS_CACHE["ts"]) < 90.0:
         return _DOWNLOADS_CACHE["bytes"]
 
     media_dir = Path.home() / "Downloads" / "media"
@@ -217,71 +248,78 @@ def _get_downloads_bytes() -> Optional[int]:
         _DOWNLOADS_CACHE["bytes"] = 0
         return 0
 
-    out = _run_cmd(["du", "-sk", str(dl_dir)], timeout=2.5)
-    total_bytes: Optional[int] = None
-    if out:
-        try:
-            kb = int(out.split()[0])
-            total_bytes = kb * 1024
-        except (ValueError, IndexError):
-            total_bytes = None
-    _DOWNLOADS_CACHE["ts"] = now
-    _DOWNLOADS_CACHE["bytes"] = total_bytes
-    return total_bytes
+    if not _DOWNLOADS_CACHE["refreshing"]:
+        _DOWNLOADS_CACHE["refreshing"] = True
+        threading.Thread(target=_refresh_downloads_bg, args=(dl_dir,), daemon=True).start()
+    return _DOWNLOADS_CACHE["bytes"]
 
 
 def collect_telemetry() -> Dict[str, Any]:
-    device = _get_device_info()
-    uptime_human, loads = _get_uptime_and_load()
-    cpu_pct, cpu_source = _get_cpu_percent(loads[0], device["cpu_cores"])
+    now = time.monotonic()
+    cached = _TELEMETRY_CACHE["data"]
+    if cached is not None and (now - _TELEMETRY_CACHE["ts"]) < 2.5:
+        return cached
 
-    vm = psutil.virtual_memory()
-    try:
-        sm = psutil.swap_memory()
-        swap = {
-            "total_mb": round(sm.total / (1024 * 1024), 1),
-            "used_mb": round(sm.used / (1024 * 1024), 1),
-            "free_mb": round(sm.free / (1024 * 1024), 1),
-            "percent": round(sm.percent, 1),
+    with _TELEMETRY_LOCK:
+        now = time.monotonic()
+        cached = _TELEMETRY_CACHE["data"]
+        if cached is not None and (now - _TELEMETRY_CACHE["ts"]) < 2.5:
+            return cached
+
+        device = _get_device_info()
+        uptime_human, loads = _get_uptime_and_load()
+        cpu_pct, cpu_source = _get_cpu_percent(loads[0], device["cpu_cores"])
+
+        vm = psutil.virtual_memory()
+        try:
+            sm = psutil.swap_memory()
+            swap = {
+                "total_mb": round(sm.total / (1024 * 1024), 1),
+                "used_mb": round(sm.used / (1024 * 1024), 1),
+                "free_mb": round(sm.free / (1024 * 1024), 1),
+                "percent": round(sm.percent, 1),
+            }
+        except Exception:
+            swap = {"total_mb": 0.0, "used_mb": 0.0, "free_mb": 0.0, "percent": 0.0}
+
+        du = psutil.disk_usage(str(Path.home()))
+        dl_bytes = _get_downloads_bytes()
+
+        data = {
+            "timestamp": int(time.time()),
+            "device": device,
+            "cpu": {
+                "percent": cpu_pct,
+                "source": cpu_source,
+                "cores": device["cpu_cores"],
+                "load_1m": loads[0],
+                "load_5m": loads[1],
+                "load_15m": loads[2],
+            },
+            "memory": {
+                "total_mb": round(vm.total / (1024 * 1024), 1),
+                "used_mb": round((vm.total - vm.available) / (1024 * 1024), 1),
+                "available_mb": round(vm.available / (1024 * 1024), 1),
+                "percent": round(((vm.total - vm.available) / vm.total) * 100.0, 1)
+                if vm.total
+                else 0.0,
+            },
+            "swap": swap,
+            "disk": {
+                "total_gb": round(du.total / (1024 ** 3), 1),
+                "used_gb": round(du.used / (1024 ** 3), 1),
+                "free_gb": round(du.free / (1024 ** 3), 1),
+                "percent": round(du.percent, 1),
+                "downloads_gb": round(dl_bytes / (1024 ** 3), 2)
+                if dl_bytes is not None
+                else None,
+            },
+            "uptime": {
+                "human": uptime_human or "—",
+            },
+            "battery": _get_battery_info(),
+            "network": _get_network_info(),
         }
-    except Exception:
-        swap = {"total_mb": 0.0, "used_mb": 0.0, "free_mb": 0.0, "percent": 0.0}
-
-    du = psutil.disk_usage(str(Path.home()))
-    dl_bytes = _get_downloads_bytes()
-
-    return {
-        "timestamp": int(time.time()),
-        "device": device,
-        "cpu": {
-            "percent": cpu_pct,
-            "source": cpu_source,
-            "cores": device["cpu_cores"],
-            "load_1m": loads[0],
-            "load_5m": loads[1],
-            "load_15m": loads[2],
-        },
-        "memory": {
-            "total_mb": round(vm.total / (1024 * 1024), 1),
-            "used_mb": round((vm.total - vm.available) / (1024 * 1024), 1),
-            "available_mb": round(vm.available / (1024 * 1024), 1),
-            "percent": round(((vm.total - vm.available) / vm.total) * 100.0, 1)
-            if vm.total
-            else 0.0,
-        },
-        "swap": swap,
-        "disk": {
-            "total_gb": round(du.total / (1024 ** 3), 1),
-            "used_gb": round(du.used / (1024 ** 3), 1),
-            "free_gb": round(du.free / (1024 ** 3), 1),
-            "percent": round(du.percent, 1),
-            "downloads_gb": round(dl_bytes / (1024 ** 3), 2)
-            if dl_bytes is not None
-            else None,
-        },
-        "uptime": {
-            "human": uptime_human or "—",
-        },
-        "battery": _get_battery_info(),
-        "network": _get_network_info(),
-    }
+        _TELEMETRY_CACHE["ts"] = now
+        _TELEMETRY_CACHE["data"] = data
+        return data
