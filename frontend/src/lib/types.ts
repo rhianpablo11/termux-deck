@@ -1,0 +1,309 @@
+export type ServiceStatus = 'running' | 'starting' | 'stopped' | 'error';
+
+export type NavTab =
+  | 'dashboard'
+  | 'services'
+  | 'cinema'
+  | 'downloader'
+  | 'torrents'
+  | 'files'
+  | 'vault'
+  | 'terminal'
+  | 'logs'
+  | 'system';
+
+export interface UserPermissions {
+  dashboard: boolean;
+  services: boolean;
+  cinema: boolean;
+  downloader: boolean;
+  torrents: boolean;
+  files: boolean;
+  files_scope: 'media' | 'custom' | 'full';
+  files_root?: string | null;
+  terminal: boolean;
+  logs: boolean;
+  vault: boolean;
+  system: boolean;
+}
+
+export interface UserAccount {
+  username: string;
+  role: 'admin' | 'user';
+  permissions: UserPermissions;
+}
+
+export interface TelemetryData {
+  timestamp: number;
+  device: {
+    model: string;
+    android_version: string;
+    android_sdk: string;
+    arch: string;
+    kernel: string;
+    python_version: string;
+    hostname: string;
+    cpu_cores: number;
+  };
+  cpu: {
+    percent: number;
+    source: string;
+    cores: number;
+    load_1m: number;
+    load_5m: number;
+    load_15m: number;
+  };
+  memory: {
+    total_mb: number;
+    used_mb: number;
+    available_mb: number;
+    percent: number;
+  };
+  swap: {
+    total_mb: number;
+    used_mb: number;
+    free_mb: number;
+    percent: number;
+  };
+  disk: {
+    total_gb: number;
+    used_gb: number;
+    free_gb: number;
+    percent: number;
+    downloads_gb: number | null;
+  };
+  uptime: {
+    human: string;
+  };
+  battery: {
+    available: boolean;
+    source: string | null;
+    percent: number | null;
+    status: string;
+    temperature_c: number | null;
+  };
+  network: {
+    interfaces: { name: string; ip: string }[];
+    lan_ip: string | null;
+    tailscale_ip: string | null;
+  };
+}
+
+export interface ServiceItem {
+  id: string;
+  name: string;
+  description?: string | null;
+  command: string[];
+  match_pattern: string;
+  match_mode: 'exact' | 'cmdline';
+  port?: number | null;
+  url_path?: string | null;
+  protocol: 'http' | 'https' | 'ftp' | 'ssh' | 'tcp';
+  autostart: boolean;
+  protected: boolean;
+  category: string;
+  has_secrets: boolean;
+  working_dir?: string | null;
+  status: ServiceStatus;
+  port_open: boolean;
+  pid?: number | null;
+  pids: number[];
+  memory_mb: number;
+  uptime_seconds?: number | null;
+  url?: string | null;
+  internal_tab?: NavTab | null;
+  executable_exists: boolean;
+  last_error?: string | null;
+}
+
+export interface ServiceFormPayload {
+  id: string;
+  name: string;
+  description?: string | null;
+  command: string[];
+  match_pattern: string;
+  match_mode: 'exact' | 'cmdline';
+  port?: number | null;
+  url_path?: string | null;
+  protocol: 'http' | 'https' | 'ftp' | 'ssh' | 'tcp';
+  autostart: boolean;
+  category: string;
+  working_dir?: string | null;
+}
+
+export interface LogSource {
+  id: string;
+  name: string;
+}
+
+export interface AuthStatus {
+  configured: boolean;
+  authenticated: boolean;
+  username?: string | null;
+  role?: 'admin' | 'user' | null;
+  permissions?: UserPermissions | null;
+}
+
+export interface FileBookmark {
+  label: string;
+  path: string;
+}
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  is_symlink: boolean;
+  size: number;
+  modified: number;
+  permissions: string;
+  mime: string;
+  editable: boolean;
+  is_image: boolean;
+  is_video: boolean;
+  is_audio: boolean;
+  protected: boolean;
+}
+
+export interface FileListResponse {
+  path: string;
+  parent: string | null;
+  entries: FileEntry[];
+}
+
+export interface FileContentResponse {
+  path: string;
+  name: string;
+  size: number;
+  content: string;
+}
+
+export interface DownloadDestination {
+  id: string;
+  label: string;
+  path: string;
+}
+
+export interface DownloaderStatus {
+  yt_dlp_available: boolean;
+  yt_dlp_version: string | null;
+  ffmpeg_available: boolean;
+  node_available: boolean;
+  destinations: DownloadDestination[];
+  can_vault?: boolean;
+  vault_unlocked?: boolean;
+  vault_configured?: boolean;
+}
+
+export interface ScrapedMediaItem {
+  url: string;
+  label: string;
+  kind: 'embed' | 'video' | 'audio' | 'image' | 'stream' | 'file';
+  engine?: 'yt-dlp' | 'direct' | 'scraper';
+  referer?: string | null;
+}
+
+export interface DownloadProbeResult {
+  engine: 'yt-dlp' | 'direct' | 'scraper';
+  url: string;
+  title: string;
+  uploader?: string | null;
+  extractor: string;
+  thumbnail?: string | null;
+  duration?: number | null;
+  is_playlist: boolean;
+  playlist_count?: number | null;
+  content_type?: string | null;
+  content_length?: number | null;
+  qualities: string[];
+  media_items: ScrapedMediaItem[];
+}
+
+export interface DownloadJob {
+  id: string;
+  url: string;
+  title: string;
+  thumbnail?: string | null;
+  extractor: string;
+  engine: 'yt-dlp' | 'direct' | 'scraper';
+  quality: string;
+  destination: string;
+  in_vault?: 'open' | 'encrypted' | null;
+  allow_playlist: boolean;
+  subtitles: boolean;
+  status: 'queued' | 'downloading' | 'processing' | 'done' | 'error' | 'canceled';
+  progress: number;
+  speed?: string | null;
+  eta?: string | null;
+  size?: string | null;
+  filepath?: string | null;
+  error?: string | null;
+  created_at: number;
+  finished_at?: number | null;
+}
+
+export interface VaultStatus {
+  configured: boolean;
+  unlocked: boolean;
+  auto_lock_minutes: number;
+  expires_in_seconds: number;
+  open_count: number;
+  encrypted_count: number;
+}
+
+export interface VaultEncryptedEntry {
+  id: string;
+  name: string;
+  size: number;
+  modified: number;
+  mime: string;
+  is_image: boolean;
+  is_video: boolean;
+  is_audio: boolean;
+  editable: boolean;
+}
+
+export interface TorrentItem {
+  id: number;
+  name: string;
+  status: 'stopped' | 'check_wait' | 'check' | 'download_wait' | 'downloading' | 'seed_wait' | 'seeding';
+  percent: number;
+  rate_download: number;
+  rate_upload: number;
+  eta: number;
+  total_size: number;
+  size_when_done: number;
+  downloaded: number;
+  uploaded: number;
+  download_dir: string;
+  error?: string | null;
+  peers_connected: number;
+  peers_sending: number;
+  peers_getting: number;
+  added_date: number;
+}
+
+export interface TorrentLimits {
+  speed_limit_down: number;
+  speed_limit_down_enabled: boolean;
+  speed_limit_up: number;
+  speed_limit_up_enabled: boolean;
+  alt_speed_enabled: boolean;
+  download_queue_size: number;
+  download_queue_enabled: boolean;
+}
+
+export interface TorrentOverview {
+  version?: string | null;
+  download_dir?: string | null;
+  limits: TorrentLimits;
+  destinations: DownloadDestination[];
+  torrents: TorrentItem[];
+}
+
+export interface TorrentSecurityStatus {
+  auth_required: boolean;
+  username: string;
+  local_only: boolean;
+  rpc_port: number;
+}

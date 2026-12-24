@@ -1,0 +1,898 @@
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import __version__
+from .auth import (
+    COOKIE_NAME,
+    SESSION_TTL_SECONDS,
+    check_rate_limit,
+    clear_login_failures,
+    create_session_token,
+    create_user,
+    delete_user,
+    get_current_user,
+    get_user_from_cookie,
+    has_permission,
+    is_configured,
+    list_users,
+    record_login_failure,
+    require_admin,
+    require_auth,
+    require_permission,
+    setup_initial_account,
+    update_own_credentials,
+    update_user,
+    verify_credentials,
+)
+from .config import ensure_dirs, find_frontend_dist, load_services
+from .downloader import download_manager, get_engine_status, probe_url, update_yt_dlp
+from .file_manager import (
+    _effective_root,
+    _is_protected_root,
+    _resolve_path,
+    delete_entry,
+    get_bookmarks,
+    guess_media_type,
+    list_directory,
+    make_directory,
+    move_entry,
+    read_file_content,
+    resolve_download_path,
+    stream_upload,
+    suggest_directories,
+    write_file_content,
+)
+from .log_manager import append_log_line, clear_log, read_tail, stream_log_sse
+from .models import (
+    AuthStatusResponse,
+    AutostartPatch,
+    ChangePasswordRequest,
+    DownloadJobCreate,
+    DownloadProbeRequest,
+    FileContentUpdate,
+    LoginRequest,
+    MkdirRequest,
+    MoveRequest,
+    ServiceCreate,
+    ServiceRuntime,
+    ServiceUpdate,
+    SetupRequest,
+    TorrentActionRequest,
+    TorrentAddRequest,
+    TorrentLimitsRequest,
+    TorrentSecurityRequest,
+    UserCreateRequest,
+    UserUpdateRequest,
+    VaultChangePasswordRequest,
+    VaultDecryptToOpenRequest,
+    VaultEncryptFromOpenRequest,
+    VaultExportToServerRequest,
+    VaultImportFromServerRequest,
+    VaultRenameEncryptedRequest,
+    VaultSettingsRequest,
+    VaultSetupRequest,
+    VaultUnlockRequest,
+)
+from .process_manager import process_manager
+from .telemetry import collect_telemetry
+from .terminal import terminal_websocket
+from . import torrents, vault
+
+ensure_dirs()
+
+app = FastAPI(title="Termux Deck", version=__version__)
+
+
+def _set_session_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=token,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=False,
+    )
+
+
+def _user_files_access(user: Dict[str, Any]):
+    if user.get("role") == "admin":
+        return "full", None
+    perms = user.get("permissions") or {}
+    scope = perms.get("files_scope", "media")
+    if scope not in ("full", "media", "custom"):
+        scope = "media"
+    custom_root = perms.get("files_root") if scope == "custom" else None
+    return scope, custom_root
+
+
+@app.on_event("startup")
+def on_startup() -> None:
+    ensure_dirs()
+    append_log_line("s9-deck", f"[s9-deck] S9 Deck v{__version__} iniciado")
+    process_manager.run_autostart()
+
+
+@app.get("/api/health")
+def health() -> Dict[str, Any]:
+    return {"ok": True, "version": __version__, "service": "s9-deck"}
+
+
+# --- Auth (público apenas status/setup/login/logout) ---
+
+@app.get("/api/auth/status", response_model=AuthStatusResponse)
+def auth_status(request: Request) -> Dict[str, Any]:
+    configured = is_configured()
+    user = get_user_from_cookie(request.cookies.get(COOKIE_NAME))
+    if not user:
+        return {
+            "configured": configured,
+            "authenticated": False,
+            "username": None,
+            "role": None,
+            "permissions": None,
+        }
+    return {
+        "configured": configured,
+        "authenticated": True,
+        "username": user["username"],
+        "role": user["role"],
+        "permissions": user["permissions"],
+    }
+
+
+@app.post("/api/auth/setup", response_model=AuthStatusResponse)
+def auth_setup(body: SetupRequest, response: Response) -> Dict[str, Any]:
+    user = setup_initial_account(body.username, body.password)
+    _set_session_cookie(response, create_session_token(user["username"]))
+    return {
+        "configured": True,
+        "authenticated": True,
+        "username": user["username"],
+        "role": user["role"],
+        "permissions": user["permissions"],
+    }
+
+
+@app.post("/api/auth/login", response_model=AuthStatusResponse)
+def auth_login(body: LoginRequest, request: Request, response: Response) -> Dict[str, Any]:
+    if not is_configured():
+        raise HTTPException(
+            status_code=400, detail="Conta ainda não configurada. Crie seu usuário primeiro."
+        )
+    check_rate_limit(request)
+    user = verify_credentials(body.username, body.password)
+    if not user:
+        record_login_failure(request)
+        raise HTTPException(status_code=401, detail="Usuário ou senha incorretos")
+    clear_login_failures(request)
+    _set_session_cookie(response, create_session_token(user["username"]))
+    return {
+        "configured": True,
+        "authenticated": True,
+        "username": user["username"],
+        "role": user["role"],
+        "permissions": user["permissions"],
+    }
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request, response: Response) -> Dict[str, bool]:
+    user = get_user_from_cookie(request.cookies.get(COOKIE_NAME))
+    if user:
+        vault.lock_vault(user["username"])
+    response.delete_cookie(key=COOKIE_NAME)
+    return {"ok": True}
+
+
+@app.post("/api/auth/change-password", response_model=AuthStatusResponse)
+def auth_change_password(
+    body: ChangePasswordRequest,
+    response: Response,
+    user: Dict[str, Any] = Depends(require_auth),
+) -> Dict[str, Any]:
+    updated_user, new_token = update_own_credentials(
+        actor_username=user["username"],
+        current_password=body.current_password,
+        new_username=body.new_username,
+        new_password=body.new_password,
+    )
+    _set_session_cookie(response, new_token)
+    return {
+        "configured": True,
+        "authenticated": True,
+        "username": updated_user["username"],
+        "role": updated_user["role"],
+        "permissions": updated_user["permissions"],
+    }
+
+
+# --- User Management (admin only) ---
+
+@app.get("/api/users", dependencies=[Depends(require_admin)])
+def api_list_users() -> List[Dict[str, Any]]:
+    return list_users()
+
+
+@app.post("/api/users", dependencies=[Depends(require_admin)])
+def api_create_user(body: UserCreateRequest) -> Dict[str, Any]:
+    perms = body.permissions.dict() if body.permissions is not None else None
+    return create_user(
+        username=body.username,
+        password=body.password,
+        role=body.role,
+        permissions=perms,
+        create_files_root=body.create_files_root,
+    )
+
+
+@app.put("/api/users/{username}", dependencies=[Depends(require_admin)])
+def api_update_user(username: str, body: UserUpdateRequest) -> Dict[str, Any]:
+    perms = body.permissions.dict() if body.permissions is not None else None
+    return update_user(
+        target_username=username,
+        role=body.role,
+        permissions=perms,
+        new_password=body.password,
+        create_files_root=body.create_files_root,
+    )
+
+
+@app.delete("/api/users/{username}")
+def api_delete_user(
+    username: str,
+    admin: Dict[str, Any] = Depends(require_admin),
+) -> Dict[str, Any]:
+    res = delete_user(username, actor_username=admin["username"])
+    vault.lock_vault(username)
+    return res
+
+
+# --- Telemetry ---
+
+@app.get(
+    "/api/telemetry",
+    dependencies=[Depends(require_permission("dashboard", "cinema", "system", "services"))],
+)
+def get_telemetry() -> Dict[str, Any]:
+    return collect_telemetry()
+
+
+# --- Services ---
+
+def _req_host(request: Request) -> str:
+    return request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost"
+
+
+@app.get("/api/services", response_model=List[ServiceRuntime])
+def list_services(
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("dashboard", "services", "cinema", "system")),
+) -> List[Dict[str, Any]]:
+    svcs = process_manager.list_services(request_host=_req_host(request))
+    if has_permission(user, "dashboard", "services", "system"):
+        return svcs
+    # Usuário com apenas permissão 'cinema' enxerga somente o Jellyfin
+    return [s for s in svcs if s["id"] == "jellyfin"]
+
+
+@app.post("/api/services", response_model=ServiceRuntime, dependencies=[Depends(require_permission("services"))])
+def create_service(body: ServiceCreate, request: Request) -> Dict[str, Any]:
+    return process_manager.create_service(body.dict(), request_host=_req_host(request))
+
+
+@app.put("/api/services/{service_id}", response_model=ServiceRuntime, dependencies=[Depends(require_permission("services"))])
+def update_service(
+    service_id: str, body: ServiceUpdate, request: Request
+) -> Dict[str, Any]:
+    updates = {k: v for k, v in body.dict().items() if v is not None}
+    return process_manager.update_service(
+        service_id, updates, request_host=_req_host(request)
+    )
+
+
+@app.delete("/api/services/{service_id}", dependencies=[Depends(require_permission("services"))])
+def delete_service(service_id: str) -> Dict[str, Any]:
+    return process_manager.delete_service(service_id)
+
+
+@app.post("/api/services/{service_id}/start", response_model=ServiceRuntime)
+def start_service(
+    service_id: str,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_auth),
+) -> Dict[str, Any]:
+    if not (has_permission(user, "services") or (service_id == "jellyfin" and has_permission(user, "cinema"))):
+        raise HTTPException(status_code=403, detail="Você não tem permissão para iniciar este serviço.")
+    return process_manager.start_service(service_id, request_host=_req_host(request))
+
+
+@app.post("/api/services/{service_id}/stop", response_model=ServiceRuntime)
+def stop_service(
+    service_id: str,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_auth),
+) -> Dict[str, Any]:
+    if not (has_permission(user, "services") or (service_id == "jellyfin" and has_permission(user, "cinema"))):
+        raise HTTPException(status_code=403, detail="Você não tem permissão para parar este serviço.")
+    return process_manager.stop_service(service_id, request_host=_req_host(request))
+
+
+@app.post("/api/services/{service_id}/restart", response_model=ServiceRuntime, dependencies=[Depends(require_permission("services"))])
+def restart_service(service_id: str, request: Request) -> Dict[str, Any]:
+    return process_manager.restart_service(service_id, request_host=_req_host(request))
+
+
+@app.patch("/api/services/{service_id}/autostart", response_model=ServiceRuntime, dependencies=[Depends(require_permission("services"))])
+def patch_autostart(
+    service_id: str, body: AutostartPatch, request: Request
+) -> Dict[str, Any]:
+    return process_manager.set_autostart(
+        service_id, body.autostart, request_host=_req_host(request)
+    )
+
+
+# --- Logs ---
+
+@app.get("/api/logs/sources", dependencies=[Depends(require_permission("logs"))])
+def list_log_sources() -> List[Dict[str, str]]:
+    sources = [{"id": "s9-deck", "name": "Termux Deck (Painel)"}]
+    for svc in load_services():
+        sources.append({"id": svc["id"], "name": svc.get("name", svc["id"])})
+    return sources
+
+
+@app.get("/api/logs/{source_id}", dependencies=[Depends(require_permission("logs"))])
+def get_logs(source_id: str, lines: int = Query(default=200, ge=1, le=2000)) -> Dict[str, Any]:
+    return read_tail(source_id, lines=lines)
+
+
+@app.get("/api/logs/{source_id}/stream", dependencies=[Depends(require_permission("logs"))])
+async def stream_logs(
+    source_id: str,
+    request: Request,
+    lines: int = Query(default=120, ge=1, le=1000),
+) -> StreamingResponse:
+    return StreamingResponse(
+        stream_log_sse(source_id, request, initial_lines=lines),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.delete("/api/logs/{source_id}", dependencies=[Depends(require_permission("logs"))])
+def delete_logs(source_id: str) -> Dict[str, Any]:
+    return clear_log(source_id)
+
+
+# --- File Manager (com escopo media/custom/full por usuário) ---
+
+@app.get("/api/files/suggest-dirs")
+def files_suggest_dirs(
+    prefix: str = Query(default=""),
+    limit: int = Query(default=15, ge=1, le=50),
+    user: Dict[str, Any] = Depends(require_permission("files", "downloader", "system")),
+) -> List[str]:
+    scope, root = _user_files_access(user)
+    return suggest_directories(prefix=prefix, scope=scope, custom_root=root, limit=limit)
+
+
+@app.get("/api/files/bookmarks")
+def files_bookmarks(
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> List[Dict[str, str]]:
+    scope, root = _user_files_access(user)
+    return get_bookmarks(scope=scope, custom_root=root)
+
+
+@app.get("/api/files/list")
+def files_list(
+    path: Optional[str] = Query(default=None),
+    hidden: bool = Query(default=False),
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    return list_directory(path, show_hidden=hidden, scope=scope, custom_root=root)
+
+
+@app.get("/api/files/download")
+def files_download(
+    path: str = Query(...),
+    inline: bool = Query(default=False),
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> FileResponse:
+    scope, root = _user_files_access(user)
+    target = resolve_download_path(path, scope=scope, custom_root=root)
+    media_type = guess_media_type(target)
+    if inline:
+        return FileResponse(str(target), media_type=media_type)
+    return FileResponse(str(target), filename=target.name, media_type=media_type)
+
+
+@app.get("/api/files/content")
+def files_read_content(
+    path: str = Query(...),
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    return read_file_content(path, scope=scope, custom_root=root)
+
+
+@app.put("/api/files/content")
+def files_write_content(
+    body: FileContentUpdate,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    return write_file_content(body.path, body.content, scope=scope, custom_root=root)
+
+
+@app.post("/api/files/upload")
+async def files_upload(
+    request: Request,
+    path: str = Query(...),
+    filename: str = Query(...),
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    return await stream_upload(path, filename, request, scope=scope, custom_root=root)
+
+
+@app.post("/api/files/mkdir")
+def files_mkdir(
+    body: MkdirRequest,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    return make_directory(body.path, body.name, scope=scope, custom_root=root)
+
+
+@app.post("/api/files/move")
+def files_move(
+    body: MoveRequest,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    return move_entry(body.source, body.destination, scope=scope, custom_root=root)
+
+
+@app.delete("/api/files/delete")
+def files_delete(
+    path: str = Query(...),
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    return delete_entry(path, scope=scope, custom_root=root)
+
+
+# --- Downloader / MeTube / Scraper ---
+
+@app.get("/api/downloader/status")
+def downloader_status(
+    user: Dict[str, Any] = Depends(require_permission("downloader")),
+) -> Dict[str, Any]:
+    st = get_engine_status()
+    can_vault = has_permission(user, "vault")
+    st["can_vault"] = can_vault
+    if can_vault:
+        vs = vault.get_status(user["username"])
+        st["vault_unlocked"] = bool(vs.get("unlocked"))
+        st["vault_configured"] = bool(vs.get("configured"))
+    else:
+        st["vault_unlocked"] = False
+        st["vault_configured"] = False
+    return st
+
+
+@app.post("/api/downloader/probe", dependencies=[Depends(require_permission("downloader"))])
+def downloader_probe(body: DownloadProbeRequest) -> Dict[str, Any]:
+    return probe_url(body.url, allow_playlist=body.allow_playlist)
+
+
+@app.get("/api/downloader/jobs", dependencies=[Depends(require_permission("downloader"))])
+def downloader_list_jobs() -> List[Dict[str, Any]]:
+    return download_manager.list_jobs()
+
+
+@app.post("/api/downloader/jobs")
+def downloader_create_job(
+    body: DownloadJobCreate,
+    user: Dict[str, Any] = Depends(require_permission("downloader")),
+) -> Dict[str, Any]:
+    data = body.dict()
+    vault_mode = data.get("vault_mode") or "none"
+    vault_key: Optional[bytes] = None
+    if vault_mode in ("open", "encrypted"):
+        if not has_permission(user, "vault"):
+            raise HTTPException(status_code=403, detail="Você não tem permissão para acessar o Cofre.")
+        vault_key = vault.require_unlocked_key(user["username"])
+    else:
+        scope, root = _user_files_access(user)
+        if scope != "full":
+            resolved = _resolve_path(data.get("destination"), scope=scope, custom_root=root)
+            data["destination"] = str(resolved)
+    return download_manager.create_job(data, vault_key=vault_key)
+
+
+@app.post("/api/downloader/jobs/{job_id}/cancel", dependencies=[Depends(require_permission("downloader"))])
+def downloader_cancel_job(job_id: str) -> Dict[str, Any]:
+    return download_manager.cancel_job(job_id)
+
+
+@app.delete("/api/downloader/jobs/{job_id}", dependencies=[Depends(require_permission("downloader"))])
+def downloader_delete_job(job_id: str) -> Dict[str, Any]:
+    return download_manager.delete_job(job_id)
+
+
+@app.delete("/api/downloader/jobs", dependencies=[Depends(require_permission("downloader"))])
+def downloader_clear_history() -> Dict[str, Any]:
+    return download_manager.clear_history()
+
+
+@app.post("/api/downloader/update-engine", dependencies=[Depends(require_permission("downloader"))])
+def downloader_update_engine() -> Dict[str, Any]:
+    return update_yt_dlp()
+
+
+# --- Torrents (Transmission RPC com controle de permissão e segurança da porta 9091) ---
+
+@app.get("/api/torrents", dependencies=[Depends(require_permission("torrents"))])
+def api_torrents_overview() -> Dict[str, Any]:
+    return torrents.get_overview()
+
+
+@app.post("/api/torrents/add", dependencies=[Depends(require_permission("torrents"))])
+def api_torrents_add(body: TorrentAddRequest) -> Dict[str, Any]:
+    return torrents.add_torrent_url(body.url, body.download_dir)
+
+
+@app.post("/api/torrents/upload", dependencies=[Depends(require_permission("torrents"))])
+async def api_torrents_upload(
+    request: Request,
+    download_dir: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    raw = await request.body()
+    return torrents.add_torrent_bytes(raw, download_dir)
+
+
+@app.post("/api/torrents/{torrent_id}/action", dependencies=[Depends(require_permission("torrents"))])
+def api_torrents_action(torrent_id: int, body: TorrentActionRequest) -> Dict[str, Any]:
+    return torrents.torrent_action(torrent_id, body.action)
+
+
+@app.post("/api/torrents/limits", dependencies=[Depends(require_permission("torrents"))])
+def api_torrents_limits(body: TorrentLimitsRequest) -> Dict[str, Any]:
+    return torrents.update_limits(body.dict())
+
+
+@app.get("/api/torrents/security", dependencies=[Depends(require_admin)])
+def api_torrents_security() -> Dict[str, Any]:
+    return torrents.get_security_status()
+
+
+@app.post("/api/torrents/security", dependencies=[Depends(require_admin)])
+def api_torrents_configure_security(body: TorrentSecurityRequest) -> Dict[str, Any]:
+    return torrents.configure_security(
+        auth_required=body.auth_required,
+        username=body.username,
+        password=body.password,
+        local_only=body.local_only,
+    )
+
+
+# --- Cofre Seguro (Opção A: Espaço Isolado + Opção B: AES-256-GCM) ---
+
+@app.get("/api/vault/status")
+def api_vault_status(user: Dict[str, Any] = Depends(require_permission("vault"))) -> Dict[str, Any]:
+    return vault.get_status(user["username"])
+
+
+@app.post("/api/vault/setup")
+def api_vault_setup(
+    body: VaultSetupRequest,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    return vault.setup_vault(user["username"], body.password, body.auto_lock_minutes)
+
+
+@app.post("/api/vault/unlock")
+def api_vault_unlock(
+    body: VaultUnlockRequest,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    return vault.unlock_vault(user["username"], body.password)
+
+
+@app.post("/api/vault/lock")
+def api_vault_lock(user: Dict[str, Any] = Depends(require_permission("vault"))) -> Dict[str, Any]:
+    return vault.lock_vault(user["username"])
+
+
+@app.post("/api/vault/settings")
+def api_vault_settings(
+    body: VaultSettingsRequest,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    return vault.update_settings(user["username"], body.auto_lock_minutes)
+
+
+@app.post("/api/vault/change-password")
+def api_vault_change_password(
+    body: VaultChangePasswordRequest,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    return vault.change_vault_password(user["username"], body.current_password, body.new_password)
+
+
+# Vault Option A (Espaço Isolado)
+@app.get("/api/vault/open/list")
+def api_vault_open_list(
+    path: Optional[str] = Query(default=""),
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"])
+    return vault.open_list(path)
+
+
+@app.get("/api/vault/open/dirs")
+def api_vault_open_dirs(
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> List[str]:
+    vault.require_unlocked_key(user["username"])
+    return vault.open_list_dirs()
+
+
+@app.post("/api/vault/open/mkdir")
+def api_vault_open_mkdir(
+    body: MkdirRequest,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"])
+    return vault.open_mkdir(body.path, body.name)
+
+
+@app.post("/api/vault/open/upload")
+async def api_vault_open_upload(
+    request: Request,
+    path: Optional[str] = Query(default=""),
+    filename: str = Query(...),
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"])
+    return await vault.open_upload(path, filename, request)
+
+
+@app.get("/api/vault/open/download")
+def api_vault_open_download(
+    path: str = Query(...),
+    inline: bool = Query(default=False),
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> FileResponse:
+    vault.require_unlocked_key(user["username"])
+    target = vault.open_resolve_download(path)
+    media_type = guess_media_type(target)
+    if inline:
+        return FileResponse(str(target), media_type=media_type, headers={"Cache-Control": "no-store"})
+    return FileResponse(str(target), filename=target.name, media_type=media_type, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/vault/open/content")
+def api_vault_open_read_content(
+    path: str = Query(...),
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"])
+    return vault.open_read_content(path)
+
+
+@app.put("/api/vault/open/content")
+def api_vault_open_write_content(
+    body: FileContentUpdate,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"])
+    return vault.open_write_content(body.path, body.content)
+
+
+@app.post("/api/vault/open/move")
+def api_vault_open_move(
+    body: MoveRequest,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"])
+    return vault.open_move(body.source, body.destination)
+
+
+@app.delete("/api/vault/open/delete")
+def api_vault_open_delete(
+    path: str = Query(...),
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"])
+    return vault.open_delete(path)
+
+
+# Vault Option B (Criptografado AES-256-GCM)
+@app.get("/api/vault/encrypted/list")
+def api_vault_enc_list(
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> List[Dict[str, Any]]:
+    key = vault.require_unlocked_key(user["username"])
+    return vault.enc_list(key)
+
+
+@app.post("/api/vault/encrypted/upload")
+async def api_vault_enc_upload(
+    request: Request,
+    filename: str = Query(...),
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    key = vault.require_unlocked_key(user["username"])
+    return await vault.enc_upload_stream(filename, request, key)
+
+
+@app.get("/api/vault/encrypted/file/{file_id}")
+def api_vault_enc_file(
+    file_id: str,
+    request: Request,
+    inline: bool = Query(default=False),
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> StreamingResponse:
+    key = vault.require_unlocked_key(user["username"])
+    return vault.stream_decrypted_response(file_id, key, request.headers.get("range"), inline=inline)
+
+
+@app.get("/api/vault/encrypted/content/{file_id}")
+def api_vault_enc_read_content(
+    file_id: str,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    key = vault.require_unlocked_key(user["username"])
+    return vault.enc_read_content(file_id, key)
+
+
+@app.put("/api/vault/encrypted/content/{file_id}")
+def api_vault_enc_write_content(
+    file_id: str,
+    body: FileContentUpdate,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    key = vault.require_unlocked_key(user["username"])
+    return vault.enc_write_content(file_id, body.content, key)
+
+
+@app.post("/api/vault/encrypted/rename/{file_id}")
+def api_vault_enc_rename(
+    file_id: str,
+    body: VaultRenameEncryptedRequest,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    key = vault.require_unlocked_key(user["username"])
+    return vault.enc_rename(file_id, body.name, key)
+
+
+@app.delete("/api/vault/encrypted/file/{file_id}")
+def api_vault_enc_delete(
+    file_id: str,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"])
+    return vault.enc_delete(file_id)
+
+
+# Transferências A <-> B
+@app.post("/api/vault/encrypt-from-open")
+def api_vault_encrypt_from_open(
+    body: VaultEncryptFromOpenRequest,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    key = vault.require_unlocked_key(user["username"])
+    return vault.encrypt_from_open(body.path, key, delete_original=body.delete_original)
+
+
+@app.post("/api/vault/decrypt-to-open")
+def api_vault_decrypt_to_open(
+    body: VaultDecryptToOpenRequest,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    key = vault.require_unlocked_key(user["username"])
+    return vault.decrypt_to_open(
+        body.file_id,
+        key,
+        delete_encrypted=body.delete_encrypted,
+        dest_rel_dir=body.dest_rel_dir,
+    )
+
+
+# Transferências Servidor <-> Cofre
+@app.post("/api/vault/import-from-server")
+def api_vault_import_from_server(
+    body: VaultImportFromServerRequest,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    if not has_permission(user, "files"):
+        raise HTTPException(
+            status_code=403, detail="Você não tem permissão para acessar arquivos do servidor."
+        )
+    key = vault.require_unlocked_key(user["username"])
+    scope, root_str = _user_files_access(user)
+    src = _resolve_path(body.source_path, scope=scope, custom_root=root_str)
+    eff_root = _effective_root(scope, root_str)
+    if body.delete_original and (
+        _is_protected_root(src) or (eff_root is not None and src == eff_root)
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Não é permitido mover esta pasta raiz protegida; use Copiar.",
+        )
+    return vault.import_from_server(
+        src,
+        body.target_mode,
+        key,
+        dest_rel_dir=body.dest_rel_dir,
+        delete_original=body.delete_original,
+    )
+
+
+@app.post("/api/vault/export-to-server")
+def api_vault_export_to_server(
+    body: VaultExportToServerRequest,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    if not has_permission(user, "files"):
+        raise HTTPException(
+            status_code=403, detail="Você não tem permissão para acessar arquivos do servidor."
+        )
+    key = vault.require_unlocked_key(user["username"])
+    scope, root_str = _user_files_access(user)
+    dest_dir = _resolve_path(body.dest_dir, scope=scope, custom_root=root_str)
+    return vault.export_to_server(
+        body.source_mode,
+        body.source_id,
+        dest_dir,
+        key,
+        delete_vault_item=body.delete_vault_item,
+    )
+
+
+# --- Terminal WebSocket (autenticado + permissão 'terminal') ---
+
+@app.websocket("/api/terminal/ws")
+async def ws_terminal(websocket: WebSocket) -> None:
+    await terminal_websocket(websocket)
+
+
+# --- Frontend SPA ---
+
+FRONTEND_DIST: Path = find_frontend_dist()
+_ASSETS_DIR = FRONTEND_DIST / "assets"
+if _ASSETS_DIR.is_dir():
+    app.mount("/assets", StaticFiles(directory=str(_ASSETS_DIR)), name="assets")
+
+
+@app.get("/{full_path:path}")
+def serve_spa(full_path: str):
+    if full_path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="Endpoint não encontrado")
+    index_file = FRONTEND_DIST / "index.html"
+    if full_path:
+        candidate = (FRONTEND_DIST / full_path).resolve()
+        try:
+            candidate.relative_to(FRONTEND_DIST.resolve())
+            if candidate.is_file():
+                return FileResponse(str(candidate))
+        except ValueError:
+            pass
+    if index_file.is_file():
+        return FileResponse(str(index_file))
+    return {
+        "ok": True,
+        "message": "S9 Deck backend ativo. Frontend ainda não foi compilado.",
+    }

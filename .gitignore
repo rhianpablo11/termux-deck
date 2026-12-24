@@ -1,0 +1,32 @@
+# Dependencies & build outputs
+frontend/node_modules/
+frontend/dist/
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Python cache & virtualenvs
+backend/**/__pycache__/
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+*.egg-info/
+
+# Environment & secrets (never commit!)
+.env
+.env.*
+secrets.json
+auth.json
+downloads.json
+services.json
+vault/
+*.s9enc
+
+# Backups, logs & OS junk
+*.bak
+*.log
+*.log.*
+.DS_Store
+Thumbs.db

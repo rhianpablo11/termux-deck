@@ -1,0 +1,889 @@
+import { FormEvent, useCallback, useEffect, useState } from 'react';
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  Monitor,
+  Moon,
+  Network,
+  Pencil,
+  Plus,
+  Shield,
+  Smartphone,
+  Sun,
+  Terminal,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
+import { api } from '../lib/api';
+import type { ResolvedTheme, ThemePreference } from '../lib/theme';
+import type {
+  AuthStatus,
+  NavTab,
+  ServiceItem,
+  TelemetryData,
+  UserAccount,
+  UserPermissions,
+} from '../lib/types';
+
+interface Props {
+  telemetry: TelemetryData | null;
+  services: ServiceItem[];
+  auth: AuthStatus;
+  onAuthChanged: (status?: AuthStatus) => void;
+  onOpenTab?: (tab: NavTab) => void;
+  themePref?: ThemePreference;
+  themeResolved?: ResolvedTheme;
+  onThemeChange?: (pref: ThemePreference) => void;
+}
+
+const ADMIN_PERMS: UserPermissions = {
+  dashboard: true,
+  services: true,
+  cinema: true,
+  downloader: true,
+  torrents: true,
+  files: true,
+  files_scope: 'full',
+  files_root: null,
+  terminal: true,
+  logs: true,
+  vault: true,
+  system: true,
+};
+
+const CINEMA_PRESET: UserPermissions = {
+  dashboard: false,
+  services: false,
+  cinema: true,
+  downloader: false,
+  torrents: false,
+  files: true,
+  files_scope: 'media',
+  files_root: null,
+  terminal: false,
+  logs: false,
+  vault: false,
+  system: false,
+};
+
+const FAMILY_PRESET: UserPermissions = {
+  dashboard: true,
+  services: false,
+  cinema: true,
+  downloader: true,
+  torrents: false,
+  files: true,
+  files_scope: 'media',
+  files_root: null,
+  terminal: false,
+  logs: false,
+  vault: false,
+  system: false,
+};
+
+const PERM_LABELS: { key: keyof Omit<UserPermissions, 'files_scope' | 'files_root'>; label: string }[] = [
+  { key: 'dashboard', label: 'Dashboard' },
+  { key: 'services', label: 'Serviços' },
+  { key: 'cinema', label: 'Cinema (Jellyfin)' },
+  { key: 'downloader', label: 'Downloader' },
+  { key: 'torrents', label: 'Torrents' },
+  { key: 'files', label: 'Arquivos' },
+  { key: 'vault', label: 'Cofre Seguro' },
+  { key: 'terminal', label: 'Terminal' },
+  { key: 'logs', label: 'Logs' },
+  { key: 'system', label: 'Sistema' },
+];
+
+export function SystemView({
+  telemetry,
+  services,
+  auth,
+  onAuthChanged,
+  onOpenTab,
+  themePref = 'system',
+  themeResolved = 'dark',
+  onThemeChange,
+}: Props) {
+  const isAdmin = auth.role === 'admin';
+  const [copiedIp, setCopiedIp] = useState<string | null>(null);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newUsername, setNewUsername] = useState(auth.username || 'admin');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [authMsg, setAuthMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  // Gestão de usuários (Admin)
+  const [users, setUsers] = useState<UserAccount[]>([]);
+  const [userModalOpen, setUserModalOpen] = useState(false);
+  const [editingUser, setEditingUser] = useState<UserAccount | null>(null);
+  const [uName, setUName] = useState('');
+  const [uPass, setUPass] = useState('');
+  const [uRole, setURole] = useState<'admin' | 'user'>('user');
+  const [uPerms, setUPerms] = useState<UserPermissions>(CINEMA_PRESET);
+  const [uCreateRoot, setUCreateRoot] = useState(true);
+  const [dirSuggestions, setDirSuggestions] = useState<string[]>([]);
+  const [uErr, setUErr] = useState('');
+  const [uSaving, setUSaving] = useState(false);
+
+  useEffect(() => {
+    if (!userModalOpen || uRole === 'admin' || !uPerms.files || uPerms.files_scope !== 'custom') {
+      setDirSuggestions([]);
+      return;
+    }
+    const query = uPerms.files_root || '';
+    const t = setTimeout(() => {
+      api
+        .suggestDirs(query, 12)
+        .then(setDirSuggestions)
+        .catch(() => setDirSuggestions([]));
+    }, 200);
+    return () => clearTimeout(t);
+  }, [userModalOpen, uRole, uPerms.files, uPerms.files_scope, uPerms.files_root]);
+
+  const loadUsers = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const list = await api.listUsers();
+      setUsers(list);
+    } catch {
+      // ignore
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    loadUsers();
+  }, [loadUsers]);
+
+  const copyText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedIp(text);
+      setTimeout(() => setCopiedIp(null), 1600);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleUpdateCredentials = async (e: FormEvent) => {
+    e.preventDefault();
+    setAuthMsg(null);
+    if (!currentPassword) {
+      setAuthMsg({ type: 'err', text: 'Informe a senha atual.' });
+      return;
+    }
+    if (newPassword && newPassword.length < 4) {
+      setAuthMsg({ type: 'err', text: 'A nova senha deve ter pelo menos 4 caracteres.' });
+      return;
+    }
+    if (newPassword && newPassword !== confirmPassword) {
+      setAuthMsg({ type: 'err', text: 'A confirmação da nova senha não coincide.' });
+      return;
+    }
+    setSaving(true);
+    try {
+      const updated = await api.changePassword({
+        current_password: currentPassword,
+        new_username: newUsername.trim() || undefined,
+        new_password: newPassword || undefined,
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setAuthMsg({
+        type: 'ok',
+        text: 'Credenciais atualizadas! Outras sessões foram desconectadas.',
+      });
+      onAuthChanged(updated);
+      loadUsers();
+    } catch (err) {
+      setAuthMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao atualizar credenciais.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openNewUser = () => {
+    setEditingUser(null);
+    setUName('');
+    setUPass('');
+    setURole('user');
+    setUPerms({ ...CINEMA_PRESET });
+    setUErr('');
+    setUserModalOpen(true);
+  };
+
+  const openEditUser = (u: UserAccount) => {
+    setEditingUser(u);
+    setUName(u.username);
+    setUPass('');
+    setURole(u.role);
+    setUPerms({ ...u.permissions });
+    setUErr('');
+    setUserModalOpen(true);
+  };
+
+  const handleSaveUser = async (e: FormEvent) => {
+    e.preventDefault();
+    setUErr('');
+    if (!editingUser && uName.trim().length < 2) {
+      setUErr('Usuário deve ter pelo menos 2 caracteres.');
+      return;
+    }
+    if (!editingUser && uPass.length < 4) {
+      setUErr('Senha inicial deve ter pelo menos 4 caracteres.');
+      return;
+    }
+    if (editingUser && uPass && uPass.length < 4) {
+      setUErr('Nova senha deve ter pelo menos 4 caracteres.');
+      return;
+    }
+    setUSaving(true);
+    try {
+      const finalPerms: UserPermissions =
+        uRole === 'admin' ? ADMIN_PERMS : uPerms;
+      if (editingUser) {
+        await api.updateUser(editingUser.username, {
+          role: uRole,
+          password: uPass || undefined,
+          permissions: finalPerms,
+          create_files_root: finalPerms.files_scope === 'custom' && uCreateRoot,
+        });
+      } else {
+        await api.createUser({
+          username: uName.trim(),
+          password: uPass,
+          role: uRole,
+          permissions: finalPerms,
+          create_files_root: finalPerms.files_scope === 'custom' && uCreateRoot,
+        });
+      }
+      setUserModalOpen(false);
+      await loadUsers();
+    } catch (err) {
+      setUErr(err instanceof Error ? err.message : 'Erro ao salvar usuário.');
+    } finally {
+      setUSaving(false);
+    }
+  };
+
+  const handleDeleteUser = async (u: UserAccount) => {
+    if (!window.confirm(`Excluir o usuário '${u.username}'?`)) return;
+    try {
+      await api.deleteUser(u.username);
+      await loadUsers();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : 'Erro ao excluir usuário.');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Hardware */}
+        <div className="glass-card p-6">
+          <div className="flex items-center gap-2.5 mb-4">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-500/10 border border-sky-500/20">
+              <Smartphone className="h-4 w-4 text-sky-400" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-100">Hardware & Sistema</h3>
+              <p className="text-xs text-zinc-400">Informações do servidor Android</p>
+            </div>
+          </div>
+
+          <dl className="grid grid-cols-2 gap-3 text-xs">
+            {[
+              ['Modelo', telemetry?.device.model ?? '—'],
+              [
+                'Android',
+                telemetry
+                  ? `${telemetry.device.android_version} (SDK ${telemetry.device.android_sdk})`
+                  : '—',
+              ],
+              ['Arquitetura', telemetry?.device.arch ?? '—'],
+              ['Núcleos CPU', telemetry ? String(telemetry.device.cpu_cores) : '—'],
+              ['Python', telemetry?.device.python_version ?? '—'],
+              ['Uptime', telemetry?.uptime.human ?? '—'],
+              ['Kernel', telemetry?.device.kernel ?? '—'],
+              ['Hostname', telemetry?.device.hostname ?? '—'],
+            ].map(([label, value]) => (
+              <div
+                key={label}
+                className="rounded-xl bg-[#0A0C12]/70 border border-white/[0.05] px-3 py-2.5"
+              >
+                <dt className="text-zinc-500">{label}</dt>
+                <dd className="mt-0.5 font-mono text-zinc-200 truncate" title={value}>
+                  {value}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+
+        {/* Rede */}
+        <div className="glass-card p-6">
+          <div className="flex items-center gap-2.5 mb-4">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/10 border border-emerald-500/20">
+              <Network className="h-4 w-4 text-emerald-400" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-100">Rede & Portas</h3>
+              <p className="text-xs text-zinc-400">IPs detectados e atalhos rápidos</p>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            {(telemetry?.network.interfaces ?? []).map((iface) => (
+              <div
+                key={`${iface.name}-${iface.ip}`}
+                className="flex items-center justify-between rounded-xl bg-[#0A0C12]/70 border border-white/[0.05] px-3.5 py-2.5"
+              >
+                <div>
+                  <div className="text-[11px] text-zinc-500 font-mono">{iface.name}</div>
+                  <div className="text-sm font-mono text-zinc-100">{iface.ip}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => copyText(iface.ip)}
+                  className="btn-secondary px-2.5 py-1.5 text-xs"
+                >
+                  {copiedIp === iface.ip ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <div className="mt-4 pt-4 border-t border-white/[0.06]">
+            <div className="mb-2 text-[11px] font-medium text-zinc-400">
+              Portas configuradas
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {services
+                .filter((s) => s.port)
+                .map((s) =>
+                  s.internal_tab && onOpenTab ? (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => onOpenTab(s.internal_tab!)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-3 py-1.5 text-xs text-emerald-200 hover:bg-emerald-500/20"
+                      title="Abrir interface integrada no S9 Deck"
+                    >
+                      <span className="font-mono text-emerald-400">:{s.port}</span>
+                      <span>{s.name}</span>
+                      <span className="text-[10px] text-emerald-300/80">(Deck)</span>
+                    </button>
+                  ) : s.url ? (
+                    <a
+                      key={s.id}
+                      href={s.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.04] border border-white/[0.08] px-3 py-1.5 text-xs text-zinc-200 hover:bg-white/[0.09]"
+                    >
+                      <span className="font-mono text-emerald-400">:{s.port}</span>
+                      <span>{s.name}</span>
+                      <ExternalLink className="h-3 w-3 text-zinc-500" />
+                    </a>
+                  ) : (
+                    <span
+                      key={s.id}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.03] border border-white/[0.06] px-3 py-1.5 text-xs text-zinc-400"
+                    >
+                      <span className="font-mono text-zinc-300">:{s.port}</span>
+                      <span>{s.name}</span>
+                    </span>
+                  )
+                )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Aparência / Tema */}
+      {onThemeChange && (
+        <div className="glass-card p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/10 border border-amber-500/20">
+              {themeResolved === 'light' ? (
+                <Sun className="h-4 w-4 text-amber-500" />
+              ) : (
+                <Moon className="h-4 w-4 text-sky-400" />
+              )}
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-100">Aparência</h3>
+              <p className="text-xs text-zinc-400">
+                Modo ativo:{' '}
+                <span className="font-medium text-zinc-200">
+                  {themeResolved === 'dark' ? 'Escuro' : 'Claro'}
+                </span>
+                {themePref === 'system' ? ' (seguindo o sistema)' : ''}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.04] p-1">
+            {(
+              [
+                { id: 'system', label: 'Sistema', icon: Monitor },
+                { id: 'light', label: 'Claro', icon: Sun },
+                { id: 'dark', label: 'Escuro', icon: Moon },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => {
+              const active = themePref === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => onThemeChange(id)}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                    active
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                      : 'text-zinc-400 border border-transparent hover:text-zinc-100'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Usuários & Permissões (somente Admin) */}
+      {isAdmin && (
+        <div className="glass-card p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/10 border border-amber-500/20">
+                <Users className="h-4 w-4 text-amber-300" />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-100">
+                  Usuários & Permissões
+                </h3>
+                <p className="text-xs text-zinc-400">
+                  Controle exatamente quais abas e se o Cofre aparecem para cada usuário.
+                </p>
+              </div>
+            </div>
+            <button type="button" onClick={openNewUser} className="btn-primary py-2 text-xs self-start sm:self-auto">
+              <Plus className="h-4 w-4" />
+              Novo Usuário
+            </button>
+          </div>
+
+          <div className="space-y-2.5">
+            {users.map((u) => (
+              <div
+                key={u.username}
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#0A0C12]/70 p-3.5"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-sm font-semibold text-zinc-100">
+                      {u.username}
+                    </span>
+                    <span
+                      className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${
+                        u.role === 'admin'
+                          ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                          : 'bg-sky-500/15 border-sky-500/30 text-sky-300'
+                      }`}
+                    >
+                      {u.role === 'admin' ? 'Admin' : 'Personalizado'}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {u.role === 'admin' ? (
+                      <span className="rounded bg-white/[0.05] px-1.5 py-0.5 text-[10px] text-zinc-300">
+                        Acesso total (inclui Cofre, Terminal e Sistema)
+                      </span>
+                    ) : (
+                      <>
+                        {PERM_LABELS.filter((p) => u.permissions[p.key]).map((p) => (
+                          <span
+                            key={p.key}
+                            className={`rounded px-1.5 py-0.5 text-[10px] ${
+                              p.key === 'vault'
+                                ? 'bg-amber-500/15 text-amber-200'
+                                : 'bg-white/[0.06] text-zinc-300'
+                            }`}
+                          >
+                            {p.label}
+                          </span>
+                        ))}
+                        {u.permissions.files && (
+                          <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-300 font-mono">
+                            Arquivos:{' '}
+                            {u.permissions.files_scope === 'full'
+                              ? 'Completo'
+                              : u.permissions.files_scope === 'custom'
+                              ? u.permissions.files_root || 'Personalizada'
+                              : 'Só Mídia'}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openEditUser(u)}
+                    className="btn-secondary py-1.5 px-2.5 text-xs"
+                    title="Editar usuário e permissões"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  {u.username !== auth.username && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteUser(u)}
+                      className="btn-danger py-1.5 px-2.5 text-xs"
+                      title="Excluir usuário"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Minha Conta */}
+      <div className="glass-card p-6 max-w-2xl">
+        <div className="flex items-center gap-2.5 mb-4">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-500/10 border border-violet-500/20">
+            <Shield className="h-4 w-4 text-violet-400" />
+          </div>
+          <div>
+            <h3 className="text-sm font-semibold text-zinc-100">Minha Conta</h3>
+            <p className="text-xs text-zinc-400">
+              Usuário atual:{' '}
+              <code className="font-mono text-emerald-300">{auth.username || 'admin'}</code>
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleUpdateCredentials} className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs text-zinc-400">Usuário</label>
+              <input
+                type="text"
+                className="input-dark"
+                value={newUsername}
+                onChange={(e) => setNewUsername(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-zinc-400">Senha atual</label>
+              <input
+                type="password"
+                className="input-dark"
+                placeholder="Obrigatória para salvar"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs text-zinc-400">
+                Nova senha (opcional)
+              </label>
+              <input
+                type="password"
+                className="input-dark"
+                placeholder="Deixe vazio para manter"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-zinc-400">
+                Confirmar nova senha
+              </label>
+              <input
+                type="password"
+                className="input-dark"
+                placeholder="Repita a nova senha"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+              />
+            </div>
+          </div>
+
+          {authMsg && (
+            <div
+              className={`rounded-xl border px-3 py-2 text-xs ${
+                authMsg.type === 'ok'
+                  ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                  : 'bg-red-500/10 border-red-500/25 text-red-300'
+              }`}
+            >
+              {authMsg.text}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <button type="submit" disabled={saving} className="btn-primary">
+              {saving ? 'Salvando...' : 'Salvar Credenciais'}
+            </button>
+            <div className="flex items-center gap-2 text-[11px] text-zinc-400">
+              <Terminal className="h-3.5 w-3.5 text-emerald-400" />
+              <span>
+                Ou no terminal do Termux:{' '}
+                <code className="font-mono text-emerald-300">deck-passwd</code>
+              </span>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      {/* Modal Criar/Editar Usuário */}
+      {userModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+          <form
+            onSubmit={handleSaveUser}
+            className="glass-card w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-white/[0.08]">
+              <h3 className="text-base font-semibold text-zinc-100">
+                {editingUser ? `Editar ${editingUser.username}` : 'Novo Usuário'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setUserModalOpen(false)}
+                className="text-zinc-400 hover:text-zinc-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs text-zinc-400">Usuário</label>
+                <input
+                  className="input-dark font-mono"
+                  disabled={Boolean(editingUser)}
+                  placeholder="ex: maria"
+                  value={uName}
+                  onChange={(e) => setUName(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-zinc-400">
+                  {editingUser ? 'Nova senha (opcional)' : 'Senha inicial'}
+                </label>
+                <input
+                  type="password"
+                  className="input-dark"
+                  placeholder="mín. 4 caracteres"
+                  value={uPass}
+                  onChange={(e) => setUPass(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-1.5 text-xs text-zinc-400">Presets rápidos</div>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setURole('admin');
+                    setUPerms({ ...ADMIN_PERMS });
+                  }}
+                  className="btn-secondary py-1 px-2.5 text-[11px]"
+                >
+                  Administrador
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setURole('user');
+                    setUPerms({ ...CINEMA_PRESET });
+                  }}
+                  className="btn-secondary py-1 px-2.5 text-[11px]"
+                >
+                  Convidado Cinema
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setURole('user');
+                    setUPerms({ ...FAMILY_PRESET });
+                  }}
+                  className="btn-secondary py-1 px-2.5 text-[11px]"
+                >
+                  Família
+                </button>
+              </div>
+            </div>
+
+            {uRole === 'admin' ? (
+              <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-3.5 py-2.5 text-xs text-emerald-300">
+                Administradores têm acesso total a todas as abas, usuários e ao Cofre Seguro.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-2">
+                  {PERM_LABELS.map((p) => (
+                    <label
+                      key={p.key}
+                      className="flex items-center gap-2 rounded-xl border border-white/[0.07] bg-white/[0.03] px-3 py-2 text-xs text-zinc-200 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={Boolean(uPerms[p.key])}
+                        onChange={(e) =>
+                          setUPerms((prev) => ({ ...prev, [p.key]: e.target.checked }))
+                        }
+                        className="accent-emerald-500"
+                      />
+                      <span>{p.label}</span>
+                    </label>
+                  ))}
+                </div>
+
+                {uPerms.files && (
+                  <div className="space-y-2.5">
+                    <div>
+                      <label className="mb-1 block text-xs text-zinc-400">
+                        Escopo da aba Arquivos
+                      </label>
+                      <select
+                        className="input-dark"
+                        value={uPerms.files_scope}
+                        onChange={(e) => {
+                          const sc = e.target.value as 'media' | 'custom' | 'full';
+                          setUPerms((prev) => ({
+                            ...prev,
+                            files_scope: sc,
+                            files_root:
+                              sc === 'custom'
+                                ? prev.files_root || `~/Downloads/usuarios/${uName.trim() || 'usuario'}`
+                                : null,
+                          }));
+                        }}
+                      >
+                        <option value="media">Somente pasta de Mídia (~/Downloads/media)</option>
+                        <option value="custom">Pasta dedicada personalizada</option>
+                        <option value="full">Acesso completo ao servidor</option>
+                      </select>
+                    </div>
+
+                    {uPerms.files_scope === 'custom' && (
+                      <div className="space-y-2 rounded-xl border border-sky-500/20 bg-sky-500/5 p-3">
+                        <label className="block text-[11px] text-sky-200">
+                          Caminho da pasta dedicada
+                        </label>
+                        <input
+                          className="input-dark font-mono text-xs"
+                          placeholder="~/Downloads/usuarios/maria"
+                          value={uPerms.files_root || ''}
+                          onChange={(e) =>
+                            setUPerms((prev) => ({ ...prev, files_root: e.target.value }))
+                          }
+                        />
+                        {dirSuggestions.length > 0 && (
+                          <div className="space-y-1">
+                            <div className="text-[10px] text-sky-300/80">
+                              Pastas sugeridas no servidor (clique para navegar):
+                            </div>
+                            <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
+                              {dirSuggestions.map((dir) => (
+                                <button
+                                  key={dir}
+                                  type="button"
+                                  onClick={() =>
+                                    setUPerms((prev) => ({
+                                      ...prev,
+                                      files_root: dir.endsWith('/') ? dir : `${dir}/`,
+                                    }))
+                                  }
+                                  className="rounded-lg border border-sky-500/25 bg-[#0A0C12]/80 px-2 py-0.5 font-mono text-[10px] text-sky-200 hover:bg-sky-500/20"
+                                >
+                                  {dir}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        <div className="flex flex-wrap gap-1.5">
+                          {[
+                            ['Filmes', '~/Downloads/media/filmes'],
+                            ['Séries', '~/Downloads/media/series'],
+                            ['Downloads', '~/Downloads'],
+                            ['Pasta do usuário', `~/Downloads/usuarios/${uName.trim() || 'usuario'}`],
+                          ].map(([lbl, p]) => (
+                            <button
+                              key={lbl}
+                              type="button"
+                              onClick={() =>
+                                setUPerms((prev) => ({ ...prev, files_root: p }))
+                              }
+                              className="rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[10px] text-zinc-300 hover:bg-white/[0.09]"
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
+                        <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer pt-0.5">
+                          <input
+                            type="checkbox"
+                            checked={uCreateRoot}
+                            onChange={(e) => setUCreateRoot(e.target.checked)}
+                            className="accent-emerald-500"
+                          />
+                          Criar a pasta automaticamente se não existir
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {uErr && (
+              <div className="rounded-xl bg-red-500/10 border border-red-500/25 px-3 py-2 text-xs text-red-300">
+                {uErr}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-white/[0.08]">
+              <button
+                type="button"
+                onClick={() => setUserModalOpen(false)}
+                className="btn-secondary"
+              >
+                Cancelar
+              </button>
+              <button type="submit" disabled={uSaving} className="btn-primary">
+                {uSaving ? 'Salvando...' : 'Salvar Usuário'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

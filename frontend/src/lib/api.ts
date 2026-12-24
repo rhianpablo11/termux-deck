@@ -1,0 +1,486 @@
+import type {
+  AuthStatus,
+  DownloaderStatus,
+  DownloadJob,
+  DownloadProbeResult,
+  FileBookmark,
+  FileContentResponse,
+  FileListResponse,
+  LogSource,
+  ServiceFormPayload,
+  ServiceItem,
+  TelemetryData,
+  TorrentLimits,
+  TorrentOverview,
+  TorrentSecurityStatus,
+  UserAccount,
+  UserPermissions,
+  VaultEncryptedEntry,
+  VaultStatus,
+} from './types';
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers || {}),
+    },
+    ...init,
+  });
+
+  if (!res.ok) {
+    let detail = `Erro HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      if (data && typeof data.detail === 'string') {
+        detail = data.detail;
+      }
+    } catch {
+      // ignore json parse error
+    }
+    throw new ApiError(res.status, detail);
+  }
+
+  return res.json() as Promise<T>;
+}
+
+function xhrUpload<T>(
+  url: string,
+  file: File,
+  onProgress: (pct: number) => void
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.withCredentials = true;
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable) {
+        onProgress(Math.round((ev.loaded / ev.total) * 100));
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText));
+        } catch {
+          resolve({} as T);
+        }
+      } else {
+        let detail = `Erro HTTP ${xhr.status}`;
+        try {
+          const parsed = JSON.parse(xhr.responseText);
+          if (parsed?.detail) detail = parsed.detail;
+        } catch {
+          // ignore
+        }
+        reject(new ApiError(xhr.status, detail));
+      }
+    };
+    xhr.onerror = () => reject(new Error('Falha de rede durante o upload.'));
+    xhr.send(file);
+  });
+}
+
+export const api = {
+  getTelemetry: () => request<TelemetryData>('/api/telemetry'),
+  getServices: () => request<ServiceItem[]>('/api/services'),
+
+  startService: (id: string) =>
+    request<ServiceItem>(`/api/services/${encodeURIComponent(id)}/start`, {
+      method: 'POST',
+    }),
+  stopService: (id: string) =>
+    request<ServiceItem>(`/api/services/${encodeURIComponent(id)}/stop`, {
+      method: 'POST',
+    }),
+  restartService: (id: string) =>
+    request<ServiceItem>(`/api/services/${encodeURIComponent(id)}/restart`, {
+      method: 'POST',
+    }),
+  setAutostart: (id: string, autostart: boolean) =>
+    request<ServiceItem>(`/api/services/${encodeURIComponent(id)}/autostart`, {
+      method: 'PATCH',
+      body: JSON.stringify({ autostart }),
+    }),
+  createService: (payload: ServiceFormPayload) =>
+    request<ServiceItem>('/api/services', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateService: (id: string, payload: Partial<ServiceFormPayload>) =>
+    request<ServiceItem>(`/api/services/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteService: (id: string) =>
+    request<{ deleted: boolean; id: string }>(
+      `/api/services/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+
+  getLogSources: () => request<LogSource[]>('/api/logs/sources'),
+  clearLogs: (id: string) =>
+    request<{ service_id: string; cleared: boolean }>(
+      `/api/logs/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+
+  // Auth
+  getAuthStatus: () => request<AuthStatus>('/api/auth/status'),
+  setup: (username: string, password: string) =>
+    request<AuthStatus>('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  login: (username: string, password: string) =>
+    request<AuthStatus>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  logout: () =>
+    request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  changePassword: (body: {
+    current_password: string;
+    new_username?: string;
+    new_password?: string;
+  }) =>
+    request<AuthStatus>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Users (Admin)
+  listUsers: () => request<UserAccount[]>('/api/users'),
+  createUser: (body: {
+    username: string;
+    password: string;
+    role: 'admin' | 'user';
+    permissions: UserPermissions;
+    create_files_root?: boolean;
+  }) =>
+    request<UserAccount>('/api/users', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateUser: (
+    username: string,
+    body: {
+      role?: 'admin' | 'user';
+      password?: string;
+      permissions?: UserPermissions;
+      create_files_root?: boolean;
+    }
+  ) =>
+    request<UserAccount>(`/api/users/${encodeURIComponent(username)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  deleteUser: (username: string) =>
+    request<{ deleted: boolean; username: string }>(
+      `/api/users/${encodeURIComponent(username)}`,
+      { method: 'DELETE' }
+    ),
+
+  // File Manager
+  getBookmarks: () => request<FileBookmark[]>('/api/files/bookmarks'),
+  suggestDirs: (prefix: string, limit = 15) =>
+    request<string[]>(
+      `/api/files/suggest-dirs?prefix=${encodeURIComponent(prefix)}&limit=${limit}`
+    ),
+  listFiles: (path?: string, hidden = false) => {
+    const qs = new URLSearchParams();
+    if (path) qs.set('path', path);
+    if (hidden) qs.set('hidden', 'true');
+    const q = qs.toString();
+    return request<FileListResponse>(`/api/files/list${q ? `?${q}` : ''}`);
+  },
+  readFileContent: (path: string) =>
+    request<FileContentResponse>(
+      `/api/files/content?path=${encodeURIComponent(path)}`
+    ),
+  saveFileContent: (path: string, content: string) =>
+    request<{ ok: boolean; path: string; size: number }>('/api/files/content', {
+      method: 'PUT',
+      body: JSON.stringify({ path, content }),
+    }),
+  mkdir: (path: string, name: string) =>
+    request<{ ok: boolean; path: string }>('/api/files/mkdir', {
+      method: 'POST',
+      body: JSON.stringify({ path, name }),
+    }),
+  moveFile: (source: string, destination: string) =>
+    request<{ ok: boolean; path: string }>('/api/files/move', {
+      method: 'POST',
+      body: JSON.stringify({ source, destination }),
+    }),
+  deleteFile: (path: string) =>
+    request<{ ok: boolean; deleted: string }>(
+      `/api/files/delete?path=${encodeURIComponent(path)}`,
+      { method: 'DELETE' }
+    ),
+  downloadUrl: (path: string, inline = false) =>
+    `/api/files/download?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
+  uploadFileWithProgress: (
+    dir: string,
+    file: File,
+    onProgress: (pct: number) => void
+  ) =>
+    xhrUpload<{ ok: boolean; path: string; name: string; size: number }>(
+      `/api/files/upload?path=${encodeURIComponent(dir)}&filename=${encodeURIComponent(
+        file.name
+      )}`,
+      file,
+      onProgress
+    ),
+
+  // Downloader / MeTube / Scraper
+  getDownloaderStatus: () => request<DownloaderStatus>('/api/downloader/status'),
+  probeDownloadUrl: (url: string, allow_playlist = false) =>
+    request<DownloadProbeResult>('/api/downloader/probe', {
+      method: 'POST',
+      body: JSON.stringify({ url, allow_playlist }),
+    }),
+  listDownloadJobs: () => request<DownloadJob[]>('/api/downloader/jobs'),
+  createDownloadJob: (body: {
+    url: string;
+    quality: string;
+    destination?: string;
+    allow_playlist?: boolean;
+    subtitles?: boolean;
+    engine?: string;
+    title?: string | null;
+    thumbnail?: string | null;
+    extractor?: string | null;
+    referer?: string | null;
+    vault_mode?: 'none' | 'open' | 'encrypted';
+    vault_subpath?: string;
+  }) =>
+    request<DownloadJob>('/api/downloader/jobs', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  cancelDownloadJob: (id: string) =>
+    request<DownloadJob>(`/api/downloader/jobs/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    }),
+  deleteDownloadJob: (id: string) =>
+    request<{ deleted: boolean; id: string }>(
+      `/api/downloader/jobs/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+  clearDownloadHistory: () =>
+    request<{ removed: number }>('/api/downloader/jobs', { method: 'DELETE' }),
+  updateYtDlp: () =>
+    request<DownloaderStatus>('/api/downloader/update-engine', { method: 'POST' }),
+
+  // Vault (Option A: open + Option B: encrypted AES-256-GCM)
+  vaultStatus: () => request<VaultStatus>('/api/vault/status'),
+  vaultSetup: (password: string, auto_lock_minutes: number) =>
+    request<VaultStatus>('/api/vault/setup', {
+      method: 'POST',
+      body: JSON.stringify({ password, auto_lock_minutes }),
+    }),
+  vaultUnlock: (password: string) =>
+    request<VaultStatus>('/api/vault/unlock', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
+  vaultLock: () =>
+    request<VaultStatus>('/api/vault/lock', { method: 'POST' }),
+  vaultUpdateSettings: (auto_lock_minutes: number) =>
+    request<VaultStatus>('/api/vault/settings', {
+      method: 'POST',
+      body: JSON.stringify({ auto_lock_minutes }),
+    }),
+  vaultChangePassword: (current_password: string, new_password: string) =>
+    request<VaultStatus>('/api/vault/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password, new_password }),
+    }),
+
+  vaultOpenList: (path = '') =>
+    request<FileListResponse>(
+      `/api/vault/open/list?path=${encodeURIComponent(path)}`
+    ),
+  vaultOpenDirs: () => request<string[]>('/api/vault/open/dirs'),
+  vaultOpenMkdir: (path: string, name: string) =>
+    request<{ ok: boolean; path: string }>('/api/vault/open/mkdir', {
+      method: 'POST',
+      body: JSON.stringify({ path: path || '.', name }),
+    }),
+  vaultOpenUpload: (
+    path: string,
+    file: File,
+    onProgress: (pct: number) => void
+  ) =>
+    xhrUpload<{ ok: boolean; path: string; name: string; size: number }>(
+      `/api/vault/open/upload?path=${encodeURIComponent(path)}&filename=${encodeURIComponent(
+        file.name
+      )}`,
+      file,
+      onProgress
+    ),
+  vaultOpenDownloadUrl: (path: string, inline = false) =>
+    `/api/vault/open/download?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
+  vaultOpenReadContent: (path: string) =>
+    request<FileContentResponse>(
+      `/api/vault/open/content?path=${encodeURIComponent(path)}`
+    ),
+  vaultOpenSaveContent: (path: string, content: string) =>
+    request<{ ok: boolean; path: string; size: number }>('/api/vault/open/content', {
+      method: 'PUT',
+      body: JSON.stringify({ path, content }),
+    }),
+  vaultOpenMove: (source: string, destination: string) =>
+    request<{ ok: boolean; path: string }>('/api/vault/open/move', {
+      method: 'POST',
+      body: JSON.stringify({ source, destination }),
+    }),
+  vaultOpenDelete: (path: string) =>
+    request<{ ok: boolean }>(
+      `/api/vault/open/delete?path=${encodeURIComponent(path)}`,
+      { method: 'DELETE' }
+    ),
+
+  vaultEncList: () => request<VaultEncryptedEntry[]>('/api/vault/encrypted/list'),
+  vaultEncUpload: (file: File, onProgress: (pct: number) => void) =>
+    xhrUpload<VaultEncryptedEntry>(
+      `/api/vault/encrypted/upload?filename=${encodeURIComponent(file.name)}`,
+      file,
+      onProgress
+    ),
+  vaultEncFileUrl: (fileId: string, inline = false) =>
+    `/api/vault/encrypted/file/${encodeURIComponent(fileId)}${inline ? '?inline=1' : ''}`,
+  vaultEncReadContent: (fileId: string) =>
+    request<{ id: string; name: string; size: number; content: string }>(
+      `/api/vault/encrypted/content/${encodeURIComponent(fileId)}`
+    ),
+  vaultEncSaveContent: (fileId: string, content: string) =>
+    request<VaultEncryptedEntry>(
+      `/api/vault/encrypted/content/${encodeURIComponent(fileId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ path: fileId, content }),
+      }
+    ),
+  vaultEncRename: (fileId: string, name: string) =>
+    request<VaultEncryptedEntry>(
+      `/api/vault/encrypted/rename/${encodeURIComponent(fileId)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ name }),
+      }
+    ),
+  vaultEncDelete: (fileId: string) =>
+    request<{ ok: boolean; id: string }>(
+      `/api/vault/encrypted/file/${encodeURIComponent(fileId)}`,
+      { method: 'DELETE' }
+    ),
+
+  vaultEncryptFromOpen: (path: string, delete_original = true) =>
+    request<VaultEncryptedEntry>('/api/vault/encrypt-from-open', {
+      method: 'POST',
+      body: JSON.stringify({ path, delete_original }),
+    }),
+  vaultDecryptToOpen: (
+    file_id: string,
+    delete_encrypted = false,
+    dest_rel_dir = ''
+  ) =>
+    request<{ ok: boolean; path: string; name: string; size: number }>(
+      '/api/vault/decrypt-to-open',
+      {
+        method: 'POST',
+        body: JSON.stringify({ file_id, delete_encrypted, dest_rel_dir }),
+      }
+    ),
+  vaultImportFromServer: (body: {
+    source_path: string;
+    target_mode: 'open' | 'encrypted';
+    dest_rel_dir?: string;
+    delete_original?: boolean;
+  }) =>
+    request<{
+      ok: boolean;
+      mode: 'open' | 'encrypted';
+      path?: string;
+      id?: string;
+      name: string;
+      size?: number;
+      is_dir?: boolean;
+      moved: boolean;
+    }>('/api/vault/import-from-server', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  vaultExportToServer: (body: {
+    source_mode: 'open' | 'encrypted';
+    source_id: string;
+    dest_dir: string;
+    delete_vault_item?: boolean;
+  }) =>
+    request<{
+      ok: boolean;
+      path: string;
+      name: string;
+      size?: number;
+      is_dir?: boolean;
+      moved: boolean;
+    }>('/api/vault/export-to-server', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Torrents (Transmission RPC)
+  getTorrents: () => request<TorrentOverview>('/api/torrents'),
+  addTorrentUrl: (url: string, download_dir?: string) =>
+    request<unknown>('/api/torrents/add', {
+      method: 'POST',
+      body: JSON.stringify({ url, download_dir }),
+    }),
+  uploadTorrentFile: (file: File, download_dir?: string) =>
+    xhrUpload<unknown>(
+      `/api/torrents/upload${
+        download_dir ? `?download_dir=${encodeURIComponent(download_dir)}` : ''
+      }`,
+      file,
+      () => {}
+    ),
+  torrentAction: (
+    id: number,
+    action: 'start' | 'stop' | 'remove' | 'remove_data'
+  ) =>
+    request<{ ok: boolean; id: number; action: string }>(
+      `/api/torrents/${id}/action`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      }
+    ),
+  updateTorrentLimits: (limits: Partial<TorrentLimits>) =>
+    request<TorrentLimits>('/api/torrents/limits', {
+      method: 'POST',
+      body: JSON.stringify(limits),
+    }),
+  getTorrentSecurity: () =>
+    request<TorrentSecurityStatus>('/api/torrents/security'),
+  configureTorrentSecurity: (body: {
+    auth_required: boolean;
+    username?: string;
+    password?: string;
+    local_only: boolean;
+  }) =>
+    request<TorrentSecurityStatus>('/api/torrents/security', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+};

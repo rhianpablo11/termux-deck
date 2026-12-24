@@ -1,0 +1,548 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  ArrowDownUp,
+  Download,
+  Film,
+  FolderOpen,
+  LayoutDashboard,
+  Loader2,
+  Lock,
+  LogOut,
+  Monitor,
+  Moon,
+  ScrollText,
+  Server,
+  Settings,
+  Sun,
+  Terminal,
+} from 'lucide-react';
+import { LogDrawer } from './components/LogDrawer';
+import { LoginScreen } from './components/LoginScreen';
+import { api, ApiError } from './lib/api';
+import { useTheme } from './lib/theme';
+import type {
+  AuthStatus,
+  NavTab,
+  ServiceFormPayload,
+  ServiceItem,
+  TelemetryData,
+} from './lib/types';
+import { CinemaView } from './views/CinemaView';
+import { DashboardView } from './views/DashboardView';
+import { DownloaderView } from './views/DownloaderView';
+import { FilesView } from './views/FilesView';
+import { LogsView } from './views/LogsView';
+import { ServicesView } from './views/ServicesView';
+import { SystemView } from './views/SystemView';
+import { TerminalView } from './views/TerminalView';
+import { TorrentsView } from './views/TorrentsView';
+import { VaultView } from './views/VaultView';
+
+const NAV_ITEMS: { id: NavTab; label: string; icon: typeof LayoutDashboard }[] = [
+  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { id: 'services', label: 'Serviços', icon: Server },
+  { id: 'cinema', label: 'Cinema', icon: Film },
+  { id: 'downloader', label: 'Downloader', icon: Download },
+  { id: 'torrents', label: 'Torrents', icon: ArrowDownUp },
+  { id: 'files', label: 'Arquivos', icon: FolderOpen },
+  { id: 'vault', label: 'Cofre', icon: Lock },
+  { id: 'terminal', label: 'Terminal', icon: Terminal },
+  { id: 'logs', label: 'Logs', icon: ScrollText },
+  { id: 'system', label: 'Sistema', icon: Settings },
+];
+
+export default function App() {
+  const { preference: themePref, resolved: themeResolved, setTheme, cycleTheme } = useTheme();
+  const [tab, setTab] = useState<NavTab>('dashboard');
+  const [telemetry, setTelemetry] = useState<TelemetryData | null>(null);
+  const [services, setServices] = useState<ServiceItem[]>([]);
+  const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
+  const [logDrawerId, setLogDrawerId] = useState<string | null>(null);
+  const [filesInitialPath, setFilesInitialPath] = useState<string | null>(null);
+  const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [online, setOnline] = useState(true);
+
+  const notify = useCallback((type: 'ok' | 'err', text: string) => {
+    setToast({ type, text });
+    setTimeout(() => {
+      setToast((prev) => (prev?.text === text ? null : prev));
+    }, 3500);
+  }, []);
+
+  const forceRelogin = useCallback(() => {
+    setAuth((prev) => ({
+      configured: prev?.configured ?? true,
+      authenticated: false,
+      username: null,
+      role: null,
+      permissions: null,
+    }));
+  }, []);
+
+  const can = useCallback(
+    (perm: NavTab) => {
+      if (!auth?.authenticated) return false;
+      if (auth.role === 'admin') return true;
+      return Boolean(auth.permissions?.[perm]);
+    },
+    [auth]
+  );
+
+  const visibleNavItems = useMemo(
+    () => NAV_ITEMS.filter((item) => can(item.id)),
+    [can]
+  );
+
+  // Garante que a aba ativa seja sempre uma aba permitida para o usuário
+  useEffect(() => {
+    if (!auth?.authenticated || visibleNavItems.length === 0) return;
+    if (!visibleNavItems.some((i) => i.id === tab)) {
+      setTab(visibleNavItems[0].id);
+    }
+  }, [auth?.authenticated, visibleNavItems, tab]);
+
+  const refreshAuth = useCallback(async (next?: AuthStatus) => {
+    if (next) {
+      setAuth(next);
+      return;
+    }
+    try {
+      const status = await api.getAuthStatus();
+      setAuth(status);
+    } catch {
+      setOnline(false);
+    }
+  }, []);
+
+  const needsTelemetry =
+    auth?.authenticated && (can('dashboard') || can('cinema') || can('services') || can('system'));
+  const needsServices =
+    auth?.authenticated && (can('dashboard') || can('cinema') || can('services') || can('system'));
+
+  const refreshAll = useCallback(async () => {
+    if (!needsTelemetry && !needsServices) {
+      setOnline(true);
+      return;
+    }
+    try {
+      const tasks: Promise<unknown>[] = [];
+      if (needsTelemetry) tasks.push(api.getTelemetry().then(setTelemetry));
+      if (needsServices) tasks.push(api.getServices().then(setServices));
+      await Promise.all(tasks);
+      setOnline(true);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        forceRelogin();
+        return;
+      }
+      if (!(err instanceof ApiError && err.status === 403)) {
+        setOnline(false);
+      }
+    }
+  }, [needsTelemetry, needsServices, forceRelogin]);
+
+  useEffect(() => {
+    refreshAuth();
+  }, [refreshAuth]);
+
+  useEffect(() => {
+    if (!auth?.authenticated) return;
+    refreshAll();
+    const timer = setInterval(refreshAll, 4000);
+    return () => clearInterval(timer);
+  }, [auth?.authenticated, refreshAll]);
+
+  useEffect(() => {
+    if (!auth?.authenticated || !needsServices) return;
+    const hasStarting = services.some(
+      (s) =>
+        s.status === 'starting' ||
+        (s.id === 'jellyfin' && s.status === 'running' && !s.port_open)
+    );
+    if (!hasStarting) return;
+    const fast = setInterval(refreshAll, 1500);
+    return () => clearInterval(fast);
+  }, [auth?.authenticated, needsServices, services, refreshAll]);
+
+  const handleActionError = (err: unknown) => {
+    if (err instanceof ApiError && err.status === 401) {
+      forceRelogin();
+      return;
+    }
+    notify('err', err instanceof Error ? err.message : 'Erro inesperado.');
+  };
+
+  const runServiceAction = async (
+    id: string,
+    fn: () => Promise<ServiceItem>,
+    okMsg: string
+  ) => {
+    setBusyIds((p) => ({ ...p, [id]: true }));
+    try {
+      const updated = await fn();
+      setServices((prev) => prev.map((s) => (s.id === id ? updated : s)));
+      notify('ok', okMsg);
+    } catch (err) {
+      handleActionError(err);
+    } finally {
+      setBusyIds((p) => ({ ...p, [id]: false }));
+      refreshAll();
+    }
+  };
+
+  const handleStart = (id: string) =>
+    runServiceAction(id, () => api.startService(id), `Serviço '${id}' iniciado.`);
+  const handleStop = (id: string) =>
+    runServiceAction(id, () => api.stopService(id), `Serviço '${id}' parado.`);
+  const handleRestart = (id: string) =>
+    runServiceAction(id, () => api.restartService(id), `Serviço '${id}' reiniciado.`);
+  const handleToggleAutostart = (id: string, next: boolean) =>
+    runServiceAction(
+      id,
+      () => api.setAutostart(id, next),
+      next ? 'Auto-start ativado.' : 'Auto-start desativado.'
+    );
+
+  const handleSaveService = async (payload: ServiceFormPayload, isEdit: boolean) => {
+    try {
+      if (isEdit) {
+        await api.updateService(payload.id, payload);
+        notify('ok', `Serviço '${payload.name}' atualizado.`);
+      } else {
+        await api.createService(payload);
+        notify('ok', `Serviço '${payload.name}' criado.`);
+      }
+      await refreshAll();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        forceRelogin();
+      }
+      throw err;
+    }
+  };
+
+  const handleDeleteService = async (id: string) => {
+    try {
+      await api.deleteService(id);
+      notify('ok', `Serviço '${id}' removido.`);
+      await refreshAll();
+    } catch (err) {
+      handleActionError(err);
+    }
+  };
+
+  const handleLogout = async () => {
+    await api.logout().catch(() => {});
+    setTelemetry(null);
+    setServices([]);
+    setLogDrawerId(null);
+    forceRelogin();
+    notify('ok', 'Sessão encerrada.');
+  };
+
+  if (auth === null) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <Loader2 className="h-7 w-7 text-emerald-400 animate-spin" />
+      </div>
+    );
+  }
+
+  if (!auth.configured || !auth.authenticated) {
+    return (
+      <LoginScreen
+        configured={auth.configured}
+        themePref={themePref}
+        onCycleTheme={cycleTheme}
+        onSuccess={(status) => {
+          setAuth(status);
+          notify('ok', `Bem-vindo, ${status.username || 'admin'}!`);
+        }}
+      />
+    );
+  }
+
+  const jellyfin = services.find((s) => s.id === 'jellyfin');
+  const activeDrawerName = logDrawerId
+    ? services.find((s) => s.id === logDrawerId)?.name || logDrawerId
+    : undefined;
+
+  return (
+    <div className="min-h-screen flex flex-col md:flex-row">
+      {/* Sidebar Desktop */}
+      <aside className="hidden md:flex md:w-60 md:shrink-0 flex-col justify-between border-r border-white/[0.07] bg-[#0B0E15]/80 backdrop-blur-xl p-4 sticky top-0 h-screen">
+        <div>
+          <div className="flex items-center gap-3 px-2 py-2 mb-6">
+            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500/25 to-sky-500/15 border border-emerald-500/30">
+              <Activity className="h-5 w-5 text-emerald-400" />
+            </div>
+            <div>
+              <div className="text-sm font-semibold tracking-tight text-zinc-50">
+                Termux Deck
+              </div>
+              <div className="text-[11px] text-zinc-400 truncate max-w-[140px]">
+                {telemetry?.device.model
+                  ? `${telemetry.device.model} · Termux`
+                  : 'Android · Termux'}
+              </div>
+            </div>
+          </div>
+
+          <nav className="space-y-1">
+            {visibleNavItems.map(({ id, label, icon: Icon }) => {
+              const active = tab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id)}
+                  className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+                    active
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/25'
+                      : 'text-zinc-400 border border-transparent hover:bg-white/[0.05] hover:text-zinc-100'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  <span>{label}</span>
+                  {id === 'cinema' && jellyfin?.status === 'running' && (
+                    <span className="ml-auto h-2 w-2 rounded-full bg-emerald-400" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="space-y-2">
+          <div className="rounded-2xl bg-white/[0.03] border border-white/[0.07] p-3 text-xs">
+            <div className="flex items-center gap-2">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  online ? 'bg-emerald-400 animate-pulse' : 'bg-red-400'
+                }`}
+              />
+              <span className="text-zinc-300 font-medium">
+                {online ? 'Servidor online' : 'Reconectando...'}
+              </span>
+            </div>
+            <div className="mt-1 font-mono text-[11px] text-zinc-500 truncate">
+              {telemetry?.network.lan_ip || window.location.hostname}
+            </div>
+            {telemetry?.network.tailscale_ip && (
+              <div className="font-mono text-[10px] text-sky-400/90 truncate">
+                TS: {telemetry.network.tailscale_ip}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="flex w-full items-center justify-center gap-2 rounded-xl border border-white/[0.07] bg-white/[0.03] px-3 py-2 text-xs text-zinc-400 transition hover:bg-red-500/10 hover:border-red-500/25 hover:text-red-300"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span>Sair ({auth.username || 'admin'})</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex-1 min-w-0 flex flex-col pb-20 md:pb-6">
+        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-white/[0.07] bg-[#090B10]/75 backdrop-blur-xl px-4 sm:px-6 h-16">
+          <div className="flex items-center gap-2.5">
+            <div className="md:hidden flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/20 border border-emerald-500/30">
+              <Activity className="h-4 w-4 text-emerald-400" />
+            </div>
+            <h1 className="text-sm sm:text-base font-semibold text-zinc-100">
+              {visibleNavItems.find((i) => i.id === tab)?.label}
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={cycleTheme}
+              className="btn-secondary py-1.5 px-2.5 text-xs"
+              title={`Tema: ${
+                themePref === 'system'
+                  ? `Sistema (${themeResolved === 'dark' ? 'Escuro' : 'Claro'})`
+                  : themePref === 'light'
+                  ? 'Claro'
+                  : 'Escuro'
+              } — clique para alternar`}
+            >
+              {themePref === 'system' ? (
+                <Monitor className="h-3.5 w-3.5" />
+              ) : themePref === 'light' ? (
+                <Sun className="h-3.5 w-3.5 text-amber-500" />
+              ) : (
+                <Moon className="h-3.5 w-3.5 text-sky-400" />
+              )}
+              <span className="hidden sm:inline">
+                {themePref === 'system'
+                  ? 'Sistema'
+                  : themePref === 'light'
+                  ? 'Claro'
+                  : 'Escuro'}
+              </span>
+            </button>
+            <span className="hidden sm:inline text-xs text-zinc-400 font-mono">
+              {auth.username || 'admin'}
+            </span>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="btn-secondary py-1.5 px-3 text-xs"
+              title="Encerrar sessão"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Sair</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-6xl px-4 sm:px-6 py-6">
+          {tab === 'dashboard' && can('dashboard') && (
+            <DashboardView
+              telemetry={telemetry}
+              services={services}
+              busyIds={busyIds}
+              onStart={handleStart}
+              onStop={handleStop}
+              onRestart={handleRestart}
+              onLogs={(id) => setLogDrawerId(id)}
+              onOpenTab={(t) => setTab(t)}
+            />
+          )}
+          {tab === 'services' && can('services') && (
+            <ServicesView
+              services={services}
+              busyIds={busyIds}
+              onStart={handleStart}
+              onStop={handleStop}
+              onRestart={handleRestart}
+              onToggleAutostart={handleToggleAutostart}
+              onLogs={(id) => setLogDrawerId(id)}
+              onSaveService={handleSaveService}
+              onDeleteService={handleDeleteService}
+              onOpenTab={(t) => setTab(t)}
+            />
+          )}
+          {tab === 'cinema' && can('cinema') && (
+            <CinemaView
+              jellyfin={jellyfin}
+              telemetry={telemetry}
+              busy={Boolean(busyIds['jellyfin'])}
+              onStart={handleStart}
+              onStop={handleStop}
+              onLogs={(id) => setLogDrawerId(id)}
+            />
+          )}
+          {tab === 'downloader' && can('downloader') && (
+            <DownloaderView
+              onAuthRequired={forceRelogin}
+              onNotify={notify}
+              onOpenFolder={(dir) => {
+                setFilesInitialPath(dir);
+                setTab('files');
+              }}
+              onOpenTab={(t) => setTab(t)}
+            />
+          )}
+          {tab === 'torrents' && can('torrents') && (
+            <TorrentsView
+              isAdmin={auth.role === 'admin'}
+              onAuthRequired={forceRelogin}
+              onNotify={notify}
+              onOpenFolder={(dir) => {
+                setFilesInitialPath(dir);
+                setTab('files');
+              }}
+            />
+          )}
+          {tab === 'files' && can('files') && (
+            <FilesView
+              initialPath={filesInitialPath}
+              canVault={can('vault')}
+              onOpenTab={(t) => setTab(t)}
+              onAuthRequired={forceRelogin}
+              onNotify={notify}
+            />
+          )}
+          {tab === 'vault' && can('vault') && (
+            <VaultView
+              canFiles={can('files')}
+              onOpenFolder={(dir) => {
+                setFilesInitialPath(dir);
+                setTab('files');
+              }}
+              onAuthRequired={forceRelogin}
+              onNotify={notify}
+            />
+          )}
+          {tab === 'terminal' && can('terminal') && (
+            <TerminalView onAuthRequired={forceRelogin} />
+          )}
+          {tab === 'logs' && can('logs') && (
+            <LogsView onAuthRequired={forceRelogin} />
+          )}
+          {tab === 'system' && can('system') && (
+            <SystemView
+              telemetry={telemetry}
+              services={services}
+              auth={auth}
+              onAuthChanged={refreshAuth}
+              onOpenTab={(t) => setTab(t)}
+              themePref={themePref}
+              themeResolved={themeResolved}
+              onThemeChange={setTheme}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Bottom Navigation Mobile */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 flex items-center justify-between gap-0.5 overflow-x-auto border-t border-white/[0.08] bg-[#0B0E15]/95 backdrop-blur-xl px-1.5 py-1.5">
+        {visibleNavItems.map(({ id, label, icon: Icon }) => {
+          const active = tab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`flex min-w-[54px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-medium transition ${
+                active ? 'text-emerald-300 bg-emerald-500/10' : 'text-zinc-500'
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              <span className="truncate">{label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Drawer de Logs */}
+      <LogDrawer
+        sourceId={logDrawerId}
+        sourceName={activeDrawerName}
+        onClose={() => setLogDrawerId(null)}
+        onAuthRequired={forceRelogin}
+      />
+
+      {/* Toast */}
+      {toast && (
+        <div
+          className={`fixed bottom-20 md:bottom-6 right-4 z-50 rounded-xl border px-4 py-2.5 text-xs font-medium shadow-xl backdrop-blur-xl ${
+            toast.type === 'ok'
+              ? 'bg-emerald-950/90 border-emerald-500/35 text-emerald-200'
+              : 'bg-red-950/90 border-red-500/35 text-red-200'
+          }`}
+        >
+          {toast.text}
+        </div>
+      )}
+    </div>
+  );
+}
