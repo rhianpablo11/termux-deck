@@ -1,0 +1,830 @@
+import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  Download,
+  FolderOpen,
+  Globe,
+  Link2,
+  ListVideo,
+  Loader2,
+  Lock,
+  Music,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Video,
+  XCircle,
+} from 'lucide-react';
+import { api, ApiError } from '../lib/api';
+import { formatDuration } from '../lib/format';
+import type {
+  DownloaderStatus,
+  DownloadJob,
+  DownloadProbeResult,
+  NavTab,
+} from '../lib/types';
+
+interface Props {
+  onAuthRequired: () => void;
+  onNotify: (type: 'ok' | 'err', text: string) => void;
+  onOpenFolder: (path: string) => void;
+  onOpenTab?: (tab: NavTab) => void;
+}
+
+const QUALITY_OPTIONS: { id: string; label: string; kind: 'video' | 'audio' }[] = [
+  { id: 'best', label: 'Melhor MP4', kind: 'video' },
+  { id: '1080', label: '1080p', kind: 'video' },
+  { id: '720', label: '720p', kind: 'video' },
+  { id: '480', label: '480p', kind: 'video' },
+  { id: 'mp3', label: 'Áudio MP3', kind: 'audio' },
+  { id: 'm4a', label: 'Áudio M4A', kind: 'audio' },
+];
+
+const JOB_BADGES: Record<
+  DownloadJob['status'],
+  { label: string; cls: string }
+> = {
+  queued: {
+    label: 'Na fila',
+    cls: 'bg-zinc-500/15 border-white/[0.10] text-zinc-300',
+  },
+  downloading: {
+    label: 'Baixando',
+    cls: 'bg-sky-500/15 border-sky-500/30 text-sky-300',
+  },
+  processing: {
+    label: 'Processando',
+    cls: 'bg-amber-500/15 border-amber-500/30 text-amber-300',
+  },
+  done: {
+    label: 'Concluído',
+    cls: 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300',
+  },
+  error: {
+    label: 'Erro',
+    cls: 'bg-red-500/15 border-red-500/30 text-red-300',
+  },
+  canceled: {
+    label: 'Cancelado',
+    cls: 'bg-zinc-500/15 border-white/[0.08] text-zinc-400',
+  },
+};
+
+export function DownloaderView({
+  onAuthRequired,
+  onNotify,
+  onOpenFolder,
+  onOpenTab,
+}: Props) {
+  const [status, setStatus] = useState<DownloaderStatus | null>(null);
+  const [jobs, setJobs] = useState<DownloadJob[]>([]);
+  const [url, setUrl] = useState('');
+  const [quality, setQuality] = useState('best');
+  const [destination, setDestination] = useState('');
+  const [dirSuggestions, setDirSuggestions] = useState<string[]>([]);
+  const [showDirSuggest, setShowDirSuggest] = useState(false);
+  const [vaultMode, setVaultMode] = useState<'none' | 'open' | 'encrypted'>('none');
+  const [vaultSubpath, setVaultSubpath] = useState('');
+  const [vaultDirs, setVaultDirs] = useState<string[]>([]);
+  const [allowPlaylist, setAllowPlaylist] = useState(false);
+  const [subtitles, setSubtitles] = useState(false);
+  const [probing, setProbing] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [updatingEngine, setUpdatingEngine] = useState(false);
+  const [probe, setProbe] = useState<DownloadProbeResult | null>(null);
+  const [selectedScrapedUrl, setSelectedScrapedUrl] = useState<string | null>(null);
+
+  const handleError = useCallback(
+    (err: unknown) => {
+      if (err instanceof ApiError && err.status === 401) {
+        onAuthRequired();
+        return;
+      }
+      onNotify('err', err instanceof Error ? err.message : 'Erro no Downloader.');
+    },
+    [onAuthRequired, onNotify]
+  );
+
+  const refreshJobs = useCallback(async () => {
+    try {
+      const list = await api.listDownloadJobs();
+      setJobs(list);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthRequired();
+    }
+  }, [onAuthRequired]);
+
+  useEffect(() => {
+    api
+      .getDownloaderStatus()
+      .then((st) => {
+        setStatus(st);
+        if (st.destinations.length > 0 && !destination) {
+          setDestination(st.destinations[0].path);
+        }
+        if (st.can_vault && st.vault_unlocked) {
+          api
+            .vaultOpenDirs()
+            .then(setVaultDirs)
+            .catch(() => setVaultDirs([]));
+        }
+      })
+      .catch(handleError);
+    refreshJobs();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (vaultMode !== 'none' || !showDirSuggest) return;
+    const t = setTimeout(() => {
+      api
+        .suggestDirs(destination, 12)
+        .then(setDirSuggestions)
+        .catch(() => setDirSuggestions([]));
+    }, 200);
+    return () => clearTimeout(t);
+  }, [destination, vaultMode, showDirSuggest]);
+
+  const hasActiveJobs = useMemo(
+    () =>
+      jobs.some((j) =>
+        ['queued', 'downloading', 'processing'].includes(j.status)
+      ),
+    [jobs]
+  );
+
+  useEffect(() => {
+    const ms = hasActiveJobs ? 1500 : 6000;
+    const t = setInterval(refreshJobs, ms);
+    return () => clearInterval(t);
+  }, [hasActiveJobs, refreshJobs]);
+
+  const handleProbe = async (e?: FormEvent) => {
+    e?.preventDefault();
+    const clean = url.trim();
+    if (!clean) return;
+    setProbing(true);
+    setProbe(null);
+    setSelectedScrapedUrl(null);
+    try {
+      const result = await api.probeDownloadUrl(clean, allowPlaylist);
+      setProbe(result);
+      if (result.engine === 'scraper' && result.media_items.length > 0) {
+        setSelectedScrapedUrl(result.media_items[0].url);
+      }
+      if (result.engine === 'direct') {
+        setQuality('direct');
+      } else if (quality === 'direct') {
+        setQuality('best');
+      }
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const handleStartDownload = async (directUrl?: string) => {
+    const selectedItem =
+      probe && probe.engine === 'scraper' && selectedScrapedUrl
+        ? probe.media_items.find((i) => i.url === selectedScrapedUrl)
+        : undefined;
+    const targetUrl = (directUrl || selectedItem?.url || probe?.url || url).trim();
+    if (!targetUrl) {
+      onNotify('err', 'Cole uma URL antes de baixar.');
+      return;
+    }
+    const isHlsOrDash =
+      targetUrl.toLowerCase().includes('.m3u8') ||
+      targetUrl.toLowerCase().includes('.mpd');
+    const chosenEngine =
+      selectedItem?.engine ||
+      (isHlsOrDash
+        ? 'yt-dlp'
+        : probe?.engine === 'direct'
+        ? 'direct'
+        : probe?.engine === 'scraper' && selectedItem
+        ? 'direct'
+        : 'yt-dlp');
+    const chosenQuality =
+      chosenEngine === 'direct' ? 'direct' : quality === 'direct' ? 'best' : quality;
+
+    if (vaultMode !== 'none' && !status?.vault_unlocked) {
+      onNotify('err', 'Destranque o Cofre antes de baixar diretamente para ele.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await api.createDownloadJob({
+        url: targetUrl,
+        quality: chosenQuality,
+        destination: vaultMode === 'none' ? destination || undefined : undefined,
+        allow_playlist: allowPlaylist,
+        subtitles,
+        engine: chosenEngine,
+        title: probe?.title || null,
+        thumbnail: probe?.thumbnail || null,
+        extractor: probe?.extractor || null,
+        referer: selectedItem?.referer || probe?.url || null,
+        vault_mode: vaultMode,
+        vault_subpath: vaultMode === 'open' ? vaultSubpath : '',
+      });
+      onNotify(
+        'ok',
+        vaultMode === 'none'
+          ? 'Download adicionado à fila!'
+          : vaultMode === 'open'
+          ? 'Download adicionado (destino: Cofre Isolado)!'
+          : 'Download adicionado (destino: Cofre AES-256)!'
+      );
+      setProbe(null);
+      setSelectedScrapedUrl(null);
+      setUrl('');
+      await refreshJobs();
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleUpdateEngine = async () => {
+    setUpdatingEngine(true);
+    try {
+      const updated = await api.updateYtDlp();
+      setStatus(updated);
+      onNotify('ok', `yt-dlp atualizado (${updated.yt_dlp_version || 'ok'})!`);
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setUpdatingEngine(false);
+    }
+  };
+
+  const handleCancel = async (id: string) => {
+    try {
+      await api.cancelDownloadJob(id);
+      await refreshJobs();
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    try {
+      await api.deleteDownloadJob(id);
+      await refreshJobs();
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleClearHistory = async () => {
+    try {
+      await api.clearDownloadHistory();
+      await refreshJobs();
+      onNotify('ok', 'Histórico limpo.');
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header & Engines */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-zinc-100">
+            Downloader (MeTube · yt-dlp + Scraper)
+          </h2>
+          <p className="text-xs text-zinc-400">
+            YouTube, Instagram, TikTok, X, playlists e links diretos — 0 MB de RAM quando parado.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-mono ${
+              status?.yt_dlp_available
+                ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                : 'bg-red-500/10 border-red-500/25 text-red-300'
+            }`}
+          >
+            yt-dlp {status?.yt_dlp_version || 'ausente'}
+          </span>
+          <span
+            className={`inline-flex items-center rounded-xl border px-2.5 py-1 text-[11px] font-mono ${
+              status?.ffmpeg_available
+                ? 'bg-sky-500/10 border-sky-500/25 text-sky-300'
+                : 'bg-amber-500/10 border-amber-500/25 text-amber-300'
+            }`}
+          >
+            ffmpeg {status?.ffmpeg_available ? 'ok' : 'ausente'}
+          </span>
+          <span
+            className={`inline-flex items-center rounded-xl border px-2.5 py-1 text-[11px] font-mono ${
+              status?.node_available
+                ? 'bg-violet-500/10 border-violet-500/25 text-violet-300'
+                : 'bg-zinc-500/10 border-white/[0.08] text-zinc-400'
+            }`}
+          >
+            node {status?.node_available ? 'ok' : 'n/a'}
+          </span>
+          <button
+            type="button"
+            disabled={updatingEngine}
+            onClick={handleUpdateEngine}
+            className="btn-secondary py-1.5 px-3 text-xs"
+            title="Atualizar yt-dlp para suportar mudanças nos sites"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${updatingEngine ? 'animate-spin' : ''}`} />
+            Atualizar
+          </button>
+        </div>
+      </div>
+
+      {/* Formulário principal */}
+      <div className="glass-card p-5 space-y-4">
+        <form onSubmit={handleProbe} className="flex flex-col sm:flex-row gap-2.5">
+          <div className="relative flex-1">
+            <Link2 className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+            <input
+              type="url"
+              className="input-dark pl-10 text-sm"
+              placeholder="Cole o link do YouTube, Instagram, TikTok, X ou site com vídeo..."
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+            />
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="submit"
+              disabled={probing || !url.trim()}
+              className="btn-secondary flex-1 sm:flex-none px-4"
+            >
+              {probing ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Search className="h-4 w-4" />
+              )}
+              Analisar
+            </button>
+            <button
+              type="button"
+              disabled={submitting || !url.trim() || (vaultMode !== 'none' && !status?.vault_unlocked)}
+              onClick={() => handleStartDownload()}
+              className="btn-primary flex-1 sm:flex-none px-4"
+            >
+              {submitting ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4" />
+              )}
+              Baixar Agora
+            </button>
+          </div>
+        </form>
+
+        {/* Preview após análise */}
+        {probe && (
+          <div className="rounded-2xl border border-emerald-500/20 bg-[#0A0D14]/90 p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row gap-4">
+              {probe.thumbnail && (
+                <img
+                  src={probe.thumbnail}
+                  alt={probe.title}
+                  className="h-28 w-full sm:w-48 shrink-0 rounded-xl object-cover bg-black/50"
+                />
+              )}
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 border border-emerald-500/25 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                    {probe.engine === 'yt-dlp' ? (
+                      <Sparkles className="h-3 w-3" />
+                    ) : (
+                      <Globe className="h-3 w-3" />
+                    )}
+                    {probe.extractor}
+                  </span>
+                  {probe.is_playlist && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 border border-sky-500/25 px-2 py-0.5 text-[10px] font-medium text-sky-300">
+                      <ListVideo className="h-3 w-3" />
+                      Playlist ({probe.playlist_count || '?'})
+                    </span>
+                  )}
+                  {probe.duration != null && (
+                    <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-[10px] font-mono text-zinc-300">
+                      {formatDuration(Math.round(probe.duration))}
+                    </span>
+                  )}
+                </div>
+                <h3 className="text-sm font-semibold text-zinc-100 line-clamp-2">
+                  {probe.title}
+                </h3>
+                {probe.uploader && (
+                  <p className="text-xs text-zinc-400 truncate">{probe.uploader}</p>
+                )}
+              </div>
+            </div>
+
+            {probe.engine === 'scraper' && probe.media_items.length > 0 && (
+              <div className="space-y-1.5 pt-2 border-t border-white/[0.07]">
+                <div className="text-[11px] font-medium text-zinc-400">
+                  Mídias encontradas pelo scraper ({probe.media_items.length}):
+                </div>
+                <div className="max-h-40 overflow-y-auto space-y-1">
+                  {probe.media_items.map((item) => (
+                    <label
+                      key={item.url}
+                      className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-xs cursor-pointer transition ${
+                        selectedScrapedUrl === item.url
+                          ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                          : 'bg-white/[0.03] border-white/[0.06] text-zinc-300 hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="scrapedItem"
+                        checked={selectedScrapedUrl === item.url}
+                        onChange={() => setSelectedScrapedUrl(item.url)}
+                        className="accent-emerald-500"
+                      />
+                      <span
+                        className={`uppercase text-[10px] font-mono px-1.5 py-0.5 rounded shrink-0 ${
+                          item.kind === 'embed'
+                            ? 'bg-violet-500/20 text-violet-300'
+                            : item.kind === 'stream'
+                            ? 'bg-sky-500/20 text-sky-300'
+                            : 'bg-white/[0.06] text-zinc-400'
+                        }`}
+                      >
+                        {item.kind}
+                      </span>
+                      <span className="truncate font-mono">{item.label}</span>
+                      {item.engine === 'yt-dlp' && (
+                        <span className="ml-auto text-[10px] text-emerald-300/80 font-mono shrink-0">
+                          yt-dlp
+                        </span>
+                      )}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Formato & Pasta Destino */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
+          <div>
+            <div className="mb-2 text-[11px] font-medium text-zinc-400">
+              Formato / Qualidade
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {QUALITY_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setQuality(opt.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                    quality === opt.id
+                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                      : 'bg-white/[0.04] border-white/[0.07] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {opt.kind === 'audio' ? (
+                    <Music className="h-3.5 w-3.5" />
+                  ) : (
+                    <Video className="h-3.5 w-3.5" />
+                  )}
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[11px] font-medium text-zinc-400">Salvar em</div>
+              {status?.can_vault && (
+                <div className="flex flex-wrap gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setVaultMode('none')}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-medium transition ${
+                      vaultMode === 'none'
+                        ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                        : 'bg-white/[0.03] border-white/[0.08] text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    <FolderOpen className="h-3 w-3" />
+                    Pasta
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVaultMode('open')}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-medium transition ${
+                      vaultMode === 'open'
+                        ? 'bg-amber-500/15 border-amber-500/35 text-amber-200'
+                        : 'bg-white/[0.03] border-white/[0.08] text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    <Lock className="h-3 w-3" />
+                    Cofre (Isolado)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVaultMode('encrypted')}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-medium transition ${
+                      vaultMode === 'encrypted'
+                        ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                        : 'bg-white/[0.03] border-white/[0.08] text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    <ShieldCheck className="h-3 w-3" />
+                    Cofre (AES-256)
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {vaultMode === 'none' ? (
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {(status?.destinations || []).map((d) => (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => {
+                        setDestination(d.path);
+                        setShowDirSuggest(false);
+                      }}
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                        destination === d.path
+                          ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                          : 'bg-white/[0.04] border-white/[0.07] text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      {d.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="relative">
+                  <input
+                    className="input-dark font-mono text-xs py-2"
+                    placeholder="Ou digite uma pasta personalizada (ex: ~/Downloads/...)"
+                    value={destination}
+                    onFocus={() => setShowDirSuggest(true)}
+                    onBlur={() => setTimeout(() => setShowDirSuggest(false), 180)}
+                    onChange={(e) => {
+                      setDestination(e.target.value);
+                      setShowDirSuggest(true);
+                    }}
+                  />
+                  {showDirSuggest && dirSuggestions.length > 0 && (
+                    <div className="absolute left-0 right-0 z-20 mt-1 max-h-44 overflow-y-auto rounded-xl border border-white/[0.1] bg-[#0B0E15]/95 p-1 shadow-xl backdrop-blur-xl">
+                      {dirSuggestions.map((dir) => (
+                        <button
+                          key={dir}
+                          type="button"
+                          onMouseDown={(ev) => {
+                            ev.preventDefault();
+                            setDestination(dir.endsWith('/') ? dir : `${dir}/`);
+                            setShowDirSuggest(true);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-[11px] text-zinc-200 hover:bg-sky-500/15 hover:text-sky-200"
+                        >
+                          <FolderOpen className="h-3 w-3 shrink-0 text-sky-400" />
+                          <span className="truncate">{dir}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : !status?.vault_unlocked ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200">
+                <div className="flex items-center gap-2">
+                  <Lock className="h-4 w-4 shrink-0" />
+                  <span>Cofre trancado. Destranque para baixar direto para dentro dele.</span>
+                </div>
+                {onOpenTab && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenTab('vault')}
+                    className="rounded-lg border border-amber-400/35 bg-amber-500/20 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-500/30"
+                  >
+                    Destrancar Cofre
+                  </button>
+                )}
+              </div>
+            ) : vaultMode === 'open' ? (
+              <div className="space-y-1.5 rounded-xl border border-amber-500/20 bg-amber-500/5 p-3">
+                <div className="text-[11px] text-amber-200">
+                  Subpasta no Espaço Isolado do Cofre
+                </div>
+                <select
+                  className="input-dark text-xs py-2"
+                  value={vaultSubpath}
+                  onChange={(e) => setVaultSubpath(e.target.value)}
+                >
+                  <option value="">Raiz do Cofre (/)</option>
+                  {vaultDirs
+                    .filter((d) => d && d !== '.')
+                    .map((d) => (
+                      <option key={d} value={d}>
+                        /{d}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2.5 text-xs text-emerald-200">
+                <ShieldCheck className="h-4 w-4 shrink-0" />
+                <span>
+                  O arquivo será baixado em área temporária privada, criptografado com AES-256-GCM e o temporário será apagado automaticamente.
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/[0.06]">
+          <div className="flex flex-wrap items-center gap-4 text-xs text-zinc-300">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={allowPlaylist}
+                onChange={(e) => setAllowPlaylist(e.target.checked)}
+                className="h-4 w-4 accent-emerald-500"
+              />
+              Baixar playlist inteira
+            </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={subtitles}
+                onChange={(e) => setSubtitles(e.target.checked)}
+                className="h-4 w-4 accent-emerald-500"
+              />
+              Baixar legendas (PT/EN)
+            </label>
+          </div>
+        </div>
+      </div>
+
+      {/* Fila e Histórico */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-base font-semibold text-zinc-100">
+              Fila & Histórico ({jobs.length})
+            </h3>
+            <p className="text-xs text-zinc-400">
+              Até 2 downloads simultâneos para preservar a RAM do servidor
+            </p>
+          </div>
+          {jobs.some((j) => ['done', 'error', 'canceled'].includes(j.status)) && (
+            <button
+              type="button"
+              onClick={handleClearHistory}
+              className="btn-secondary py-1.5 px-3 text-xs"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Limpar histórico
+            </button>
+          )}
+        </div>
+
+        <div className="space-y-2.5">
+          {jobs.map((job) => {
+            const active = ['queued', 'downloading', 'processing'].includes(job.status);
+            const badge = JOB_BADGES[job.status] || JOB_BADGES.queued;
+
+            return (
+              <div key={job.id} className="glass-card p-4">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                  {job.thumbnail && (
+                    <img
+                      src={job.thumbnail}
+                      alt={job.title}
+                      className="h-14 w-24 shrink-0 rounded-lg object-cover bg-black/50"
+                    />
+                  )}
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-sm font-medium text-zinc-100 max-w-[460px]">
+                        {job.title}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${badge.cls}`}
+                      >
+                        {job.status === 'done' && <CheckCircle2 className="h-3 w-3" />}
+                        {job.status === 'error' && <XCircle className="h-3 w-3" />}
+                        {active && <Loader2 className="h-3 w-3 animate-spin" />}
+                        {badge.label}
+                      </span>
+                      <span className="rounded-md bg-white/[0.05] px-1.5 py-0.5 text-[10px] font-mono text-zinc-400">
+                        {job.quality}
+                      </span>
+                    </div>
+
+                    {active && (
+                      <div className="mt-2.5 space-y-1">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.07]">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${
+                              job.status === 'processing' ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'
+                            }`}
+                            style={{ width: `${Math.min(100, job.progress)}%` }}
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono text-zinc-400">
+                          <span>{job.progress.toFixed(1)}%</span>
+                          {job.speed && <span>{job.speed}</span>}
+                          {job.eta && <span>ETA {job.eta}</span>}
+                          {job.size && <span>{job.size}</span>}
+                        </div>
+                      </div>
+                    )}
+
+                    {!active && (
+                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-zinc-400 font-mono">
+                        <span>{job.extractor}</span>
+                        {job.size && <span>{job.size}</span>}
+                        <span className="truncate max-w-[260px] text-zinc-500">
+                          {job.destination}
+                        </span>
+                      </div>
+                    )}
+
+                    {job.error && (
+                      <div className="mt-1.5 text-[11px] text-red-300 line-clamp-2">
+                        {job.error}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {job.status === 'done' && job.in_vault && onOpenTab && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenTab('vault')}
+                        className="btn-secondary py-1.5 px-3 text-xs border-amber-500/30 text-amber-200 hover:bg-amber-500/15"
+                        title="Abrir no Cofre Seguro"
+                      >
+                        <Lock className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Abrir no Cofre</span>
+                      </button>
+                    )}
+                    {job.status === 'done' && !job.in_vault && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenFolder(job.destination)}
+                        className="btn-secondary py-1.5 px-3 text-xs"
+                        title="Abrir pasta no Explorador de Arquivos"
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Abrir Pasta</span>
+                      </button>
+                    )}
+                    {active && (
+                      <button
+                        type="button"
+                        onClick={() => handleCancel(job.id)}
+                        className="btn-danger py-1.5 px-3 text-xs"
+                      >
+                        Cancelar
+                      </button>
+                    )}
+                    {!active && (
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(job.id)}
+                        className="rounded-lg p-2 text-zinc-400 hover:bg-red-500/15 hover:text-red-300"
+                        title="Remover do histórico"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+
+          {jobs.length === 0 && (
+            <div className="glass-card p-10 text-center text-sm text-zinc-500">
+              Nenhum download ainda. Cole um link acima para começar!
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}

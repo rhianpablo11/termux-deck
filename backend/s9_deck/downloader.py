@@ -1,0 +1,1314 @@
+import base64
+import html as html_lib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException
+
+from .config import DECK_DIR, load_json, save_json_atomic
+
+HOME_DIR = Path.home().resolve()
+DOWNLOADS_DB = DECK_DIR / "downloads.json"
+MAX_JOBS_HISTORY = 50
+_BROWSER_UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+_MEDIA_URL_RE = re.compile(
+    r"""(?:https?:)?//[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+\.(?:mp4|webm|m4v|mov|mkv|m3u8|mpd|mp3|m4a|flac|ogg|wav)(?:\?[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]*)?""",
+    re.IGNORECASE,
+)
+_JS_PLAYER_URL_RE = re.compile(
+    r"""(?:file|src|source|hls|hlsUrl|videoUrl|playbackUrl|stream|streamUrl|manifest)\s*["']?\s*[:=]\s*["']((?:https?:)?\\?/\\?/[^"'\s<>]{8,}\.(?:m3u8|mpd|mp4|webm|m4v|mov|mkv|mp3|m4a|flac|ogg|wav)(?:\?[^"'\s<>]*)?)["']""",
+    re.IGNORECASE,
+)
+_JUNK_EXTS = (
+    ".html", ".htm", ".js", ".mjs", ".css", ".json", ".xml", ".svg", ".ico",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".woff", ".woff2",
+    ".ttf", ".eot", ".vtt", ".srt", ".ass", ".txt", ".pdf", ".zip",
+)
+_JUNK_SUBSTRINGS = (
+    "jwplayer.js",
+    "jquery",
+    "favicon",
+    "/wp-includes/",
+    "/wp-content/themes/",
+    "/wp-content/plugins/",
+    "google",
+    "cloudflare",
+    "doubleclick",
+    "googlesyndication",
+    "recaptcha",
+    "hcaptcha",
+)
+_STREAM_EXTS = (".m3u8", ".mpd")
+_VIDEO_EXTS = (".mp4", ".webm", ".m4v", ".mov", ".mkv")
+_AUDIO_EXTS = (".mp3", ".m4a", ".flac", ".ogg", ".wav")
+_PACKED_RE = re.compile(
+    r"""eval\(\s*function\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*[dr]\s*\)\s*\{.*?\}\s*\(\s*(['"])((?:\\.|(?!\1).)*)\1\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(['"])((?:\\.|(?!\5).)*)\5\.split\(\s*['"]\|['"]\s*\)""",
+    re.DOTALL,
+)
+_BASE62_CHARS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_JW_SETUP_RE = re.compile(r"""jwplayer\s*\([^)]*\)\s*\.setup\s*\(""", re.IGNORECASE)
+_JW_ARRAY_RE = re.compile(r"""\b(?:sources|playlist)\s*:\s*\[""", re.IGNORECASE)
+_JW_FILE_RE = re.compile(r"""["']?(?:file|src)["']?\s*:\s*["']([^"'\s<>]{6,})["']""", re.IGNORECASE)
+_ATOB_RE = re.compile(r"""atob\(\s*["']([A-Za-z0-9+/=]{12,})["']\s*\)""")
+_IFRAME_RE = re.compile(
+    r"""<iframe\b[^>]*?\b(?:data-lazy-src|data-litespeed-src|data-src|src)=["']([^"']+)["']""",
+    re.IGNORECASE,
+)
+_AD_HOST_BLOCKLIST = (
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googletagmanager.com",
+    "google-analytics.com",
+    "facebook.com/plugins",
+    "platform.twitter.com/widgets",
+    "recaptcha",
+    "hcaptcha",
+    "disqus.com",
+    "adservice.",
+    "popads.",
+    "exoclick.",
+    "propellerads.",
+    "trafficjunky.",
+    "about:blank",
+)
+_SRC_ATTR_RE = re.compile(
+    r"""<(?:video|audio|source)\b[^>]*?\bsrc=["']([^"']+)["']""",
+    re.IGNORECASE,
+)
+_META_RE = re.compile(
+    r"""<meta\b[^>]*?(?:property|name)=["']([^"']+)["'][^>]*?content=["']([^"']*)["'][^>]*?/?>""",
+    re.IGNORECASE,
+)
+_META_REV_RE = re.compile(
+    r"""<meta\b[^>]*?content=["']([^"']*)["'][^>]*?(?:property|name)=["']([^"']+)["'][^>]*?/?>""",
+    re.IGNORECASE,
+)
+_TITLE_RE = re.compile(r"""<title[^>]*>(.*?)</title>""", re.IGNORECASE | re.DOTALL)
+_PROG_RE = re.compile(r"^S9PROG\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$")
+_FILE_RE = re.compile(r"^S9FILE\|(.+)$")
+
+
+def _validate_url(url: str) -> str:
+    clean = (url or "").strip()
+    parsed = urllib.parse.urlparse(clean)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise HTTPException(
+            status_code=400, detail="Informe uma URL válida começando com http:// ou https://"
+        )
+    return clean
+
+
+def _sanitize_filename(name: str, fallback: str = "download") -> str:
+    base = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", (name or "").strip())
+    base = base.strip(" .")
+    return base[:180] if base else fallback
+
+
+def _format_bytes(num: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if num < 1024.0:
+            return f"{num:.1f} {unit}" if unit != "B" else f"{int(num)} B"
+        num /= 1024.0
+    return f"{num:.2f} TB"
+
+
+def _clean_metric(val: str) -> Optional[str]:
+    v = (val or "").strip()
+    if not v or v.lower() in ("na", "n/a", "none", "unknown"):
+        return None
+    return v
+
+
+def _first_existing_dir(*paths: Path) -> Path:
+    for p in paths:
+        if p.is_dir():
+            return p
+    return paths[0]
+
+
+def get_destinations() -> List[Dict[str, str]]:
+    media_root = HOME_DIR / "Downloads" / "media"
+    return [
+        {"id": "downloads", "label": "Downloads", "path": str(HOME_DIR / "Downloads")},
+        {"id": "media", "label": "Mídia", "path": str(media_root)},
+        {
+            "id": "filmes",
+            "label": "Filmes",
+            "path": str(_first_existing_dir(media_root / "filmes", media_root / "Filmes")),
+        },
+        {
+            "id": "series",
+            "label": "Séries",
+            "path": str(_first_existing_dir(media_root / "series", media_root / "Series")),
+        },
+        {
+            "id": "musicas",
+            "label": "Músicas",
+            "path": str(_first_existing_dir(media_root / "musicas", media_root / "Musicas")),
+        },
+    ]
+
+
+def _get_yt_dlp_version() -> Optional[str]:
+    try:
+        import yt_dlp  # type: ignore
+
+        return getattr(yt_dlp.version, "__version__", None)
+    except Exception:
+        pass
+    try:
+        res = subprocess.run(
+            [sys.executable, "-m", "yt_dlp", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip()
+    except Exception:
+        pass
+    return None
+
+
+def get_engine_status() -> Dict[str, Any]:
+    ver = _get_yt_dlp_version()
+    return {
+        "yt_dlp_available": bool(ver),
+        "yt_dlp_version": ver,
+        "ffmpeg_available": shutil.which("ffmpeg") is not None,
+        "node_available": shutil.which("node") is not None,
+        "destinations": get_destinations(),
+    }
+
+
+def _env_with_termux() -> Dict[str, str]:
+    env = os.environ.copy()
+    prefix_bin = "/data/data/com.termux/files/usr/bin"
+    if prefix_bin not in env.get("PATH", ""):
+        env["PATH"] = f"{prefix_bin}:{env.get('PATH', '')}"
+    return env
+
+
+def _js_runtime_args() -> List[str]:
+    if shutil.which("node"):
+        return ["--js-runtimes", "node"]
+    return []
+
+
+def _is_blocked_iframe(u: str) -> bool:
+    low = u.lower()
+    if not low.startswith(("http://", "https://")):
+        return True
+    return any(b in low for b in _AD_HOST_BLOCKLIST)
+
+
+def _origin_from_url(url: Optional[str]) -> Optional[str]:
+    if not url:
+        return None
+    try:
+        p = urllib.parse.urlparse(url)
+        if p.scheme in ("http", "https") and p.netloc:
+            return f"{p.scheme}://{p.netloc}"
+    except Exception:
+        pass
+    return None
+
+
+def _is_junk_url(u: str) -> bool:
+    low = u.lower()
+    if not low.startswith(("http://", "https://")):
+        return True
+    if any(sub in low for sub in _JUNK_SUBSTRINGS):
+        return True
+    parsed = urllib.parse.urlparse(low)
+    path_low = parsed.path or ""
+    if any(path_low.endswith(ext) for ext in _JUNK_EXTS):
+        return True
+    return False
+
+
+def _classify_known_media_url(u: str) -> Optional[tuple]:
+    if _is_junk_url(u):
+        return None
+    parsed = urllib.parse.urlparse(u.lower())
+    path_low = parsed.path or ""
+    full_low = u.lower()
+    if any(ext in path_low for ext in _STREAM_EXTS) or ".m3u8" in full_low or ".mpd" in full_low:
+        return ("stream", "yt-dlp")
+    if any(path_low.endswith(ext) for ext in _VIDEO_EXTS):
+        return ("video", "direct")
+    if any(path_low.endswith(ext) for ext in _AUDIO_EXTS):
+        return ("audio", "direct")
+    return None
+
+
+def _base_n_to_int(token: str, radix: int) -> Optional[int]:
+    if radix < 2 or radix > 62:
+        return None
+    val = 0
+    for ch in token:
+        idx = _BASE62_CHARS.find(ch)
+        if idx < 0 or idx >= radix:
+            return None
+        val = val * radix + idx
+    return val
+
+
+def _unescape_js_string(s: str, quote: str) -> str:
+    out: List[str] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\" and i + 1 < n:
+            nxt = s[i + 1]
+            if nxt == "n":
+                out.append("\n")
+            elif nxt == "r":
+                out.append("\r")
+            elif nxt == "t":
+                out.append("\t")
+            else:
+                out.append(nxt)
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def _unpack_packed_js(raw_html: str, max_blocks: int = 10, max_depth: int = 2) -> str:
+    """Desempacota blocos Dean Edwards eval(function(p,a,c,k,e,d){...}) em Python puro (sem eval)."""
+    collected: List[str] = []
+    source = raw_html
+    for _depth in range(max_depth):
+        round_out: List[str] = []
+        for idx, m in enumerate(_PACKED_RE.finditer(source)):
+            if idx >= max_blocks:
+                break
+            p_quote, p_raw, a_raw, c_raw, k_quote, k_raw = m.groups()
+            try:
+                radix = int(a_raw)
+                count = int(c_raw)
+            except ValueError:
+                continue
+            if radix < 2 or radix > 62 or count <= 0 or count > 20000:
+                continue
+            payload = _unescape_js_string(p_raw, p_quote)
+            symtab = _unescape_js_string(k_raw, k_quote).split("|")
+            if len(payload) > 400_000:
+                continue
+
+            def _repl(tok_m: re.Match) -> str:
+                tok = tok_m.group(0)
+                num = _base_n_to_int(tok, radix)
+                if num is not None and 0 <= num < len(symtab) and symtab[num]:
+                    return symtab[num]
+                return tok
+
+            unpacked = re.sub(r"\b[0-9A-Za-z]+\b", _repl, payload)
+            round_out.append(unpacked)
+        if not round_out:
+            break
+        collected.extend(round_out)
+        source = "\n".join(round_out)
+    return "\n".join(collected)
+
+
+def _extract_balanced_block(text: str, start_idx: int, open_ch: str, close_ch: str, max_len: int = 20000) -> str:
+    depth = 0
+    in_str: Optional[str] = None
+    escaped = False
+    end_limit = min(len(text), start_idx + max_len)
+    for i in range(start_idx, end_limit):
+        ch = text[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_str:
+                in_str = None
+            continue
+        if ch in ("'", '"'):
+            in_str = ch
+        elif ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[start_idx : i + 1]
+    return text[start_idx:end_limit]
+
+
+def _verify_media_url(url: str, referer: Optional[str]) -> Optional[tuple]:
+    """Confirma se uma URL ambígua (ex.: .php?token=...) realmente entrega mídia e não HTML/JS."""
+    if _is_junk_url(url):
+        return None
+    headers = {
+        "User-Agent": _BROWSER_UA,
+        "Range": "bytes=0-511",
+        "Accept": "*/*",
+    }
+    if referer:
+        headers["Referer"] = referer
+        origin = _origin_from_url(referer)
+        if origin:
+            headers["Origin"] = origin
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            head = resp.read(512)
+    except Exception:
+        return None
+
+    head_low = head.lstrip().lower()
+    if (
+        "html" in ctype
+        or "javascript" in ctype
+        or "text/css" in ctype
+        or ctype.startswith("image/")
+        or head_low.startswith((b"<!doctype", b"<html", b"<script", b"<head"))
+    ):
+        return None
+
+    if "mpegurl" in ctype or head.lstrip().startswith(b"#EXTM3U"):
+        return ("stream", "yt-dlp")
+    if "dash+xml" in ctype or b"<mpd" in head_low[:200]:
+        return ("stream", "yt-dlp")
+    if ctype.startswith("video/") or (len(head) >= 12 and b"ftyp" in head[4:16]):
+        return ("video", "direct")
+    if ctype.startswith("audio/"):
+        return ("audio", "direct")
+    return None
+
+
+def _normalize_candidate_url(raw_u: str, base_url: str) -> str:
+    u = html_lib.unescape(raw_u.replace("\\u002F", "/").replace("\\u002f", "/").replace("\\/", "/")).strip()
+    if u.startswith("//"):
+        return f"https:{u}"
+    if u.startswith(("http://", "https://")):
+        return u
+    return urllib.parse.urljoin(base_url, u)
+
+
+def _extract_jwplayer_sources(text: str, base_url: str) -> List[Dict[str, Any]]:
+    blocks: List[str] = []
+    for m in _JW_SETUP_RE.finditer(text):
+        blocks.append(_extract_balanced_block(text, m.end() - 1, "(", ")"))
+    for m in _JW_ARRAY_RE.finditer(text):
+        blocks.append(_extract_balanced_block(text, m.end() - 1, "[", "]"))
+
+    items: List[Dict[str, Any]] = []
+    seen = set()
+    ambiguous_checks = 0
+    for blk in blocks:
+        for raw_u in _JW_FILE_RE.findall(blk):
+            u = _normalize_candidate_url(raw_u, base_url)
+            if u in seen or _is_junk_url(u):
+                continue
+            seen.add(u)
+            cls = _classify_known_media_url(u)
+            if cls is None:
+                if ambiguous_checks >= 5:
+                    continue
+                ambiguous_checks += 1
+                cls = _verify_media_url(u, referer=base_url)
+            if cls is None:
+                continue
+            kind, eng = cls
+            label = os.path.basename(urllib.parse.urlparse(u).path) or u
+            items.append({"url": u, "label": label[:90], "kind": kind, "engine": eng, "referer": base_url})
+    return items
+
+
+def _extract_media_from_html(raw_html: str, base_url: str) -> List[Dict[str, Any]]:
+    unpacked = _unpack_packed_js(raw_html)
+    combined = f"{raw_html}\n{unpacked}" if unpacked else raw_html
+    # Normaliza barras escapadas em JSON/JS (https:\/\/...)
+    normalized = combined.replace("\\u002F", "/").replace("\\u002f", "/").replace("\\/", "/")
+
+    items: List[Dict[str, Any]] = []
+    seen = set()
+
+    # 1) Blocos explícitos JWPlayer / sources / playlist (inclui verificação Range para .php?tok=...)
+    for it in _extract_jwplayer_sources(normalized, base_url):
+        if it["url"] not in seen:
+            seen.add(it["url"])
+            items.append(it)
+
+    metas: Dict[str, str] = {}
+    for k, v in _META_RE.findall(raw_html):
+        metas[k.lower()] = html_lib.unescape(v).strip()
+    for v, k in _META_REV_RE.findall(raw_html):
+        metas.setdefault(k.lower(), html_lib.unescape(v).strip())
+
+    candidates: List[str] = []
+    for meta_key in ("og:video:secure_url", "og:video:url", "og:video", "twitter:player:stream"):
+        if metas.get(meta_key):
+            candidates.append(_normalize_candidate_url(metas[meta_key], base_url))
+    for src in _SRC_ATTR_RE.findall(raw_html):
+        candidates.append(_normalize_candidate_url(src, base_url))
+    for m_url in _MEDIA_URL_RE.findall(normalized):
+        candidates.append(_normalize_candidate_url(m_url, base_url))
+    for m_js in _JS_PLAYER_URL_RE.findall(normalized):
+        candidates.append(_normalize_candidate_url(m_js, base_url))
+    for b64 in _ATOB_RE.findall(normalized):
+        try:
+            decoded = base64.b64decode(b64 + "=" * (-len(b64) % 4)).decode("utf-8", errors="ignore").strip()
+            if decoded.startswith(("http://", "https://")) and _classify_known_media_url(decoded):
+                candidates.append(decoded)
+        except Exception:
+            pass
+
+    for u in candidates:
+        if u in seen:
+            continue
+        cls = _classify_known_media_url(u)
+        if cls is None:
+            continue
+        seen.add(u)
+        kind, eng = cls
+        label = os.path.basename(urllib.parse.urlparse(u).path) or u
+        items.append({"url": u, "label": label[:90], "kind": kind, "engine": eng, "referer": base_url})
+    return items
+
+
+def _try_yt_dlp_embed(embed_url: str, referer: str) -> Optional[Dict[str, Any]]:
+    cmd = [
+        sys.executable,
+        "-m",
+        "yt_dlp",
+        "--dump-single-json",
+        "--no-warnings",
+        "--skip-download",
+        "--no-playlist",
+        "--referer",
+        referer,
+        "--user-agent",
+        _BROWSER_UA,
+        *_js_runtime_args(),
+    ]
+    origin = _origin_from_url(referer)
+    if origin:
+        cmd += ["--add-header", f"Origin:{origin}"]
+    cmd.append(embed_url)
+    try:
+        res = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=10, env=_env_with_termux(), check=False
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            info = json.loads(res.stdout.strip().splitlines()[-1])
+            return {
+                "url": info.get("webpage_url") or embed_url,
+                "label": f"{info.get('title') or embed_url} ({info.get('extractor_key') or 'embed'})"[:100],
+                "kind": "embed",
+                "engine": "yt-dlp",
+                "referer": referer,
+            }
+    except Exception:
+        pass
+    return None
+
+
+def _fetch_html(url: str, referer: Optional[str] = None, timeout: int = 10, max_bytes: int = 512 * 1024):
+    headers = {
+        "User-Agent": _BROWSER_UA,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8",
+    }
+    if referer:
+        headers["Referer"] = referer
+        origin = _origin_from_url(referer)
+        if origin:
+            headers["Origin"] = origin
+    req = urllib.request.Request(url, headers=headers)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def _scan_iframes(
+    raw_html: str,
+    parent_url: str,
+    visited: set,
+    depth: int,
+    max_iframes: int = 6,
+) -> List[Dict[str, Any]]:
+    if depth <= 0 or len(visited) >= max_iframes + 1:
+        return []
+    found: List[Dict[str, Any]] = []
+    iframe_urls: List[str] = []
+    for raw_src in _IFRAME_RE.findall(raw_html):
+        src = html_lib.unescape(raw_src).strip()
+        if src.startswith("//"):
+            src = f"https:{src}"
+        full = urllib.parse.urljoin(parent_url, src)
+        if _is_blocked_iframe(full) or full in visited or full in iframe_urls:
+            continue
+        iframe_urls.append(full)
+        if len(iframe_urls) >= max_iframes:
+            break
+
+    for if_url in iframe_urls:
+        visited.add(if_url)
+        # 1) Tenta reconhecer o embed diretamente com yt-dlp (passando Referer)
+        embed_item = _try_yt_dlp_embed(if_url, referer=parent_url)
+        if embed_item:
+            found.append(embed_item)
+            continue
+        # 2) Caso contrário, baixa o HTML do iframe com Referer e varre .m3u8/.mp4/JS + 1 nível extra
+        try:
+            with _fetch_html(if_url, referer=parent_url, timeout=8, max_bytes=384 * 1024) as resp:
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                if "html" not in ctype:
+                    continue
+                if_final = resp.geturl() or if_url
+                if_html = resp.read(384 * 1024).decode("utf-8", errors="replace")
+            found.extend(_extract_media_from_html(if_html, if_final))
+            if depth > 1:
+                found.extend(_scan_iframes(if_html, if_final, visited, depth - 1, max_iframes=3))
+        except Exception:
+            continue
+    return found
+
+
+def _scraper_probe(url: str) -> Dict[str, Any]:
+    try:
+        resp = _fetch_html(url, timeout=12)
+    except urllib.error.HTTPError as exc:
+        raise HTTPException(
+            status_code=400, detail=f"Não foi possível acessar a URL (HTTP {exc.code})."
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Falha ao acessar a URL: {exc}")
+
+    with resp:
+        ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        clen_raw = resp.headers.get("Content-Length")
+        clen = int(clen_raw) if clen_raw and clen_raw.isdigit() else None
+        final_url = resp.geturl() or url
+
+        # Caso 1: arquivo direto
+        if ctype and not ctype.startswith("text/html") and "xhtml" not in ctype:
+            cd = resp.headers.get("Content-Disposition") or ""
+            m_fn = re.search(r'filename\*?=(?:UTF-8\'\')?["\']?([^";\r\n]+)', cd, re.IGNORECASE)
+            if m_fn:
+                name = urllib.parse.unquote(m_fn.group(1).strip())
+            else:
+                name = os.path.basename(urllib.parse.urlparse(final_url).path) or "arquivo"
+            kind = "video" if ctype.startswith("video/") else (
+                "audio" if ctype.startswith("audio/") else (
+                    "image" if ctype.startswith("image/") else "file"
+                )
+            )
+            return {
+                "engine": "direct",
+                "url": final_url,
+                "title": name,
+                "uploader": urllib.parse.urlparse(final_url).netloc,
+                "extractor": "Link Direto",
+                "thumbnail": final_url if kind == "image" else None,
+                "duration": None,
+                "is_playlist": False,
+                "playlist_count": None,
+                "content_type": ctype,
+                "content_length": clen,
+                "qualities": ["direct"],
+                "media_items": [
+                    {
+                        "url": final_url,
+                        "label": f"{name} ({ctype})",
+                        "kind": kind,
+                        "engine": "direct",
+                        "referer": final_url,
+                    }
+                ],
+            }
+
+        raw_html = resp.read(512 * 1024).decode("utf-8", errors="replace")
+
+    metas: Dict[str, str] = {}
+    for k, v in _META_RE.findall(raw_html):
+        metas[k.lower()] = html_lib.unescape(v).strip()
+    for v, k in _META_REV_RE.findall(raw_html):
+        metas.setdefault(k.lower(), html_lib.unescape(v).strip())
+
+    m_title = _TITLE_RE.search(raw_html)
+    title = (
+        metas.get("og:title")
+        or metas.get("twitter:title")
+        or (html_lib.unescape(re.sub(r"\s+", " ", m_title.group(1))).strip() if m_title else "")
+        or urllib.parse.urlparse(final_url).netloc
+    )
+    thumb = metas.get("og:image") or metas.get("twitter:image")
+    if thumb:
+        thumb = urllib.parse.urljoin(final_url, thumb)
+
+    raw_items = _extract_media_from_html(raw_html, final_url)
+    visited = {final_url}
+    raw_items.extend(_scan_iframes(raw_html, final_url, visited, depth=2, max_iframes=6))
+
+    # Deduplica priorizando embeds e streams HLS/DASH
+    prio = {"embed": 0, "stream": 1, "video": 2, "audio": 3}
+    seen = set()
+    items: List[Dict[str, Any]] = []
+    for it in raw_items:
+        u = it["url"]
+        if u in seen:
+            continue
+        seen.add(u)
+        items.append(it)
+    items.sort(key=lambda x: prio.get(x.get("kind", "video"), 4))
+    items = items[:25]
+
+    if not items:
+        raise HTTPException(
+            status_code=400,
+            detail="Nenhuma mídia encontrada nesta página (nem em iframes). Alguns players usam DRM ou tokens dinâmicos.",
+        )
+
+    return {
+        "engine": "scraper",
+        "url": final_url,
+        "title": title,
+        "uploader": urllib.parse.urlparse(final_url).netloc,
+        "extractor": "Scraper + Iframe",
+        "thumbnail": thumb,
+        "duration": None,
+        "is_playlist": False,
+        "playlist_count": len(items),
+        "content_type": ctype,
+        "content_length": None,
+        "qualities": ["best", "direct"],
+        "media_items": items,
+    }
+
+
+def probe_url(url: str, allow_playlist: bool = False) -> Dict[str, Any]:
+    clean_url = _validate_url(url)
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "yt_dlp",
+        "--dump-single-json",
+        "--no-warnings",
+        "--skip-download",
+        *_js_runtime_args(),
+    ]
+    if allow_playlist:
+        cmd.append("--flat-playlist")
+    else:
+        cmd.append("--no-playlist")
+    cmd.append(clean_url)
+
+    try:
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=25,
+            env=_env_with_termux(),
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            info = json.loads(res.stdout.strip().splitlines()[-1])
+            is_playlist = info.get("_type") == "playlist"
+            entries = info.get("entries") or []
+            thumb = info.get("thumbnail")
+            if not thumb and info.get("thumbnails"):
+                thumb = info["thumbnails"][-1].get("url")
+            return {
+                "engine": "yt-dlp",
+                "url": info.get("webpage_url") or clean_url,
+                "title": info.get("title") or clean_url,
+                "uploader": info.get("uploader") or info.get("channel") or info.get("extractor_key"),
+                "extractor": info.get("extractor_key") or info.get("extractor") or "yt-dlp",
+                "thumbnail": thumb,
+                "duration": info.get("duration"),
+                "is_playlist": is_playlist,
+                "playlist_count": info.get("playlist_count") or (len(entries) if is_playlist else None),
+                "content_type": None,
+                "content_length": info.get("filesize_approx") or info.get("filesize"),
+                "qualities": ["best", "1080", "720", "480", "mp3", "m4a"],
+                "media_items": [],
+            }
+    except subprocess.TimeoutExpired:
+        pass
+    except Exception:
+        pass
+
+    return _scraper_probe(clean_url)
+
+
+def update_yt_dlp() -> Dict[str, Any]:
+    try:
+        res = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-U", "--only-binary=:all:", "yt-dlp"],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            env=_env_with_termux(),
+            check=False,
+        )
+        if res.returncode != 0:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Falha ao atualizar yt-dlp: {(res.stderr or res.stdout)[-300:]}",
+            )
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="Tempo esgotado ao atualizar o yt-dlp.")
+    return get_engine_status()
+
+
+class DownloadManager:
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._sem = threading.Semaphore(2)
+        self._procs: Dict[str, subprocess.Popen] = {}
+        self._canceled: set = set()
+        self._vault_keys: Dict[str, bytes] = {}
+        self._disk_dests: Dict[str, Path] = {}
+        self._jobs: List[Dict[str, Any]] = self._load_initial_jobs()
+
+    def _load_initial_jobs(self) -> List[Dict[str, Any]]:
+        data = load_json(DOWNLOADS_DB, [])
+        if not isinstance(data, list):
+            return []
+        changed = False
+        for job in data:
+            if job.get("status") in ("queued", "downloading", "processing"):
+                job["status"] = "canceled"
+                job["error"] = "Interrompido ao reiniciar o S9 Deck"
+                job["finished_at"] = int(time.time())
+                changed = True
+        if changed:
+            save_json_atomic(DOWNLOADS_DB, data[:MAX_JOBS_HISTORY], mode=0o600)
+        return data[:MAX_JOBS_HISTORY]
+
+    def _save_locked(self) -> None:
+        self._jobs = self._jobs[:MAX_JOBS_HISTORY]
+        save_json_atomic(DOWNLOADS_DB, self._jobs, mode=0o600)
+
+    def _find_locked(self, job_id: str) -> Optional[Dict[str, Any]]:
+        for j in self._jobs:
+            if j.get("id") == job_id:
+                return j
+        return None
+
+    def list_jobs(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [dict(j) for j in self._jobs]
+
+    @staticmethod
+    def _file_chunks(path: Path, chunk_size: int = 256 * 1024):
+        with path.open("rb") as fh:
+            while True:
+                data = fh.read(chunk_size)
+                if not data:
+                    break
+                yield data
+
+    def _encrypt_dir_into_vault(self, job_id: str, temp_dir: Path, key: bytes) -> List[str]:
+        from . import vault as vault_mod
+
+        encrypted_names: List[str] = []
+        files = sorted(
+            (p for p in temp_dir.rglob("*") if p.is_file() and not p.name.startswith(".")),
+            key=lambda p: p.name.lower(),
+        )
+        if not files:
+            raise RuntimeError("Nenhum arquivo encontrado para criptografar no Cofre.")
+        for fp in files:
+            entry = vault_mod._encrypt_stream_from_iter(fp.name, self._file_chunks(fp), key)
+            encrypted_names.append(entry["name"])
+        return encrypted_names
+
+    def create_job(self, payload: Dict[str, Any], vault_key: Optional[bytes] = None) -> Dict[str, Any]:
+        clean_url = _validate_url(payload["url"])
+        vault_mode = (payload.get("vault_mode") or "none").strip().lower()
+        vault_subpath = (payload.get("vault_subpath") or "").strip().strip("/")
+        if vault_mode not in ("none", "open", "encrypted"):
+            raise HTTPException(status_code=400, detail="Modo do Cofre inválido.")
+
+        quality = payload.get("quality") or "best"
+        if quality not in ("best", "1080", "720", "480", "mp3", "m4a", "direct"):
+            raise HTTPException(status_code=400, detail="Formato/qualidade inválido.")
+        engine = payload.get("engine") or ("direct" if quality == "direct" else "yt-dlp")
+        if engine not in ("yt-dlp", "direct", "scraper"):
+            engine = "yt-dlp"
+        low_url = clean_url.lower()
+        if ".m3u8" in low_url or ".mpd" in low_url:
+            engine = "yt-dlp"
+            if quality == "direct":
+                quality = "best"
+
+        job_id = uuid.uuid4().hex[:12]
+        in_vault: Optional[str] = None
+        disk_dest: Path
+
+        if vault_mode == "open":
+            from . import vault as vault_mod
+
+            if vault_key is None:
+                raise HTTPException(status_code=423, detail="Cofre trancado.")
+            disk_dest = vault_mod._resolve_open_path(vault_subpath)
+            in_vault = "open"
+            display_dest = f"Cofre (Isolado)/{vault_subpath}" if vault_subpath else "Cofre (Isolado)"
+        elif vault_mode == "encrypted":
+            from . import vault as vault_mod
+
+            if vault_key is None:
+                raise HTTPException(status_code=423, detail="Cofre trancado.")
+            vault_mod._ensure_vault_dirs()
+            disk_dest = (vault_mod.VAULT_DIR / ".tmp" / job_id).resolve()
+            in_vault = "encrypted"
+            display_dest = "Cofre (AES-256)"
+        else:
+            dest_raw = payload.get("destination") or str(HOME_DIR / "Downloads")
+            disk_dest = Path(dest_raw).expanduser().resolve()
+            display_dest = str(disk_dest)
+
+        job = {
+            "id": job_id,
+            "url": clean_url,
+            "title": (payload.get("title") or clean_url)[:200],
+            "thumbnail": payload.get("thumbnail"),
+            "extractor": payload.get("extractor") or engine,
+            "engine": engine,
+            "quality": quality,
+            "destination": display_dest,
+            "in_vault": in_vault,
+            "allow_playlist": bool(payload.get("allow_playlist", False)),
+            "subtitles": bool(payload.get("subtitles", False)),
+            "referer": payload.get("referer"),
+            "status": "queued",
+            "progress": 0.0,
+            "speed": None,
+            "eta": None,
+            "size": None,
+            "filepath": None,
+            "error": None,
+            "created_at": int(time.time()),
+            "finished_at": None,
+        }
+
+        with self._lock:
+            self._disk_dests[job_id] = disk_dest
+            if vault_mode == "encrypted" and vault_key is not None:
+                self._vault_keys[job_id] = vault_key
+            self._jobs.insert(0, job)
+            self._save_locked()
+
+        t = threading.Thread(target=self._run_job, args=(job_id,), daemon=True)
+        t.start()
+        return dict(job)
+
+    def _run_job(self, job_id: str) -> None:
+        temp_enc_dir: Optional[Path] = None
+        is_encrypted = False
+        try:
+            with self._sem:
+                with self._lock:
+                    job = self._find_locked(job_id)
+                    if not job or job_id in self._canceled:
+                        return
+                    dest = self._disk_dests.get(job_id) or Path(job["destination"])
+                    is_encrypted = job.get("in_vault") == "encrypted"
+                    if is_encrypted:
+                        temp_enc_dir = dest
+                    try:
+                        dest.mkdir(parents=True, exist_ok=True)
+                        if job.get("in_vault"):
+                            os.chmod(dest, 0o700)
+                    except OSError as exc:
+                        job["status"] = "error"
+                        job["error"] = f"Não foi possível criar pasta destino: {exc}"
+                        job["finished_at"] = int(time.time())
+                        self._save_locked()
+                        return
+                    engine = job["engine"]
+                    quality = job["quality"]
+                    job["status"] = "downloading"
+                    job["progress"] = 0.0
+                    self._save_locked()
+
+                if engine == "direct" and quality == "direct":
+                    self._run_direct(job_id)
+                else:
+                    self._run_yt_dlp(job_id)
+        finally:
+            with self._lock:
+                self._vault_keys.pop(job_id, None)
+                self._disk_dests.pop(job_id, None)
+            if is_encrypted and temp_enc_dir and temp_enc_dir.exists():
+                shutil.rmtree(temp_enc_dir, ignore_errors=True)
+
+    def _build_yt_dlp_cmd(self, job: Dict[str, Any], dest_dir: Path) -> List[str]:
+        dest = str(dest_dir)
+        quality = job["quality"]
+        cmd = [
+            sys.executable,
+            "-m",
+            "yt_dlp",
+            "--newline",
+            "--no-color",
+            "--progress",
+            "--no-warnings",
+            "--restrict-filenames",
+            *_js_runtime_args(),
+            "-P",
+            dest,
+            "-o",
+            "%(title).150s [%(id)s].%(ext)s",
+            "--progress-template",
+            "download:S9PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress._total_bytes_estimate_str)s",
+            "--print",
+            "after_move:S9FILE|%(filepath)s",
+        ]
+
+        if not job.get("allow_playlist"):
+            cmd.append("--no-playlist")
+        if job.get("referer"):
+            cmd += ["--referer", job["referer"], "--user-agent", _BROWSER_UA]
+            origin = _origin_from_url(job["referer"])
+            if origin:
+                cmd += ["--add-header", f"Origin:{origin}"]
+
+        if quality == "mp3":
+            cmd += ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
+        elif quality == "m4a":
+            cmd += ["-x", "--audio-format", "m4a", "--audio-quality", "0"]
+        elif quality == "1080":
+            cmd += ["-f", "bv*[height<=1080]+ba/b[height<=1080]/best", "--merge-output-format", "mp4"]
+        elif quality == "720":
+            cmd += ["-f", "bv*[height<=720]+ba/b[height<=720]/best", "--merge-output-format", "mp4"]
+        elif quality == "480":
+            cmd += ["-f", "bv*[height<=480]+ba/b[height<=480]/best", "--merge-output-format", "mp4"]
+        else:
+            cmd += ["-f", "bv*+ba/b", "--merge-output-format", "mp4"]
+
+        if job.get("subtitles") and quality not in ("mp3", "m4a"):
+            cmd += [
+                "--write-subs",
+                "--write-auto-subs",
+                "--sub-langs",
+                "pt,pt-BR,en",
+                "--convert-subs",
+                "srt",
+            ]
+
+        cmd.append(job["url"])
+        return cmd
+
+    def _run_yt_dlp(self, job_id: str) -> None:
+        with self._lock:
+            job = self._find_locked(job_id)
+            if not job:
+                return
+            dest_dir = self._disk_dests.get(job_id) or Path(job["destination"])
+            in_vault = job.get("in_vault")
+            vault_key = self._vault_keys.get(job_id)
+            cmd = self._build_yt_dlp_cmd(job, dest_dir)
+
+        last_err_lines: List[str] = []
+        last_save = 0.0
+        proc: Optional[subprocess.Popen] = None
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                env=_env_with_termux(),
+                start_new_session=True,
+            )
+            with self._lock:
+                self._procs[job_id] = proc
+
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+
+                m_prog = _PROG_RE.match(line)
+                if m_prog:
+                    pct_raw, spd, eta, sz = m_prog.groups()
+                    pct = 0.0
+                    try:
+                        pct = float(pct_raw.strip().rstrip("%"))
+                    except ValueError:
+                        pass
+                    with self._lock:
+                        j = self._find_locked(job_id)
+                        if j and j["status"] == "downloading":
+                            j["progress"] = max(0.0, min(100.0, round(pct, 1)))
+                            j["speed"] = _clean_metric(spd)
+                            j["eta"] = _clean_metric(eta)
+                            j["size"] = _clean_metric(sz) or j["size"]
+                    continue
+
+                m_file = _FILE_RE.match(line)
+                if m_file:
+                    fp = m_file.group(1).strip()
+                    with self._lock:
+                        j = self._find_locked(job_id)
+                        if j:
+                            if not in_vault:
+                                j["filepath"] = fp
+                            if not j.get("title") or j["title"] == j["url"]:
+                                j["title"] = Path(fp).name
+                            if os.path.isfile(fp):
+                                j["size"] = _format_bytes(os.path.getsize(fp))
+                    continue
+
+                if line.startswith(("[Merger]", "[ExtractAudio]", "[VideoConvertor]", "[EmbedSubtitle]")):
+                    with self._lock:
+                        j = self._find_locked(job_id)
+                        if j:
+                            j["status"] = "processing"
+                            j["progress"] = 100.0
+                    continue
+
+                if "ERROR:" in line or "error:" in line:
+                    last_err_lines.append(line)
+                    if len(last_err_lines) > 5:
+                        last_err_lines.pop(0)
+
+                now = time.monotonic()
+                if now - last_save > 3.0:
+                    with self._lock:
+                        self._save_locked()
+                    last_save = now
+
+            rc = proc.wait()
+            if job_id not in self._canceled and rc == 0 and in_vault == "encrypted":
+                with self._lock:
+                    j = self._find_locked(job_id)
+                    if j:
+                        j["status"] = "processing"
+                        j["progress"] = 100.0
+                        j["speed"] = None
+                        j["eta"] = None
+                        self._save_locked()
+                if vault_key is None:
+                    raise RuntimeError("Chave do Cofre indisponível em memória.")
+                enc_names = self._encrypt_dir_into_vault(job_id, dest_dir, vault_key)
+                with self._lock:
+                    self._procs.pop(job_id, None)
+                    j = self._find_locked(job_id)
+                    if j:
+                        j["status"] = "done"
+                        j["progress"] = 100.0
+                        j["filepath"] = None
+                        if len(enc_names) == 1:
+                            j["title"] = enc_names[0]
+                        elif len(enc_names) > 1:
+                            j["title"] = f"{enc_names[0]} (+{len(enc_names) - 1} arquivos)"
+                        j["finished_at"] = int(time.time())
+                        self._save_locked()
+                return
+
+            with self._lock:
+                self._procs.pop(job_id, None)
+                j = self._find_locked(job_id)
+                if not j:
+                    return
+                if job_id in self._canceled:
+                    j["status"] = "canceled"
+                    j["error"] = "Cancelado pelo usuário"
+                elif rc == 0:
+                    j["status"] = "done"
+                    j["progress"] = 100.0
+                    j["speed"] = None
+                    j["eta"] = None
+                    if in_vault:
+                        j["filepath"] = None
+                else:
+                    j["status"] = "error"
+                    j["error"] = (" | ".join(last_err_lines) or f"yt-dlp saiu com código {rc}")[-300:]
+                j["finished_at"] = int(time.time())
+                self._save_locked()
+        except Exception as exc:
+            with self._lock:
+                self._procs.pop(job_id, None)
+                j = self._find_locked(job_id)
+                if j:
+                    j["status"] = "canceled" if job_id in self._canceled else "error"
+                    j["error"] = str(exc)[:300]
+                    j["finished_at"] = int(time.time())
+                    self._save_locked()
+
+    def _run_direct(self, job_id: str) -> None:
+        with self._lock:
+            job = self._find_locked(job_id)
+            if not job:
+                return
+            url = job["url"]
+            dest_dir = self._disk_dests.get(job_id) or Path(job["destination"])
+            in_vault = job.get("in_vault")
+            vault_key = self._vault_keys.get(job_id)
+            hint_title = job.get("title") or ""
+            referer = job.get("referer")
+
+        tmp_name = None
+        try:
+            dl_headers = {"User-Agent": _BROWSER_UA}
+            if referer:
+                dl_headers["Referer"] = referer
+                origin = _origin_from_url(referer)
+                if origin:
+                    dl_headers["Origin"] = origin
+            req = urllib.request.Request(url, headers=dl_headers)
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                total_raw = resp.headers.get("Content-Length")
+                total = int(total_raw) if total_raw and total_raw.isdigit() else 0
+                raw_name = os.path.basename(urllib.parse.urlparse(resp.geturl() or url).path)
+                filename = _sanitize_filename(raw_name or hint_title, fallback=f"download_{job_id}")
+                final_path = dest_dir / filename
+                if final_path.exists():
+                    final_path = dest_dir / f"{final_path.stem}_{job_id[:6]}{final_path.suffix}"
+
+                fd, tmp_name = tempfile.mkstemp(prefix=".s9dl.", dir=str(dest_dir))
+                downloaded = 0
+                t0 = time.monotonic()
+                with os.fdopen(fd, "wb") as fh:
+                    while True:
+                        if job_id in self._canceled:
+                            raise RuntimeError("Cancelado pelo usuário")
+                        chunk = resp.read(128 * 1024)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        downloaded += len(chunk)
+                        elapsed = max(0.1, time.monotonic() - t0)
+                        spd = downloaded / elapsed
+                        with self._lock:
+                            j = self._find_locked(job_id)
+                            if j:
+                                j["size"] = _format_bytes(total if total > 0 else downloaded)
+                                j["speed"] = f"{_format_bytes(spd)}/s"
+                                if total > 0:
+                                    j["progress"] = round(min(100.0, (downloaded / total) * 100.0), 1)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+
+                os.chmod(tmp_name, 0o600 if in_vault else 0o644)
+                os.replace(tmp_name, final_path)
+                tmp_name = None
+
+                if in_vault == "encrypted":
+                    with self._lock:
+                        j = self._find_locked(job_id)
+                        if j:
+                            j["status"] = "processing"
+                            j["progress"] = 100.0
+                            j["speed"] = None
+                            j["eta"] = None
+                            self._save_locked()
+                    if vault_key is None:
+                        raise RuntimeError("Chave do Cofre indisponível em memória.")
+                    self._encrypt_dir_into_vault(job_id, dest_dir, vault_key)
+
+                with self._lock:
+                    j = self._find_locked(job_id)
+                    if j:
+                        j["status"] = "done"
+                        j["progress"] = 100.0
+                        j["speed"] = None
+                        j["eta"] = None
+                        j["size"] = _format_bytes(downloaded)
+                        j["filepath"] = None if in_vault else str(final_path)
+                        j["title"] = final_path.name
+                        j["finished_at"] = int(time.time())
+                        self._save_locked()
+        except Exception as exc:
+            if tmp_name and os.path.exists(tmp_name):
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+            with self._lock:
+                j = self._find_locked(job_id)
+                if j:
+                    j["status"] = "canceled" if job_id in self._canceled else "error"
+                    j["error"] = str(exc)[:300]
+                    j["finished_at"] = int(time.time())
+                    self._save_locked()
+
+    def cancel_job(self, job_id: str) -> Dict[str, Any]:
+        with self._lock:
+            job = self._find_locked(job_id)
+            if not job:
+                raise HTTPException(status_code=404, detail="Download não encontrado.")
+            self._canceled.add(job_id)
+            proc = self._procs.get(job_id)
+            if job["status"] == "queued":
+                job["status"] = "canceled"
+                job["error"] = "Cancelado pelo usuário"
+                job["finished_at"] = int(time.time())
+                self._save_locked()
+
+        if proc and proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+                for _ in range(10):
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.1)
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+        with self._lock:
+            job = self._find_locked(job_id)
+            return dict(job) if job else {"id": job_id, "status": "canceled"}
+
+    def delete_job(self, job_id: str) -> Dict[str, Any]:
+        self.cancel_job(job_id) if any(
+            j.get("id") == job_id and j.get("status") in ("queued", "downloading", "processing")
+            for j in self._jobs
+        ) else None
+        with self._lock:
+            before = len(self._jobs)
+            self._jobs = [j for j in self._jobs if j.get("id") != job_id]
+            if len(self._jobs) == before:
+                raise HTTPException(status_code=404, detail="Download não encontrado.")
+            self._canceled.discard(job_id)
+            self._save_locked()
+        return {"deleted": True, "id": job_id}
+
+    def clear_history(self) -> Dict[str, Any]:
+        with self._lock:
+            before = len(self._jobs)
+            self._jobs = [
+                j for j in self._jobs if j.get("status") in ("queued", "downloading", "processing")
+            ]
+            removed = before - len(self._jobs)
+            self._save_locked()
+        return {"removed": removed}
+
+
+download_manager = DownloadManager()
