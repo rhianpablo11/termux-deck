@@ -1,0 +1,1705 @@
+import { FormEvent, TouchEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeftRight,
+  ArrowUp,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Download,
+  File as FileIcon,
+  FileCode,
+  Film,
+  Folder,
+  FolderInput,
+  FolderOutput,
+  FolderPlus,
+  Image as ImageIcon,
+  KeyRound,
+  Lock,
+  Music,
+  Pencil,
+  Save,
+  Shield,
+  ShieldCheck,
+  Trash2,
+  Unlock,
+  Upload,
+  X,
+} from 'lucide-react';
+import { api, ApiError } from '../lib/api';
+import { formatBytes } from '../lib/format';
+import type { FileBookmark, FileEntry, VaultEncryptedEntry, VaultStatus } from '../lib/types';
+
+interface Props {
+  canFiles?: boolean;
+  onOpenFolder?: (path: string) => void;
+  onAuthRequired: () => void;
+  onNotify: (type: 'ok' | 'err', text: string) => void;
+}
+
+type VaultMode = 'open' | 'encrypted';
+
+interface LightboxItem {
+  key: string;
+  name: string;
+  size: number;
+  is_image: boolean;
+  is_video: boolean;
+  is_audio: boolean;
+  inlineUrl: string;
+  downloadUrl: string;
+}
+
+export function VaultView({
+  canFiles = false,
+  onOpenFolder,
+  onAuthRequired,
+  onNotify,
+}: Props) {
+  const [status, setStatus] = useState<VaultStatus | null>(null);
+  const [mode, setMode] = useState<VaultMode>('open');
+  const [pw, setPw] = useState('');
+  const [pwConfirm, setPwConfirm] = useState('');
+  const [autoLockMin, setAutoLockMin] = useState(10);
+  const [gateError, setGateError] = useState('');
+  const [gateBusy, setGateBusy] = useState(false);
+
+  // Option A (open)
+  const [openPath, setOpenPath] = useState('');
+  const [openParent, setOpenParent] = useState<string | null>(null);
+  const [openEntries, setOpenEntries] = useState<FileEntry[]>([]);
+  // Option B (encrypted)
+  const [encEntries, setEncEntries] = useState<VaultEncryptedEntry[]>([]);
+
+  const [uploadState, setUploadState] = useState<{ name: string; pct: number } | null>(null);
+  const [remainingSec, setRemainingSec] = useState(0);
+  const [mkdirOpen, setMkdirOpen] = useState(false);
+  const [mkdirName, setMkdirName] = useState('');
+  const [renameTarget, setRenameTarget] = useState<{ mode: VaultMode; id: string; name: string } | null>(null);
+  const [renameVal, setRenameVal] = useState('');
+  const [editing, setEditing] = useState<{ mode: VaultMode; id: string; name: string; content: string } | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [changePwOpen, setChangePwOpen] = useState(false);
+  const [curVaultPw, setCurVaultPw] = useState('');
+  const [newVaultPw, setNewVaultPw] = useState('');
+  const [newVaultPw2, setNewVaultPw2] = useState('');
+  const [transferTarget, setTransferTarget] = useState<{
+    direction: 'to_encrypted' | 'to_open';
+    id: string;
+    name: string;
+  } | null>(null);
+  const [transferDeleteOrig, setTransferDeleteOrig] = useState(true);
+  const [transferDestDir, setTransferDestDir] = useState('');
+  const [openDirs, setOpenDirs] = useState<string[]>(['']);
+  const [transferBusy, setTransferBusy] = useState(false);
+  const [activeMediaKey, setActiveMediaKey] = useState<string | null>(null);
+  const [videoError, setVideoError] = useState(false);
+
+  // Exportar (Cofre -> S9)
+  const [exportTarget, setExportTarget] = useState<{
+    mode: VaultMode;
+    id: string;
+    name: string;
+    is_dir: boolean;
+  } | null>(null);
+  const [exportBookmarks, setExportBookmarks] = useState<FileBookmark[]>([]);
+  const [exportDest, setExportDest] = useState('');
+  const [exportSuggestions, setExportSuggestions] = useState<string[]>([]);
+  const [exportDeleteVault, setExportDeleteVault] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+
+  // Importar do S9 (S9 -> Cofre)
+  const [importModalMode, setImportModalMode] = useState<VaultMode | null>(null);
+  const [importBookmarks, setImportBookmarks] = useState<FileBookmark[]>([]);
+  const [importPath, setImportPath] = useState('');
+  const [importParent, setImportParent] = useState<string | null>(null);
+  const [importEntries, setImportEntries] = useState<FileEntry[]>([]);
+  const [importLoading, setImportLoading] = useState(false);
+  const [importDeleteOrig, setImportDeleteOrig] = useState(true);
+  const [importBusyPath, setImportBusyPath] = useState<string | null>(null);
+
+  const openFileInput = useRef<HTMLInputElement>(null);
+  const encFileInput = useRef<HTMLInputElement>(null);
+  const touchStartX = useRef<number | null>(null);
+
+  const handleVaultErr = useCallback(
+    (err: unknown) => {
+      if (err instanceof ApiError && err.status === 401) {
+        onAuthRequired();
+        return;
+      }
+      if (err instanceof ApiError && err.status === 423) {
+        setStatus((prev) =>
+          prev ? { ...prev, unlocked: false, expires_in_seconds: 0 } : prev
+        );
+        setActiveMediaKey(null);
+        setEditing(null);
+        onNotify('err', err.message || 'Cofre trancado por inatividade.');
+        return;
+      }
+      onNotify('err', err instanceof Error ? err.message : 'Erro no Cofre.');
+    },
+    [onAuthRequired, onNotify]
+  );
+
+  const refreshStatus = useCallback(async () => {
+    try {
+      const st = await api.vaultStatus();
+      setStatus(st);
+      setAutoLockMin(st.auto_lock_minutes);
+      setRemainingSec(st.expires_in_seconds);
+      return st;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthRequired();
+      else onNotify('err', err instanceof Error ? err.message : 'Sem acesso ao Cofre.');
+      return null;
+    }
+  }, [onAuthRequired, onNotify]);
+
+  const loadOpen = useCallback(
+    async (path = openPath) => {
+      try {
+        const res = await api.vaultOpenList(path);
+        setOpenPath(res.path);
+        setOpenParent(res.parent);
+        setOpenEntries(res.entries);
+      } catch (err) {
+        handleVaultErr(err);
+      }
+    },
+    [openPath, handleVaultErr]
+  );
+
+  const loadEncrypted = useCallback(async () => {
+    try {
+      const list = await api.vaultEncList();
+      setEncEntries(list);
+    } catch (err) {
+      handleVaultErr(err);
+    }
+  }, [handleVaultErr]);
+
+  useEffect(() => {
+    refreshStatus().then((st) => {
+      if (st?.unlocked) {
+        loadOpen('');
+        loadEncrypted();
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Countdown local de auto-trava
+  useEffect(() => {
+    if (!status?.unlocked) return;
+    const t = setInterval(() => {
+      setRemainingSec((s) => {
+        if (s <= 1) {
+          refreshStatus();
+          return 0;
+        }
+        return s - 1;
+      });
+    }, 1000);
+    return () => clearInterval(t);
+  }, [status?.unlocked, refreshStatus]);
+
+  const bumpTimer = useCallback(() => {
+    if (status) {
+      setRemainingSec(status.auto_lock_minutes * 60);
+    }
+  }, [status]);
+
+  const handleSetup = async (e: FormEvent) => {
+    e.preventDefault();
+    setGateError('');
+    if (pw.length < 4) {
+      setGateError('A senha do Cofre deve ter pelo menos 4 caracteres.');
+      return;
+    }
+    if (pw !== pwConfirm) {
+      setGateError('As senhas não coincidem.');
+      return;
+    }
+    setGateBusy(true);
+    try {
+      const st = await api.vaultSetup(pw, autoLockMin);
+      setStatus(st);
+      setRemainingSec(st.expires_in_seconds);
+      setPw('');
+      setPwConfirm('');
+      onNotify('ok', 'Cofre criado e destrancado!');
+      loadOpen('');
+      loadEncrypted();
+    } catch (err) {
+      setGateError(err instanceof Error ? err.message : 'Erro ao criar Cofre.');
+    } finally {
+      setGateBusy(false);
+    }
+  };
+
+  const handleUnlock = async (e: FormEvent) => {
+    e.preventDefault();
+    setGateError('');
+    setGateBusy(true);
+    try {
+      const st = await api.vaultUnlock(pw);
+      setStatus(st);
+      setRemainingSec(st.expires_in_seconds);
+      setPw('');
+      loadOpen('');
+      loadEncrypted();
+    } catch (err) {
+      setGateError(err instanceof Error ? err.message : 'Senha incorreta.');
+    } finally {
+      setGateBusy(false);
+    }
+  };
+
+  const handleLock = async () => {
+    await api.vaultLock().catch(() => {});
+    setOpenEntries([]);
+    setEncEntries([]);
+    setActiveMediaKey(null);
+    setEditing(null);
+    await refreshStatus();
+    onNotify('ok', 'Cofre trancado e chave limpa da memória.');
+  };
+
+  const handleUploadOpen = async (files: FileList) => {
+    for (const f of Array.from(files)) {
+      setUploadState({ name: f.name, pct: 0 });
+      try {
+        await api.vaultOpenUpload(openPath, f, (pct) => setUploadState({ name: f.name, pct }));
+        bumpTimer();
+        onNotify('ok', `Salvo no Cofre (Isolado): ${f.name}`);
+      } catch (err) {
+        handleVaultErr(err);
+        break;
+      }
+    }
+    setUploadState(null);
+    if (openFileInput.current) openFileInput.current.value = '';
+    loadOpen(openPath);
+  };
+
+  const handleUploadEnc = async (files: FileList) => {
+    for (const f of Array.from(files)) {
+      setUploadState({ name: f.name, pct: 0 });
+      try {
+        await api.vaultEncUpload(f, (pct) => setUploadState({ name: f.name, pct }));
+        bumpTimer();
+        onNotify('ok', `Criptografado (AES-256): ${f.name}`);
+      } catch (err) {
+        handleVaultErr(err);
+        break;
+      }
+    }
+    setUploadState(null);
+    if (encFileInput.current) encFileInput.current.value = '';
+    loadEncrypted();
+  };
+
+  const handleMkdir = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!mkdirName.trim()) return;
+    try {
+      await api.vaultOpenMkdir(openPath, mkdirName.trim());
+      setMkdirName('');
+      setMkdirOpen(false);
+      bumpTimer();
+      loadOpen(openPath);
+    } catch (err) {
+      handleVaultErr(err);
+    }
+  };
+
+  const handleRenameSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!renameTarget || !renameVal.trim()) return;
+    try {
+      if (renameTarget.mode === 'open') {
+        const parent = renameTarget.id.includes('/')
+          ? renameTarget.id.slice(0, renameTarget.id.lastIndexOf('/'))
+          : '';
+        const dst = parent ? `${parent}/${renameVal.trim()}` : renameVal.trim();
+        await api.vaultOpenMove(renameTarget.id, dst);
+        loadOpen(openPath);
+      } else {
+        await api.vaultEncRename(renameTarget.id, renameVal.trim());
+        loadEncrypted();
+      }
+      setRenameTarget(null);
+      bumpTimer();
+      onNotify('ok', 'Renomeado com sucesso.');
+    } catch (err) {
+      handleVaultErr(err);
+    }
+  };
+
+  const openTransferModal = async (
+    direction: 'to_encrypted' | 'to_open',
+    id: string,
+    name: string
+  ) => {
+    setTransferDeleteOrig(true);
+    setTransferDestDir(openPath || '');
+    setTransferTarget({ direction, id, name });
+    if (direction === 'to_open') {
+      try {
+        const dirs = await api.vaultOpenDirs();
+        setOpenDirs(dirs);
+      } catch {
+        setOpenDirs(['']);
+      }
+    }
+  };
+
+  const handleConfirmTransfer = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!transferTarget) return;
+    setTransferBusy(true);
+    try {
+      if (transferTarget.direction === 'to_encrypted') {
+        await api.vaultEncryptFromOpen(transferTarget.id, transferDeleteOrig);
+        onNotify(
+          'ok',
+          transferDeleteOrig
+            ? `Movido para AES-256: ${transferTarget.name}`
+            : `Copiado para AES-256: ${transferTarget.name}`
+        );
+      } else {
+        await api.vaultDecryptToOpen(
+          transferTarget.id,
+          transferDeleteOrig,
+          transferDestDir
+        );
+        onNotify(
+          'ok',
+          transferDeleteOrig
+            ? `Movido para Espaço Isolado: ${transferTarget.name}`
+            : `Copiado para Espaço Isolado: ${transferTarget.name}`
+        );
+      }
+      setTransferTarget(null);
+      bumpTimer();
+      loadOpen(openPath);
+      loadEncrypted();
+    } catch (err) {
+      handleVaultErr(err);
+    } finally {
+      setTransferBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!exportTarget) {
+      setExportSuggestions([]);
+      return;
+    }
+    const t = setTimeout(() => {
+      api
+        .suggestDirs(exportDest, 10)
+        .then(setExportSuggestions)
+        .catch(() => setExportSuggestions([]));
+    }, 200);
+    return () => clearTimeout(t);
+  }, [exportTarget, exportDest]);
+
+  const openExportModal = async (
+    srcMode: VaultMode,
+    id: string,
+    name: string,
+    isDir: boolean
+  ) => {
+    setExportDeleteVault(false);
+    setExportDest('~/Downloads');
+    setExportTarget({ mode: srcMode, id, name, is_dir: isDir });
+    try {
+      const bms = await api.getBookmarks();
+      setExportBookmarks(bms);
+      if (bms.length > 0) {
+        const dl = bms.find((b) => b.label === 'Downloads') || bms[0];
+        setExportDest(dl.path);
+      }
+    } catch {
+      setExportBookmarks([]);
+    }
+  };
+
+  const handleConfirmExport = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!exportTarget || !exportDest.trim()) return;
+    setExportBusy(true);
+    try {
+      const res = await api.vaultExportToServer({
+        source_mode: exportTarget.mode,
+        source_id: exportTarget.id,
+        dest_dir: exportDest.trim(),
+        delete_vault_item: exportDeleteVault,
+      });
+      onNotify(
+        'ok',
+        exportDeleteVault
+          ? `Movido para ${res.path}`
+          : `Copiado para ${res.path}`
+      );
+      const destUsed = exportDest.trim();
+      setExportTarget(null);
+      bumpTimer();
+      loadOpen(openPath);
+      loadEncrypted();
+      if (onOpenFolder && !exportDeleteVault) {
+        // mantém no cofre; usuário pode abrir a aba Arquivos se quiser
+        void destUsed;
+      }
+    } catch (err) {
+      handleVaultErr(err);
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
+  const loadImportDir = useCallback(
+    async (targetPath?: string) => {
+      setImportLoading(true);
+      try {
+        const res = await api.listFiles(targetPath, false);
+        setImportPath(res.path);
+        setImportParent(res.parent);
+        setImportEntries(res.entries);
+      } catch (err) {
+        handleVaultErr(err);
+      } finally {
+        setImportLoading(false);
+      }
+    },
+    [handleVaultErr]
+  );
+
+  const openImportModal = async (targetMode: VaultMode) => {
+    setImportModalMode(targetMode);
+    setImportDeleteOrig(true);
+    try {
+      const bms = await api.getBookmarks();
+      setImportBookmarks(bms);
+      const dl = bms.find((b) => b.label === 'Downloads') || bms[0];
+      await loadImportDir(dl?.path);
+    } catch {
+      setImportBookmarks([]);
+      await loadImportDir(undefined);
+    }
+  };
+
+  const handleImportEntry = async (entry: FileEntry) => {
+    if (!importModalMode) return;
+    setImportBusyPath(entry.path);
+    try {
+      await api.vaultImportFromServer({
+        source_path: entry.path,
+        target_mode: importModalMode,
+        dest_rel_dir: importModalMode === 'open' ? openPath : '',
+        delete_original: importDeleteOrig,
+      });
+      onNotify(
+        'ok',
+        importDeleteOrig
+          ? `Movido para o Cofre: ${entry.name}`
+          : `Copiado para o Cofre: ${entry.name}`
+      );
+      bumpTimer();
+      await Promise.all([loadImportDir(importPath), loadOpen(openPath), loadEncrypted()]);
+    } catch (err) {
+      handleVaultErr(err);
+    } finally {
+      setImportBusyPath(null);
+    }
+  };
+
+  const handleSaveEdit = async () => {
+    if (!editing) return;
+    setSavingEdit(true);
+    try {
+      if (editing.mode === 'open') {
+        await api.vaultOpenSaveContent(editing.id, editing.content);
+        loadOpen(openPath);
+      } else {
+        await api.vaultEncSaveContent(editing.id, editing.content);
+        loadEncrypted();
+      }
+      setEditing(null);
+      bumpTimer();
+      onNotify('ok', 'Arquivo salvo.');
+    } catch (err) {
+      handleVaultErr(err);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleChangeVaultPw = async (e: FormEvent) => {
+    e.preventDefault();
+    if (newVaultPw.length < 4 || newVaultPw !== newVaultPw2) {
+      onNotify('err', 'Verifique a nova senha (mín. 4 caracteres e confirmação igual).');
+      return;
+    }
+    try {
+      const st = await api.vaultChangePassword(curVaultPw, newVaultPw);
+      setStatus(st);
+      setRemainingSec(st.expires_in_seconds);
+      setCurVaultPw('');
+      setNewVaultPw('');
+      setNewVaultPw2('');
+      setChangePwOpen(false);
+      onNotify('ok', 'Senha do Cofre alterada e arquivos AES-256 re-criptografados!');
+    } catch (err) {
+      handleVaultErr(err);
+    }
+  };
+
+  const mediaItems: LightboxItem[] = useMemo(() => {
+    if (mode === 'open') {
+      return openEntries
+        .filter((e) => !e.is_dir && (e.is_image || e.is_video || e.is_audio))
+        .map((e) => ({
+          key: `open:${e.path}`,
+          name: e.name,
+          size: e.size,
+          is_image: e.is_image,
+          is_video: e.is_video,
+          is_audio: e.is_audio,
+          inlineUrl: api.vaultOpenDownloadUrl(e.path, true),
+          downloadUrl: api.vaultOpenDownloadUrl(e.path, false),
+        }));
+    }
+    return encEntries
+      .filter((e) => e.is_image || e.is_video || e.is_audio)
+      .map((e) => ({
+        key: `enc:${e.id}`,
+        name: e.name,
+        size: e.size,
+        is_image: e.is_image,
+        is_video: e.is_video,
+        is_audio: e.is_audio,
+        inlineUrl: api.vaultEncFileUrl(e.id, true),
+        downloadUrl: api.vaultEncFileUrl(e.id, false),
+      }));
+  }, [mode, openEntries, encEntries]);
+
+  const activeIdx = activeMediaKey
+    ? mediaItems.findIndex((i) => i.key === activeMediaKey)
+    : -1;
+  const activeMedia = activeIdx >= 0 ? mediaItems[activeIdx] : null;
+
+  useEffect(() => {
+    setVideoError(false);
+  }, [activeMediaKey]);
+
+  const goPrev = useCallback(() => {
+    if (mediaItems.length < 2 || activeIdx < 0) return;
+    setActiveMediaKey(mediaItems[(activeIdx - 1 + mediaItems.length) % mediaItems.length].key);
+  }, [mediaItems, activeIdx]);
+
+  const goNext = useCallback(() => {
+    if (mediaItems.length < 2 || activeIdx < 0) return;
+    setActiveMediaKey(mediaItems[(activeIdx + 1) % mediaItems.length].key);
+  }, [mediaItems, activeIdx]);
+
+  useEffect(() => {
+    if (!activeMedia) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setActiveMediaKey(null);
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        const videoFocused = document.activeElement?.tagName === 'VIDEO';
+        if (activeMedia.is_video && videoFocused && !e.shiftKey) return;
+        e.preventDefault();
+        if (e.key === 'ArrowLeft') goPrev();
+        else goNext();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeMedia, goPrev, goNext]);
+
+  const onTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    touchStartX.current = e.touches[0]?.clientX ?? null;
+  };
+  const onTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
+    if (touchStartX.current === null || mediaItems.length < 2) return;
+    const delta = (e.changedTouches[0]?.clientX ?? touchStartX.current) - touchStartX.current;
+    touchStartX.current = null;
+    if (Math.abs(delta) >= 50) {
+      if (delta > 0) goPrev();
+      else goNext();
+    }
+  };
+
+  const fmtCountdown = (sec: number) => {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}m ${String(s).padStart(2, '0')}s`;
+  };
+
+  if (!status) {
+    return (
+      <div className="glass-card p-10 text-center text-sm text-zinc-400">
+        Verificando Cofre...
+      </div>
+    );
+  }
+
+  // Tela de Setup / Desbloqueio
+  if (!status.configured || !status.unlocked) {
+    return (
+      <div className="flex items-center justify-center py-8">
+        <div className="relative w-full max-w-md glass-card p-7 sm:p-8">
+          <div className="pointer-events-none absolute -top-16 -right-12 h-44 w-44 rounded-full bg-amber-500/12 blur-3xl" />
+          <div className="relative flex flex-col items-center text-center">
+            <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-500/15 border border-amber-500/30">
+              {status.configured ? (
+                <Lock className="h-8 w-8 text-amber-300" />
+              ) : (
+                <Shield className="h-8 w-8 text-emerald-300" />
+              )}
+            </div>
+            <h2 className="mt-4 text-xl font-semibold text-zinc-100">
+              {status.configured ? 'Cofre Seguro Trancado' : 'Configurar Cofre Seguro'}
+            </h2>
+            <p className="mt-1.5 text-xs text-zinc-400 leading-relaxed">
+              {status.configured
+                ? 'Digite a senha exclusiva do Cofre para acessar o Espaço Isolado e os arquivos criptografados com AES-256-GCM.'
+                : 'Crie uma senha exclusiva (separada do login). Ela protege a pasta isolada e deriva a chave AES-256-GCM mantida apenas em RAM.'}
+            </p>
+          </div>
+
+          <form
+            onSubmit={status.configured ? handleUnlock : handleSetup}
+            className="mt-6 space-y-4"
+          >
+            <div>
+              <label className="mb-1.5 block text-xs text-zinc-400">
+                Senha do Cofre
+              </label>
+              <input
+                type="password"
+                autoFocus
+                className="input-dark"
+                placeholder="••••••••"
+                value={pw}
+                onChange={(e) => setPw(e.target.value)}
+              />
+            </div>
+
+            {!status.configured && (
+              <>
+                <div>
+                  <label className="mb-1.5 block text-xs text-zinc-400">
+                    Confirmar senha
+                  </label>
+                  <input
+                    type="password"
+                    className="input-dark"
+                    placeholder="••••••••"
+                    value={pwConfirm}
+                    onChange={(e) => setPwConfirm(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs text-zinc-400">
+                    Auto-trava por inatividade
+                  </label>
+                  <select
+                    className="input-dark"
+                    value={autoLockMin}
+                    onChange={(e) => setAutoLockMin(Number(e.target.value))}
+                  >
+                    <option value={5}>5 minutos</option>
+                    <option value={10}>10 minutos</option>
+                    <option value={30}>30 minutos</option>
+                    <option value={60}>1 hora</option>
+                  </select>
+                </div>
+              </>
+            )}
+
+            {gateError && (
+              <div className="rounded-xl bg-red-500/10 border border-red-500/25 px-3.5 py-2 text-xs text-red-300">
+                {gateError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={gateBusy || !pw}
+              className="btn-primary w-full py-2.5 text-sm font-semibold"
+            >
+              <Unlock className="h-4 w-4" />
+              {gateBusy
+                ? 'Processando...'
+                : status.configured
+                ? 'Destrancar Cofre'
+                : 'Criar e Destrancar Cofre'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Header do Cofre destrancado */}
+      <div className="glass-card p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 border border-emerald-500/30">
+            <ShieldCheck className="h-5 w-5 text-emerald-300" />
+          </div>
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-100">Cofre Destrancado</h2>
+            <p className="flex items-center gap-1.5 text-[11px] text-zinc-400 font-mono">
+              <Clock className="h-3 w-3 text-amber-400" />
+              Auto-trava em {fmtCountdown(remainingSec)}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            className="input-dark py-1.5 px-2.5 text-xs w-auto"
+            value={status.auto_lock_minutes}
+            onChange={async (e) => {
+              const m = Number(e.target.value);
+              try {
+                const st = await api.vaultUpdateSettings(m);
+                setStatus(st);
+                setRemainingSec(st.expires_in_seconds);
+                onNotify('ok', `Auto-trava ajustada para ${m} min.`);
+              } catch (err) {
+                handleVaultErr(err);
+              }
+            }}
+          >
+            <option value={5}>Travar: 5 min</option>
+            <option value={10}>Travar: 10 min</option>
+            <option value={30}>Travar: 30 min</option>
+            <option value={60}>Travar: 1h</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => setChangePwOpen(true)}
+            className="btn-secondary py-1.5 px-3 text-xs"
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            Alterar senha
+          </button>
+
+          <button
+            type="button"
+            onClick={handleLock}
+            className="btn-danger py-1.5 px-3 text-xs"
+          >
+            <Lock className="h-3.5 w-3.5" />
+            Trancar Cofre
+          </button>
+        </div>
+      </div>
+
+      {/* Seletor de Modo (Opção A vs Opção B) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <button
+          type="button"
+          onClick={() => setMode('open')}
+          className={`rounded-2xl border p-4 text-left transition ${
+            mode === 'open'
+              ? 'bg-emerald-500/12 border-emerald-500/35'
+              : 'glass-card hover:border-white/[0.15]'
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-semibold text-zinc-100">
+              Espaço Isolado (Opção A)
+            </span>
+            <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-[10px] font-mono text-zinc-300">
+              {openEntries.length} itens
+            </span>
+          </div>
+          <p className="mt-1 text-[11px] text-zinc-400">
+            Invisível no explorador normal. Streaming instantâneo ideal para vídeos grandes.
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setMode('encrypted')}
+          className={`rounded-2xl border p-4 text-left transition ${
+            mode === 'encrypted'
+              ? 'bg-amber-500/12 border-amber-500/35'
+              : 'glass-card hover:border-white/[0.15]'
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-1.5 text-sm font-semibold text-zinc-100">
+              <ShieldCheck className="h-4 w-4 text-amber-300" />
+              Criptografado AES-256 (Opção B)
+            </span>
+            <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] font-mono text-amber-200">
+              {encEntries.length} itens
+            </span>
+          </div>
+          <p className="mt-1 text-[11px] text-zinc-400">
+            Cifrado em disco (nome + conteúdo em blocos 256 KB). Ilegível por SSH/FTP sem a senha.
+          </p>
+        </button>
+      </div>
+
+      {uploadState && (
+        <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 p-3">
+          <div className="flex items-center justify-between text-xs text-emerald-200 mb-1.5">
+            <span className="truncate font-medium">
+              {mode === 'encrypted' ? 'Criptografando' : 'Enviando'} {uploadState.name}...
+            </span>
+            <span className="font-mono ml-2">{uploadState.pct}%</span>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+            <div
+              className="h-full rounded-full bg-emerald-400 transition-all"
+              style={{ width: `${uploadState.pct}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Modo A: Espaço Isolado */}
+      {mode === 'open' && (
+        <div className="glass-card overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] p-3.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                disabled={openParent === null}
+                onClick={() => openParent !== null && loadOpen(openParent)}
+                className="btn-secondary py-1.5 px-2 text-xs"
+              >
+                <ArrowUp className="h-3.5 w-3.5" />
+              </button>
+              <span className="truncate font-mono text-xs text-zinc-300">
+                cofre://isolado/{openPath}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setMkdirOpen(true)}
+                className="btn-secondary py-1.5 px-3 text-xs"
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+                Pasta
+              </button>
+              {canFiles && (
+                <button
+                  type="button"
+                  onClick={() => openImportModal('open')}
+                  className="btn-secondary py-1.5 px-3 text-xs"
+                  title="Importar arquivo ou pasta do servidor"
+                >
+                  <FolderInput className="h-3.5 w-3.5" />
+                  Do Servidor
+                </button>
+              )}
+              <input
+                ref={openFileInput}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => e.target.files && handleUploadOpen(e.target.files)}
+              />
+              <button
+                type="button"
+                onClick={() => openFileInput.current?.click()}
+                className="btn-primary py-1.5 px-3 text-xs"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Upload
+              </button>
+            </div>
+          </div>
+
+          <div className="divide-y divide-white/[0.05]">
+            {openEntries.map((e) => (
+              <div key={e.path} className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-white/[0.03]">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    bumpTimer();
+                    if (e.is_dir) loadOpen(e.path);
+                    else if (e.is_image || e.is_video || e.is_audio) setActiveMediaKey(`open:${e.path}`);
+                    else if (e.editable) {
+                      try {
+                        const res = await api.vaultOpenReadContent(e.path);
+                        setEditing({ mode: 'open', id: res.path, name: res.name, content: res.content });
+                      } catch (err) {
+                        handleVaultErr(err);
+                      }
+                    } else {
+                      window.open(api.vaultOpenDownloadUrl(e.path, false), '_blank');
+                    }
+                  }}
+                  className="flex items-center gap-2.5 min-w-0 flex-1 text-left group"
+                >
+                  {e.is_dir ? (
+                    <Folder className="h-5 w-5 text-amber-400 shrink-0" />
+                  ) : e.is_image ? (
+                    <ImageIcon className="h-5 w-5 text-sky-400 shrink-0" />
+                  ) : e.is_video ? (
+                    <Film className="h-5 w-5 text-emerald-400 shrink-0" />
+                  ) : e.is_audio ? (
+                    <Music className="h-5 w-5 text-pink-400 shrink-0" />
+                  ) : e.editable ? (
+                    <FileCode className="h-5 w-5 text-zinc-300 shrink-0" />
+                  ) : (
+                    <FileIcon className="h-5 w-5 text-zinc-500 shrink-0" />
+                  )}
+                  <span className="truncate text-[13px] text-zinc-200 group-hover:text-emerald-300">
+                    {e.name}
+                  </span>
+                </button>
+                <span className="hidden sm:inline font-mono text-[11px] text-zinc-500 shrink-0">
+                  {e.is_dir ? '—' : formatBytes(e.size)}
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  {!e.is_dir && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => openTransferModal('to_encrypted', e.path, e.name)}
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-amber-300 hover:bg-amber-500/15"
+                        title="Mover ou copiar para AES-256 (Opção B)"
+                      >
+                        <ArrowLeftRight className="h-3.5 w-3.5" />
+                        <span className="hidden md:inline">→ AES-256</span>
+                      </button>
+                      <a
+                        href={api.vaultOpenDownloadUrl(e.path, false)}
+                        className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                        title="Baixar"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                      </a>
+                    </>
+                  )}
+                  {canFiles && (
+                    <button
+                      type="button"
+                      onClick={() => openExportModal('open', e.path, e.name, e.is_dir)}
+                      className="rounded-lg p-1.5 text-sky-300 hover:bg-sky-500/15"
+                      title="Retirar para pasta do servidor"
+                    >
+                      <FolderOutput className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRenameTarget({ mode: 'open', id: e.path, name: e.name });
+                      setRenameVal(e.name);
+                    }}
+                    className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                    title="Renomear"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!window.confirm(`Excluir '${e.name}' do Cofre?`)) return;
+                      try {
+                        await api.vaultOpenDelete(e.path);
+                        bumpTimer();
+                        loadOpen(openPath);
+                      } catch (err) {
+                        handleVaultErr(err);
+                      }
+                    }}
+                    className="rounded-lg p-1.5 text-zinc-400 hover:bg-red-500/15 hover:text-red-300"
+                    title="Excluir"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+            {openEntries.length === 0 && (
+              <div className="px-4 py-12 text-center text-xs text-zinc-500">
+                Espaço Isolado vazio. Envie arquivos ou crie pastas acima.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Modo B: Criptografado AES-256-GCM */}
+      {mode === 'encrypted' && (
+        <div className="glass-card overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] p-3.5">
+            <span className="flex items-center gap-2 font-mono text-xs text-amber-300">
+              <Lock className="h-3.5 w-3.5" />
+              cofre://aes-256-gcm/
+            </span>
+            <div className="flex items-center gap-2">
+              {canFiles && (
+                <button
+                  type="button"
+                  onClick={() => openImportModal('encrypted')}
+                  className="btn-secondary py-1.5 px-3 text-xs"
+                  title="Importar e criptografar arquivo do servidor"
+                >
+                  <FolderInput className="h-3.5 w-3.5" />
+                  Do Servidor
+                </button>
+              )}
+              <input
+                ref={encFileInput}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => e.target.files && handleUploadEnc(e.target.files)}
+              />
+              <button
+                type="button"
+                onClick={() => encFileInput.current?.click()}
+                className="btn-primary py-1.5 px-3 text-xs"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Upload Criptografado
+              </button>
+            </div>
+          </div>
+
+          <div className="divide-y divide-white/[0.05]">
+            {encEntries.map((e) => (
+              <div key={e.id} className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-white/[0.03]">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    bumpTimer();
+                    if (e.is_image || e.is_video || e.is_audio) setActiveMediaKey(`enc:${e.id}`);
+                    else if (e.editable) {
+                      try {
+                        const res = await api.vaultEncReadContent(e.id);
+                        setEditing({ mode: 'encrypted', id: res.id, name: res.name, content: res.content });
+                      } catch (err) {
+                        handleVaultErr(err);
+                      }
+                    } else {
+                      window.open(api.vaultEncFileUrl(e.id, false), '_blank');
+                    }
+                  }}
+                  className="flex items-center gap-2.5 min-w-0 flex-1 text-left group"
+                >
+                  {e.is_image ? (
+                    <ImageIcon className="h-5 w-5 text-sky-400 shrink-0" />
+                  ) : e.is_video ? (
+                    <Film className="h-5 w-5 text-emerald-400 shrink-0" />
+                  ) : e.is_audio ? (
+                    <Music className="h-5 w-5 text-pink-400 shrink-0" />
+                  ) : e.editable ? (
+                    <FileCode className="h-5 w-5 text-zinc-300 shrink-0" />
+                  ) : (
+                    <FileIcon className="h-5 w-5 text-zinc-500 shrink-0" />
+                  )}
+                  <span className="truncate text-[13px] text-zinc-200 group-hover:text-amber-300">
+                    {e.name}
+                  </span>
+                </button>
+                <span className="hidden sm:inline font-mono text-[11px] text-zinc-500 shrink-0">
+                  {formatBytes(e.size)}
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openTransferModal('to_open', e.id, e.name)}
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-emerald-300 hover:bg-emerald-500/15"
+                    title="Mover ou copiar para Espaço Isolado (Opção A)"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                    <span className="hidden md:inline">→ Isolado</span>
+                  </button>
+                  {canFiles && (
+                    <button
+                      type="button"
+                      onClick={() => openExportModal('encrypted', e.id, e.name, false)}
+                      className="rounded-lg p-1.5 text-sky-300 hover:bg-sky-500/15"
+                      title="Retirar para pasta do servidor"
+                    >
+                      <FolderOutput className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <a
+                    href={api.vaultEncFileUrl(e.id, false)}
+                    className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                    title="Baixar descriptografado"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRenameTarget({ mode: 'encrypted', id: e.id, name: e.name });
+                      setRenameVal(e.name);
+                    }}
+                    className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                    title="Renomear"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!window.confirm(`Excluir permanentemente '${e.name}'?`)) return;
+                      try {
+                        await api.vaultEncDelete(e.id);
+                        bumpTimer();
+                        loadEncrypted();
+                      } catch (err) {
+                        handleVaultErr(err);
+                      }
+                    }}
+                    className="rounded-lg p-1.5 text-zinc-400 hover:bg-red-500/15 hover:text-red-300"
+                    title="Excluir"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+            {encEntries.length === 0 && (
+              <div className="px-4 py-12 text-center text-xs text-zinc-500">
+                Nenhum arquivo criptografado ainda. Use o botão acima ou mova itens do Espaço Isolado.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Lightbox do Cofre (suporta stream AES-256 com seek!) */}
+      {activeMedia && (
+        <div
+          className="preserve-dark fixed inset-0 z-50 flex items-center justify-center bg-black/92 backdrop-blur-md p-3 sm:p-6"
+          onClick={() => setActiveMediaKey(null)}
+        >
+          {mediaItems.length > 1 && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  goPrev();
+                }}
+                className="fixed left-2 sm:left-5 top-1/2 -translate-y-1/2 z-50 flex h-11 w-11 items-center justify-center rounded-full border border-white/[0.15] bg-black/60 text-zinc-100 hover:bg-white/15"
+              >
+                <ChevronLeft className="h-6 w-6" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  goNext();
+                }}
+                className="fixed right-2 sm:right-5 top-1/2 -translate-y-1/2 z-50 flex h-11 w-11 items-center justify-center rounded-full border border-white/[0.15] bg-black/60 text-zinc-100 hover:bg-white/15"
+              >
+                <ChevronRight className="h-6 w-6" />
+              </button>
+            </>
+          )}
+          <div
+            className="glass-card w-full max-w-5xl max-h-[92vh] overflow-hidden p-4 flex flex-col gap-3"
+            onClick={(e) => e.stopPropagation()}
+            onTouchStart={onTouchStart}
+            onTouchEnd={onTouchEnd}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="truncate text-sm font-medium text-zinc-100">{activeMedia.name}</div>
+                <div className="text-[11px] font-mono text-zinc-400">
+                  {activeIdx + 1} / {mediaItems.length} · {formatBytes(activeMedia.size)}
+                  {mode === 'encrypted' ? ' · AES-256-GCM' : ''}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <a href={activeMedia.downloadUrl} className="btn-secondary py-1.5 px-3 text-xs">
+                  <Download className="h-3.5 w-3.5" />
+                  Baixar
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setActiveMediaKey(null)}
+                  className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+            <div className="flex items-center justify-center min-h-[220px]">
+              {activeMedia.is_image && (
+                <img
+                  key={activeMedia.key}
+                  src={activeMedia.inlineUrl}
+                  alt={activeMedia.name}
+                  className="max-h-[75vh] max-w-full rounded-xl object-contain"
+                />
+              )}
+              {activeMedia.is_video && !videoError && (
+                <video
+                  key={activeMedia.key}
+                  src={activeMedia.inlineUrl}
+                  controls
+                  autoPlay
+                  playsInline
+                  onError={() => setVideoError(true)}
+                  className="max-h-[75vh] w-full max-w-4xl rounded-xl bg-black"
+                />
+              )}
+              {activeMedia.is_video && videoError && (
+                <div className="rounded-2xl border border-amber-500/25 bg-amber-500/10 p-6 text-center text-xs text-amber-200 max-w-md space-y-3">
+                  <div>Codec não suportado pelo navegador. Baixe o vídeo para reproduzir localmente.</div>
+                  <a href={activeMedia.downloadUrl} className="btn-primary inline-flex py-2 px-4 text-xs">
+                    <Download className="h-3.5 w-3.5" /> Baixar
+                  </a>
+                </div>
+              )}
+              {activeMedia.is_audio && (
+                <div className="flex w-full max-w-md flex-col items-center gap-4 rounded-2xl border border-white/[0.08] bg-[#0A0C12] p-8">
+                  <Music className="h-10 w-10 text-pink-300" />
+                  <audio key={activeMedia.key} src={activeMedia.inlineUrl} controls autoPlay className="w-full" />
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Nova Pasta */}
+      {mkdirOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <form onSubmit={handleMkdir} className="glass-card w-full max-w-sm p-5 space-y-3">
+            <h3 className="text-sm font-semibold text-zinc-100">Nova pasta no Cofre</h3>
+            <input autoFocus className="input-dark" value={mkdirName} onChange={(e) => setMkdirName(e.target.value)} placeholder="Nome da pasta" />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setMkdirOpen(false)} className="btn-secondary text-xs">Cancelar</button>
+              <button type="submit" className="btn-primary text-xs">Criar</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Renomear */}
+      {renameTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <form onSubmit={handleRenameSubmit} className="glass-card w-full max-w-sm p-5 space-y-3">
+            <h3 className="text-sm font-semibold text-zinc-100">Renomear</h3>
+            <input autoFocus className="input-dark" value={renameVal} onChange={(e) => setRenameVal(e.target.value)} />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setRenameTarget(null)} className="btn-secondary text-xs">Cancelar</button>
+              <button type="submit" className="btn-primary text-xs">Salvar</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Editor de Texto */}
+      {editing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <div className="glass-card flex h-[80vh] w-full max-w-4xl flex-col p-5">
+            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
+              <span className="truncate text-sm font-semibold text-zinc-100">{editing.name}</span>
+              <div className="flex items-center gap-2">
+                <button type="button" disabled={savingEdit} onClick={handleSaveEdit} className="btn-primary py-1.5 px-3 text-xs">
+                  <Save className="h-3.5 w-3.5" />
+                  {savingEdit ? 'Salvando...' : 'Salvar'}
+                </button>
+                <button type="button" onClick={() => setEditing(null)} className="text-zinc-400 hover:text-zinc-100">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <textarea
+              className="mt-3 flex-1 w-full resize-none rounded-xl bg-[#06070B] border border-white/[0.08] p-4 font-mono text-xs text-zinc-200 outline-none"
+              value={editing.content}
+              onChange={(e) => setEditing({ ...editing, content: e.target.value })}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Modal Mover / Copiar entre Espaço Isolado (A) e AES-256 (B) */}
+      {transferTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <form onSubmit={handleConfirmTransfer} className="glass-card w-full max-w-md p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-zinc-100">
+                {transferTarget.direction === 'to_encrypted'
+                  ? 'Espaço Isolado → AES-256'
+                  : 'AES-256 → Espaço Isolado'}
+              </h3>
+              <button type="button" onClick={() => setTransferTarget(null)} className="text-zinc-400 hover:text-zinc-100">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="rounded-xl bg-[#0A0C12] border border-white/[0.06] px-3 py-2 text-xs text-zinc-300 truncate">
+              {transferTarget.name}
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setTransferDeleteOrig(true)}
+                className={`rounded-xl border px-3 py-2 font-medium transition ${
+                  transferDeleteOrig
+                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                    : 'bg-white/[0.03] border-white/[0.08] text-zinc-400'
+                }`}
+              >
+                Mover (apagar origem)
+              </button>
+              <button
+                type="button"
+                onClick={() => setTransferDeleteOrig(false)}
+                className={`rounded-xl border px-3 py-2 font-medium transition ${
+                  !transferDeleteOrig
+                    ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                    : 'bg-white/[0.03] border-white/[0.08] text-zinc-400'
+                }`}
+              >
+                Copiar (manter ambos)
+              </button>
+            </div>
+            {transferTarget.direction === 'to_open' && (
+              <div>
+                <label className="mb-1 block text-xs text-zinc-400">
+                  Pasta destino no Espaço Isolado
+                </label>
+                <select
+                  className="input-dark font-mono text-xs"
+                  value={transferDestDir}
+                  onChange={(e) => setTransferDestDir(e.target.value)}
+                >
+                  {openDirs.map((d) => (
+                    <option key={d || '/'} value={d}>
+                      {d ? `/${d}` : '/ (Raiz do Espaço Isolado)'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" onClick={() => setTransferTarget(null)} className="btn-secondary text-xs">
+                Cancelar
+              </button>
+              <button type="submit" disabled={transferBusy} className="btn-primary text-xs">
+                {transferBusy
+                  ? 'Processando...'
+                  : transferDeleteOrig
+                  ? 'Mover dentro do Cofre'
+                  : 'Copiar dentro do Cofre'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Retirar do Cofre para o Servidor */}
+      {exportTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+          <form onSubmit={handleConfirmExport} className="glass-card w-full max-w-md p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                <FolderOutput className="h-4 w-4 text-sky-400" />
+                Retirar do Cofre para o Servidor
+              </h3>
+              <button
+                type="button"
+                onClick={() => setExportTarget(null)}
+                className="text-zinc-400 hover:text-zinc-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-[#0A0C12] border border-white/[0.06] px-3 py-2 text-xs text-zinc-300 truncate">
+              {exportTarget.name}
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-[11px] text-zinc-400">
+                Pasta de destino no servidor
+              </label>
+              {exportBookmarks.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {exportBookmarks.map((b) => (
+                    <button
+                      key={b.path}
+                      type="button"
+                      onClick={() => setExportDest(b.path)}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] transition ${
+                        exportDest === b.path
+                          ? 'bg-sky-500/15 border-sky-500/35 text-sky-200'
+                          : 'bg-white/[0.04] border-white/[0.08] text-zinc-300 hover:bg-white/[0.09]'
+                      }`}
+                    >
+                      {b.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <input
+                className="input-dark font-mono text-xs"
+                placeholder="~/Downloads"
+                value={exportDest}
+                onChange={(e) => setExportDest(e.target.value)}
+              />
+              {exportSuggestions.length > 0 && (
+                <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
+                  {exportSuggestions.map((dir) => (
+                    <button
+                      key={dir}
+                      type="button"
+                      onClick={() => setExportDest(dir.endsWith('/') ? dir : `${dir}/`)}
+                      className="rounded-lg border border-sky-500/25 bg-[#0A0C12]/80 px-2 py-0.5 font-mono text-[10px] text-sky-200 hover:bg-sky-500/20"
+                    >
+                      {dir}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setExportDeleteVault(false)}
+                className={`rounded-xl border px-3 py-2 font-medium transition ${
+                  !exportDeleteVault
+                    ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                    : 'bg-white/[0.03] border-white/[0.08] text-zinc-400'
+                }`}
+              >
+                Copiar (manter no Cofre)
+              </button>
+              <button
+                type="button"
+                onClick={() => setExportDeleteVault(true)}
+                className={`rounded-xl border px-3 py-2 font-medium transition ${
+                  exportDeleteVault
+                    ? 'bg-amber-500/15 border-amber-500/35 text-amber-200'
+                    : 'bg-white/[0.03] border-white/[0.08] text-zinc-400'
+                }`}
+              >
+                Mover (tirar do Cofre)
+              </button>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setExportTarget(null)}
+                className="btn-secondary text-xs"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={exportBusy || !exportDest.trim()}
+                className="btn-primary text-xs"
+              >
+                {exportBusy
+                  ? 'Processando...'
+                  : exportDeleteVault
+                  ? 'Mover para o Servidor'
+                  : 'Copiar para o Servidor'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Importar do Servidor para o Cofre */}
+      {importModalMode && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+          <div className="glass-card flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden">
+            <div className="flex items-center justify-between border-b border-white/[0.08] p-4">
+              <div>
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                  <FolderInput className="h-4 w-4 text-emerald-400" />
+                  Importar do Servidor →{' '}
+                  {importModalMode === 'open'
+                    ? `Espaço Isolado${openPath ? `/${openPath}` : ''}`
+                    : 'AES-256'}
+                </h3>
+                <p className="text-[11px] text-zinc-400">
+                  {importModalMode === 'open'
+                    ? 'Selecione arquivos ou pastas para trazer do servidor.'
+                    : 'Clique nas pastas para navegar e importe arquivos individuais.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportModalMode(null)}
+                className="text-zinc-400 hover:text-zinc-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5 border-b border-white/[0.07] p-3.5">
+              {importBookmarks.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {importBookmarks.map((b) => (
+                    <button
+                      key={b.path}
+                      type="button"
+                      onClick={() => loadImportDir(b.path)}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] transition ${
+                        importPath === b.path
+                          ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                          : 'bg-white/[0.04] border-white/[0.08] text-zinc-300 hover:bg-white/[0.09]'
+                      }`}
+                    >
+                      {b.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!importParent}
+                  onClick={() => importParent && loadImportDir(importParent)}
+                  className="btn-secondary py-1.5 px-2 text-xs"
+                >
+                  <ArrowUp className="h-3.5 w-3.5" />
+                </button>
+                <div className="flex-1 min-w-[140px] truncate rounded-xl bg-[#0A0C12] border border-white/[0.07] px-2.5 py-1.5 font-mono text-[11px] text-zinc-300">
+                  {importPath || '/'}
+                </div>
+                <div className="flex gap-1 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setImportDeleteOrig(true)}
+                    className={`rounded-lg border px-2.5 py-1 font-medium transition ${
+                      importDeleteOrig
+                        ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                        : 'bg-white/[0.03] border-white/[0.08] text-zinc-400'
+                    }`}
+                  >
+                    Mover
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImportDeleteOrig(false)}
+                    className={`rounded-lg border px-2.5 py-1 font-medium transition ${
+                      !importDeleteOrig
+                        ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                        : 'bg-white/[0.03] border-white/[0.08] text-zinc-400'
+                    }`}
+                  >
+                    Copiar
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-white/[0.05]">
+              {importLoading ? (
+                <div className="py-12 text-center text-xs text-zinc-400">
+                  Carregando pasta...
+                </div>
+              ) : (
+                importEntries.map((entry) => {
+                  const canImportItem =
+                    !entry.protected &&
+                    (importModalMode === 'open' || !entry.is_dir);
+                  const busy = importBusyPath === entry.path;
+
+                  return (
+                    <div
+                      key={entry.path}
+                      className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-white/[0.03]"
+                    >
+                      <button
+                        type="button"
+                        disabled={!entry.is_dir}
+                        onClick={() => entry.is_dir && loadImportDir(entry.path)}
+                        className={`flex min-w-0 flex-1 items-center gap-2.5 text-left ${
+                          entry.is_dir ? 'cursor-pointer hover:text-emerald-300' : 'cursor-default'
+                        }`}
+                      >
+                        {entry.is_dir ? (
+                          <Folder className="h-4 w-4 text-amber-400 shrink-0" />
+                        ) : entry.is_image ? (
+                          <ImageIcon className="h-4 w-4 text-sky-400 shrink-0" />
+                        ) : entry.is_video ? (
+                          <Film className="h-4 w-4 text-emerald-400 shrink-0" />
+                        ) : entry.is_audio ? (
+                          <Music className="h-4 w-4 text-pink-400 shrink-0" />
+                        ) : (
+                          <FileIcon className="h-4 w-4 text-zinc-400 shrink-0" />
+                        )}
+                        <span className="truncate text-xs text-zinc-200">{entry.name}</span>
+                      </button>
+
+                      <span className="hidden sm:inline font-mono text-[10px] text-zinc-500 shrink-0">
+                        {entry.is_dir ? 'Pasta' : formatBytes(entry.size)}
+                      </span>
+
+                      {canImportItem && (
+                        <button
+                          type="button"
+                          disabled={busy || importBusyPath !== null}
+                          onClick={() => handleImportEntry(entry)}
+                          className="btn-primary py-1 px-2.5 text-[11px] shrink-0"
+                        >
+                          {busy ? 'Enviando...' : 'Importar'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+              {!importLoading && importEntries.length === 0 && (
+                <div className="py-12 text-center text-xs text-zinc-500">
+                  Pasta vazia.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Alterar Senha do Cofre */}
+      {changePwOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <form onSubmit={handleChangeVaultPw} className="glass-card w-full max-w-md p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-zinc-100">Alterar senha do Cofre</h3>
+              <button type="button" onClick={() => setChangePwOpen(false)} className="text-zinc-400 hover:text-zinc-100">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-[11px] text-zinc-400">
+              Todos os arquivos AES-256-GCM serão re-criptografados com a nova senha.
+            </p>
+            <input type="password" className="input-dark" placeholder="Senha atual do Cofre" value={curVaultPw} onChange={(e) => setCurVaultPw(e.target.value)} />
+            <input type="password" className="input-dark" placeholder="Nova senha (mín. 4 caracteres)" value={newVaultPw} onChange={(e) => setNewVaultPw(e.target.value)} />
+            <input type="password" className="input-dark" placeholder="Confirmar nova senha" value={newVaultPw2} onChange={(e) => setNewVaultPw2(e.target.value)} />
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" onClick={() => setChangePwOpen(false)} className="btn-secondary text-xs">Cancelar</button>
+              <button type="submit" className="btn-primary text-xs">Re-criptografar e salvar</button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
