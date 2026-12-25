@@ -484,17 +484,37 @@ def generate_thumbnail(
     return generate_thumbnail_for_path(target, width=width, cache_dir=THUMB_CACHE_DIR, file_mode=0o600)
 
 
+def _choose_preview_frames(duration: float) -> int:
+    if duration < 30.0:
+        return 6
+    if duration < 300.0:
+        return 10
+    if duration < 1200.0:
+        return 14
+    return 18
+
+
 def _run_ffmpeg_video_strip(
-    src: Path, out_tmp: Path, frames: int = 6, tile_w: int = 240, tile_h: int = 136
+    src: Path,
+    out_tmp: Path,
+    duration: float,
+    frames: int,
+    tile_w: int = 240,
+    tile_h: int = 136,
 ) -> bool:
-    duration = _probe_video_duration(src)
-    if duration >= 3.0 and frames == 6:
-        ratios = (0.10, 0.26, 0.42, 0.58, 0.74, 0.90)
-        timestamps = [duration * r for r in ratios]
+    frame_count = max(1, int(frames))
+    if duration >= 3.0:
+        if frame_count == 1:
+            timestamps = [duration * 0.5]
+        else:
+            timestamps = [
+                duration * (0.08 + 0.84 * i / (frame_count - 1))
+                for i in range(frame_count)
+            ]
     elif duration > 0:
-        timestamps = [max(0.0, duration * i / max(1, frames)) for i in range(frames)]
+        timestamps = [max(0.0, duration * i / frame_count) for i in range(frame_count)]
     else:
-        timestamps = [float(i) for i in range(frames)]
+        timestamps = [float(i) for i in range(frame_count)]
 
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-threads", "2"]
     filter_parts = []
@@ -516,7 +536,7 @@ def _run_ffmpeg_video_strip(
         str(out_tmp),
     ]
     try:
-        res = subprocess.run(cmd, capture_output=True, timeout=15, check=False)
+        res = subprocess.run(cmd, capture_output=True, timeout=25, check=False)
         if res.returncode == 0 and out_tmp.is_file() and out_tmp.stat().st_size > 0:
             return True
     except Exception:
@@ -528,7 +548,7 @@ def _run_ffmpeg_video_strip(
 def generate_video_preview_for_path(
     target: Path,
     cache_dir: Path = THUMB_CACHE_DIR,
-    frames: int = 6,
+    frames: Optional[int] = None,
     tile_w: int = 240,
     tile_h: int = 136,
 ) -> Path:
@@ -537,9 +557,12 @@ def generate_video_preview_for_path(
     if target.suffix.lower() not in _VIDEO_EXTS:
         raise HTTPException(status_code=400, detail="Prévia disponível apenas para arquivos de vídeo.")
 
+    duration = _probe_video_duration(target)
+    frame_count = frames if frames is not None else _choose_preview_frames(duration)
+
     st = target.stat()
     key = hashlib.sha256(
-        f"strip2|{target}|{st.st_mtime_ns}|{st.st_size}|{frames}|{tile_w}x{tile_h}".encode("utf-8")
+        f"strip3|{target}|{st.st_mtime_ns}|{st.st_size}|{frame_count}|{tile_w}x{tile_h}".encode("utf-8")
     ).hexdigest()[:24]
     cache_dir.mkdir(parents=True, exist_ok=True)
     cache_path = cache_dir / f"{key}.jpg"
@@ -559,7 +582,14 @@ def generate_video_preview_for_path(
         fd, tmp_name = tempfile.mkstemp(prefix=".strip.", suffix=".jpg", dir=str(cache_dir))
         os.close(fd)
         tmp_path = Path(tmp_name)
-        ok = _run_ffmpeg_video_strip(target, tmp_path, frames=frames, tile_w=tile_w, tile_h=tile_h)
+        ok = _run_ffmpeg_video_strip(
+            target,
+            tmp_path,
+            duration=duration,
+            frames=frame_count,
+            tile_w=tile_w,
+            tile_h=tile_h,
+        )
         if not ok:
             raise HTTPException(status_code=404, detail="Não foi possível gerar prévia do vídeo.")
         os.chmod(tmp_path, 0o600)
