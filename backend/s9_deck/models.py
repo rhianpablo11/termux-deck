@@ -343,3 +343,50 @@ class SubtitleDownloadRequest(BaseModel):
     path: str = Field(..., min_length=1, max_length=1000)
     download_url: str = Field(..., min_length=10, max_length=1024)
     lang_tag: str = Field(default="pt-BR", max_length=16)
+
+
+class UpscaleEnqueueRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1000)
+    target: str = Field(default="1080p")
+    profile: str = Field(default="cinema")
+    output_mode: str = Field(default="alongside")
+
+    @validator("target")
+    def validate_target(cls, v: str) -> str:
+        val = (v or "1080p").strip().lower()
+        if val not in ("1080p", "1440p", "4k"):
+            raise ValueError("target deve ser '1080p', '1440p' ou '4k'")
+        return val
+
+    @validator("profile")
+    def validate_profile(cls, v: str) -> str:
+        val = (v or "cinema").strip().lower()
+        if val not in ("fast", "cinema", "detail"):
+            raise ValueError("profile deve ser 'fast', 'cinema' ou 'detail'")
+        return val
+
+    @validator("output_mode")
+    def validate_output_mode(cls, v: str) -> str:
+        val = (v or "alongside").strip().lower()
+        if val not in ("alongside", "subfolder"):
+            raise ValueError("output_mode deve ser 'alongside' ou 'subfolder'")
+        return val
+
+
+class UpscaleWatchFolderModel(BaseModel):
+    id: Optional[str] = Field(default=None, max_length=32)
+    path: str = Field(..., min_length=1, max_length=1000)
+    target: str = Field(default="1080p")
+    profile: str = Field(default="cinema")
+    recursive: bool = Field(default=True)
+    enabled: bool = Field(default=True)
+    output_mode: str = Field(default="alongside")
+
+
+class UpscaleConfigUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    threads: Optional[int] = Field(default=None, ge=1, le=6)
+    max_temp_c: Optional[float] = Field(default=None, ge=38.0, le=55.0)
+    copy_subtitles: Optional[bool] = None
+    min_free_gb: Optional[float] = Field(default=None, ge=0.5, le=20.0)
+    watch_folders: Optional[List[UpscaleWatchFolderModel]] = None

@@ -236,6 +236,10 @@ export function WelcomeGuideModal({
             heading: 'Zoom, Realce HD+ e Legendas sincronizadas',
             text: 'Use o menu Zoom para alternar entre Fit, Fill e zooms (1.25× a 2.5×) ou faça pinça livre com 2 dedos. O menu Realce aplica filtros de nitidez/contraste na GPU do seu dispositivo (0% CPU no servidor). No menu CC, escolha legendas locais (.srt/.vtt/.ass) ou embutidas do MKV, ajuste atraso/adianto (±500 ms) e tamanho, ou busque online no OpenSubtitles.',
           },
+          {
+            heading: 'Upscaling em segundo plano (HD → Full HD / 2K / 4K)',
+            text: 'Em Arquivos (ou no cabeçalho do player), clique em Upscale para enfileirar uma cópia .mp4 em maior resolução (Lanczos/Spline + denoise + FidelityFX CAS) sem alterar o original. Em Sistema → Configurações Avançadas você pode ativar Pastas Monitoradas (Watch Folders) com pausa térmica automática da bateria.',
+          },
         ],
       },
     ];

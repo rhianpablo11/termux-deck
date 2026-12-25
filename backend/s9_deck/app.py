@@ -94,6 +94,8 @@ from .models import (
     TorrentAddRequest,
     TorrentLimitsRequest,
     TorrentSecurityRequest,
+    UpscaleConfigUpdate,
+    UpscaleEnqueueRequest,
     UserCreateRequest,
     UserUpdateRequest,
     VaultChangePasswordRequest,
@@ -109,7 +111,7 @@ from .models import (
 from .process_manager import process_manager
 from .telemetry import collect_telemetry
 from .terminal import terminal_websocket
-from . import archives, subtitles, torrents, vault
+from . import archives, subtitles, torrents, upscaler, vault
 
 ensure_dirs()
 
@@ -219,6 +221,11 @@ def _auto_encrypt_worker() -> None:
                 scan_recent_media_for_auto_cache()
             except Exception:
                 pass
+        if tick % 4 == 2:
+            try:
+                upscaler.scan_watch_folders()
+            except Exception:
+                pass
         if tick % 20 == 0:
             try:
                 subtitles.auto_fetch_missing_subtitles_for_media()
@@ -231,6 +238,7 @@ def on_startup() -> None:
     ensure_dirs()
     append_log_line("s9-deck", f"[s9-deck] S9 Deck v{__version__} iniciado")
     process_manager.run_autostart()
+    upscaler.start_worker()
     threading.Thread(target=_auto_encrypt_worker, daemon=True).start()
 
 
@@ -1529,6 +1537,110 @@ async def api_system_speedtest_upload(
         "mbps": round((total * 8) / elapsed / 1_000_000, 2),
         "mb_per_sec": round(total / elapsed / (1024 * 1024), 2),
     }
+
+
+# --- Upscaling de Vídeo em Segundo Plano (HD → Full HD / 2K / 4K) ---
+
+def _upscale_path_in_scope(path_str: str, user: Dict[str, Any]) -> bool:
+    if has_permission(user, "advanced_settings"):
+        return True
+    scope, root_str = _user_files_access(user)
+    try:
+        _resolve_path(path_str, scope=scope, custom_root=root_str)
+        return True
+    except HTTPException:
+        return False
+
+
+@app.get("/api/upscaler/status")
+def api_upscaler_status(
+    user: Dict[str, Any] = Depends(require_auth),
+) -> Dict[str, Any]:
+    can_adv = has_permission(user, "advanced_settings")
+    if not can_adv and not has_permission(user, "files"):
+        raise HTTPException(status_code=403, detail="Sem permissão para acessar o upscaler.")
+    st = upscaler.get_status(include_config=can_adv)
+    if not can_adv:
+        st["jobs"] = [
+            j for j in st["jobs"] if _upscale_path_in_scope(j["source_path"], user)
+        ]
+    return st
+
+
+@app.post("/api/upscaler/enqueue")
+def api_upscaler_enqueue(
+    body: UpscaleEnqueueRequest,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root_str = _user_files_access(user)
+    target_path = _resolve_path(body.path, scope=scope, custom_root=root_str)
+    return upscaler.enqueue_job(
+        target_path,
+        target=body.target,
+        profile=body.profile,
+        output_mode=body.output_mode,
+        origin="manual",
+    )
+
+
+@app.post("/api/upscaler/jobs/{job_id}/cancel")
+def api_upscaler_cancel(
+    job_id: str,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    job = upscaler.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
+    if not _upscale_path_in_scope(job["source_path"], user):
+        raise HTTPException(status_code=403, detail="Sem permissão para cancelar esta tarefa.")
+    return upscaler.cancel_job(job_id)
+
+
+@app.delete("/api/upscaler/jobs/{job_id}")
+def api_upscaler_delete(
+    job_id: str,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    job = upscaler.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
+    if not _upscale_path_in_scope(job["source_path"], user):
+        raise HTTPException(status_code=403, detail="Sem permissão para remover esta tarefa.")
+    return upscaler.delete_job(job_id)
+
+
+@app.delete("/api/upscaler/jobs")
+def api_upscaler_clear(
+    _user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
+) -> Dict[str, Any]:
+    return upscaler.clear_finished_jobs()
+
+
+@app.put("/api/upscaler/config")
+def api_upscaler_config_put(
+    body: UpscaleConfigUpdate,
+    _user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
+) -> Dict[str, Any]:
+    patch = body.dict(exclude_none=True)
+    if "watch_folders" in patch and patch["watch_folders"] is not None:
+        validated: List[Dict[str, Any]] = []
+        for wf in patch["watch_folders"]:
+            resolved = _resolve_path(wf["path"], scope="full")
+            if not resolved.is_dir():
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Pasta monitorada não existe: {wf['path']}",
+                )
+            validated.append({**wf, "path": str(resolved)})
+        patch["watch_folders"] = validated
+    return upscaler.update_config(patch)
+
+
+@app.post("/api/upscaler/scan")
+def api_upscaler_scan(
+    _user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
+) -> Dict[str, Any]:
+    return upscaler.scan_watch_folders(force=True)
 
 
 # --- Terminal WebSocket (autenticado + permissão 'terminal') ---

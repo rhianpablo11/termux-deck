@@ -21,6 +21,12 @@ import type {
   TorrentLimits,
   TorrentOverview,
   TorrentSecurityStatus,
+  UpscaleConfig,
+  UpscaleJob,
+  UpscaleOutputMode,
+  UpscaleProfile,
+  UpscaleStatus,
+  UpscaleTarget,
   UserAccount,
   UserPermissions,
   VaultEncryptedEntry,
@@ -605,4 +611,37 @@ export const api = {
         body: payload as unknown as BodyInit,
       }
     ),
+
+  // Upscaling de vídeo em segundo plano
+  getUpscalerStatus: () => request<UpscaleStatus>('/api/upscaler/status'),
+  enqueueUpscale: (body: {
+    path: string;
+    target: UpscaleTarget;
+    profile: UpscaleProfile;
+    output_mode: UpscaleOutputMode;
+  }) =>
+    request<UpscaleJob>('/api/upscaler/enqueue', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  cancelUpscaleJob: (jobId: string) =>
+    request<UpscaleJob>(`/api/upscaler/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: 'POST',
+    }),
+  deleteUpscaleJob: (jobId: string) =>
+    request<{ deleted: boolean; id: string }>(
+      `/api/upscaler/jobs/${encodeURIComponent(jobId)}`,
+      { method: 'DELETE' }
+    ),
+  clearUpscaleHistory: () =>
+    request<{ removed: number }>('/api/upscaler/jobs', { method: 'DELETE' }),
+  updateUpscalerConfig: (body: Partial<UpscaleConfig>) =>
+    request<UpscaleConfig>('/api/upscaler/config', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  scanUpscaleFolders: () =>
+    request<{ queued: number; scanned: number }>('/api/upscaler/scan', {
+      method: 'POST',
+    }),
 };

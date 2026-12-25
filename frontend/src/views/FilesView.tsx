@@ -33,6 +33,7 @@ import {
   Trash2,
   Unlock,
   Upload,
+  Wand2,
   X,
   ZoomIn,
   ZoomOut,
@@ -41,7 +42,18 @@ import { api, ApiError } from '../lib/api';
 import { copyToClipboard, formatBytes } from '../lib/format';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
 import { VideoHoverThumb } from '../components/VideoHoverThumb';
-import type { FileBookmark, FileEntry, NavTab, SubtitleTrack, VaultStatus, VideoInfo } from '../lib/types';
+import type {
+  FileBookmark,
+  FileEntry,
+  NavTab,
+  SubtitleTrack,
+  UpscaleOutputMode,
+  UpscaleProfile,
+  UpscaleStatus,
+  UpscaleTarget,
+  VaultStatus,
+  VideoInfo,
+} from '../lib/types';
 
 interface Props {
   initialPath?: string | null;
@@ -63,6 +75,16 @@ function EntryIcon({ entry }: { entry: FileEntry }) {
   if (SUB_EXTS.test(entry.name)) return <FileText className="h-5 w-5 text-violet-400 shrink-0" />;
   if (entry.editable) return <FileCode className="h-5 w-5 text-zinc-300 shrink-0" />;
   return <FileIcon className="h-5 w-5 text-zinc-500 shrink-0" />;
+}
+
+function formatEta(sec: number | null): string {
+  if (sec === null || sec === undefined || sec <= 0) return '—';
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = Math.floor(sec % 60);
+  if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`;
+  if (m > 0) return `${m}m ${String(s).padStart(2, '0')}s`;
+  return `${s}s`;
 }
 
 function formatDate(ts: number): string {
@@ -125,6 +147,13 @@ export function FilesView({
   const [extractMode, setExtractMode] = useState<'subfolder' | 'here'>('subfolder');
   const [extractPass, setExtractPass] = useState('');
   const [extracting, setExtracting] = useState(false);
+  const [upscaleTarget, setUpscaleTarget] = useState<FileEntry | null>(null);
+  const [upscaleRes, setUpscaleRes] = useState<UpscaleTarget>('1080p');
+  const [upscaleProfile, setUpscaleProfile] = useState<UpscaleProfile>('cinema');
+  const [upscaleOutput, setUpscaleOutput] = useState<UpscaleOutputMode>('alongside');
+  const [upscaleBusy, setUpscaleBusy] = useState(false);
+  const [upscaleStatus, setUpscaleStatus] = useState<UpscaleStatus | null>(null);
+  const prevActiveUpscaleRef = useRef<Set<string>>(new Set());
   const [viewMode, setViewMode] = useState<'list' | 'grid'>(() => {
     try {
       return localStorage.getItem('termux_deck_files_view') === 'grid' ? 'grid' : 'list';
@@ -525,6 +554,71 @@ export function FilesView({
     }
   };
 
+  const refreshUpscaler = useCallback(async () => {
+    try {
+      const st = await api.getUpscalerStatus();
+      const prev = prevActiveUpscaleRef.current;
+      const nowActive = new Set(
+        st.jobs.filter((j) => j.status === 'running' || j.status === 'queued').map((j) => j.id)
+      );
+      const justFinished = st.jobs.some(
+        (j) => prev.has(j.id) && j.status === 'done'
+      );
+      prevActiveUpscaleRef.current = nowActive;
+      setUpscaleStatus(st);
+      if (justFinished && currentPath) {
+        loadDir(currentPath);
+      }
+    } catch {
+      // silent
+    }
+  }, [currentPath, loadDir]);
+
+  useEffect(() => {
+    refreshUpscaler();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const hasActive = Boolean(
+      upscaleStatus?.jobs.some((j) => j.status === 'running' || j.status === 'queued')
+    );
+    if (!hasActive) return;
+    const t = setInterval(refreshUpscaler, 3000);
+    return () => clearInterval(t);
+  }, [upscaleStatus, refreshUpscaler]);
+
+  const openUpscaleModal = (entry: FileEntry) => {
+    setUpscaleTarget(entry);
+    setUpscaleRes('1080p');
+    setUpscaleProfile('cinema');
+    setUpscaleOutput('alongside');
+  };
+
+  const handleEnqueueUpscale = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!upscaleTarget) return;
+    setUpscaleBusy(true);
+    try {
+      const job = await api.enqueueUpscale({
+        path: upscaleTarget.path,
+        target: upscaleRes,
+        profile: upscaleProfile,
+        output_mode: upscaleOutput,
+      });
+      onNotify(
+        'ok',
+        `Na fila: ${job.source_name} (${job.src_res} → ${job.dst_res})`
+      );
+      setUpscaleTarget(null);
+      await refreshUpscaler();
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setUpscaleBusy(false);
+    }
+  };
+
   const handleExtract = async (e: FormEvent) => {
     e.preventDefault();
     if (!extractTarget) return;
@@ -681,6 +775,73 @@ export function FilesView({
           );
         })}
       </div>
+
+      {/* Live Upscaler Banner */}
+      {(() => {
+        const activeJobs = (upscaleStatus?.jobs || []).filter(
+          (j) => j.status === 'running' || j.status === 'queued'
+        );
+        if (activeJobs.length === 0) return null;
+        const main = activeJobs.find((j) => j.status === 'running') || activeJobs[0];
+        const queuedCount = activeJobs.filter((j) => j.status === 'queued').length;
+        return (
+          <div className="glass-card border-violet-500/30 bg-violet-500/[0.07] p-3.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Wand2 className="h-4 w-4 text-violet-300 shrink-0" />
+                <span className="truncate text-xs font-semibold text-zinc-100">
+                  {upscaleStatus?.thermal_paused
+                    ? 'Pausado (bateria aquecida)'
+                    : main.status === 'running'
+                    ? `Upscaling: ${main.source_name}`
+                    : `Na fila: ${main.source_name}`}
+                </span>
+                <span className="rounded-md bg-violet-500/20 px-1.5 py-0.5 font-mono text-[10px] text-violet-200 shrink-0">
+                  {main.src_res} → {main.dst_res}
+                </span>
+                {queuedCount > (main.status === 'queued' ? 1 : 0) && (
+                  <span className="text-[11px] text-zinc-400 shrink-0">
+                    +{queuedCount - (main.status === 'queued' ? 1 : 0)} na fila
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2 text-[11px] font-mono text-zinc-300">
+                {main.status === 'running' && (
+                  <>
+                    <span>{main.progress_pct.toFixed(1)}%</span>
+                    {main.fps > 0 && <span className="text-zinc-400">{main.fps.toFixed(1)} fps</span>}
+                    {main.eta_seconds !== null && (
+                      <span className="text-violet-200">ETA {formatEta(main.eta_seconds)}</span>
+                    )}
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await api.cancelUpscaleJob(main.id);
+                      await refreshUpscaler();
+                    } catch (err) {
+                      handleError(err);
+                    }
+                  }}
+                  className="rounded-lg border border-red-500/30 bg-red-500/10 px-2 py-0.5 text-[11px] font-sans text-red-300 hover:bg-red-500/20"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+              <div
+                className={`h-full rounded-full transition-all duration-500 ${
+                  upscaleStatus?.thermal_paused ? 'bg-amber-400' : 'bg-violet-400'
+                }`}
+                style={{ width: `${Math.max(main.status === 'running' ? 3 : 0, main.progress_pct)}%` }}
+              />
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Toolbar */}
       <div className="glass-card p-3 sm:p-4 space-y-3">
@@ -995,6 +1156,19 @@ export function FilesView({
                           )}
                           {!entry.protected ? (
                             <>
+                              {!entry.is_dir && entry.is_video && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openUpscaleModal(entry);
+                                  }}
+                                  className="rounded-md p-1 text-violet-300 hover:bg-violet-500/15"
+                                  title="Upscale HD+ / 4K em segundo plano"
+                                >
+                                  <Wand2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                               {!entry.is_dir && entry.is_archive && (
                                 <button
                                   type="button"
@@ -1117,6 +1291,16 @@ export function FilesView({
                       )}
                       {!entry.protected && (
                         <>
+                          {!entry.is_dir && entry.is_video && (
+                            <button
+                              type="button"
+                              onClick={() => openUpscaleModal(entry)}
+                              className="rounded-lg p-1.5 text-violet-300 hover:bg-violet-500/15"
+                              title="Upscale HD+ / 4K em segundo plano"
+                            >
+                              <Wand2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                           {!entry.is_dir && entry.is_archive && (
                             <button
                               type="button"
@@ -1284,6 +1468,146 @@ export function FilesView({
               </button>
               <button type="submit" className="btn-primary text-xs">
                 Confirmar
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Upscaling HD+ / 4K */}
+      {upscaleTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+          onClick={() => !upscaleBusy && setUpscaleTarget(null)}
+        >
+          <form
+            onSubmit={handleEnqueueUpscale}
+            onClick={(e) => e.stopPropagation()}
+            className="glass-card w-full max-w-md p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Wand2 className="h-4 w-4 text-violet-400 shrink-0" />
+                <h3 className="text-sm font-semibold text-zinc-100 truncate">
+                  Upscaling HD+ / 4K
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={upscaleBusy}
+                onClick={() => setUpscaleTarget(null)}
+                className="text-zinc-400 hover:text-zinc-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12] px-3 py-2 text-xs text-zinc-300 truncate">
+              {upscaleTarget.name}
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs text-zinc-400">Resolução alvo</label>
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                {(
+                  [
+                    { id: '1080p', label: '1080p', sub: '~0.6× real' },
+                    { id: '1440p', label: '2K 1440p', sub: '~0.3× real' },
+                    { id: '4k', label: '4K 2160p', sub: '~0.12× real' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setUpscaleRes(opt.id)}
+                    className={`rounded-xl border px-2 py-2 text-center transition ${
+                      upscaleRes === opt.id
+                        ? 'border-violet-500/45 bg-violet-500/15 text-violet-200'
+                        : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                    }`}
+                  >
+                    <div className="font-semibold">{opt.label}</div>
+                    <div className="text-[10px] opacity-75">{opt.sub}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs text-zinc-400">Perfil de qualidade</label>
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                {(
+                  [
+                    { id: 'fast', label: 'Rápido', sub: 'Lanczos+CAS' },
+                    { id: 'cinema', label: 'Cinema HD+', sub: 'Denoise+CAS' },
+                    { id: 'detail', label: 'Nitidez Máx', sub: 'Spline+Unsharp' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setUpscaleProfile(opt.id)}
+                    className={`rounded-xl border px-2 py-2 text-center transition ${
+                      upscaleProfile === opt.id
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                    }`}
+                  >
+                    <div className="font-semibold">{opt.label}</div>
+                    <div className="text-[10px] opacity-75">{opt.sub}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs text-zinc-400">Onde salvar a cópia</label>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setUpscaleOutput('alongside')}
+                  className={`rounded-xl border px-3 py-2 font-medium transition ${
+                    upscaleOutput === 'alongside'
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  Mesma pasta
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUpscaleOutput('subfolder')}
+                  className={`rounded-xl border px-3 py-2 font-medium transition ${
+                    upscaleOutput === 'subfolder'
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  Subpasta Upscaled/
+                </button>
+              </div>
+            </div>
+
+            <p className="text-[11px] text-zinc-500 leading-relaxed">
+              Cria uma cópia <code className="font-mono text-zinc-300">.mp4</code> sem alterar o original, copia legendas <code className="font-mono text-zinc-300">.srt</code> e pausa automaticamente se a bateria aquecer. Processamento DSP (Lanczos/Spline + denoise + FidelityFX CAS), sem IA pesada.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={upscaleBusy}
+                onClick={() => setUpscaleTarget(null)}
+                className="btn-secondary text-xs"
+              >
+                Cancelar
+              </button>
+              <button type="submit" disabled={upscaleBusy} className="btn-primary text-xs">
+                {upscaleBusy ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Enviando...
+                  </>
+                ) : (
+                  'Adicionar à fila'
+                )}
               </button>
             </div>
           </form>
@@ -1697,24 +2021,37 @@ export function FilesView({
                   </button>
                 )}
                 {activeMedia.is_video && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const cur = !compatMode ? Math.floor(playerTime) : 0;
-                      setVideoError(false);
-                      setCompatStart(compatMode ? 0 : cur);
-                      setCompatMode((m) => !m);
-                    }}
-                    className={`btn-secondary py-1.5 px-2.5 text-xs ${
-                      compatMode ? 'border-emerald-500/40 bg-emerald-500/20 text-emerald-300' : ''
-                    }`}
-                    title="Ativar modo compatível (transcode/remux ao vivo via ffmpeg para codecs como MKV/HEVC/AC3)"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">
-                      {compatMode ? 'Compatível ON' : 'Compatível'}
-                    </span>
-                  </button>
+                  <>
+                    {!activeMedia.protected && (
+                      <button
+                        type="button"
+                        onClick={() => openUpscaleModal(activeMedia)}
+                        className="btn-secondary py-1.5 px-2.5 text-xs text-violet-300 hover:bg-violet-500/15"
+                        title="Gerar cópia Upscaled HD+ / 4K em segundo plano"
+                      >
+                        <Wand2 className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Upscale</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cur = !compatMode ? Math.floor(playerTime) : 0;
+                        setVideoError(false);
+                        setCompatStart(compatMode ? 0 : cur);
+                        setCompatMode((m) => !m);
+                      }}
+                      className={`btn-secondary py-1.5 px-2.5 text-xs ${
+                        compatMode ? 'border-emerald-500/40 bg-emerald-500/20 text-emerald-300' : ''
+                      }`}
+                      title="Ativar modo compatível (transcode/remux ao vivo via ffmpeg para codecs como MKV/HEVC/AC3)"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">
+                        {compatMode ? 'Compatível ON' : 'Compatível'}
+                      </span>
+                    </button>
+                  </>
                 )}
                 <a
                   href={api.downloadUrl(activeMedia.path)}

@@ -10,6 +10,7 @@ import {
   Copy,
   CornerLeftUp,
   ExternalLink,
+  Flame,
   FolderOpen,
   Gauge,
   HardDrive,
@@ -21,6 +22,7 @@ import {
   Pencil,
   Play,
   Plus,
+  RefreshCw,
   Save,
   Shield,
   SlidersHorizontal,
@@ -30,6 +32,7 @@ import {
   Terminal,
   Trash2,
   Users,
+  Wand2,
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
@@ -47,6 +50,11 @@ import type {
   ServiceItem,
   SpeedTestResult,
   TelemetryData,
+  UpscaleConfig,
+  UpscaleOutputMode,
+  UpscaleProfile,
+  UpscaleStatus,
+  UpscaleTarget,
   UserAccount,
   UserPermissions,
 } from '../lib/types';
@@ -179,6 +187,20 @@ export function SystemView({
   const [prewarmStatus, setPrewarmStatus] = useState<CachePrewarmStatus | null>(null);
   const [prewarmStarting, setPrewarmStarting] = useState(false);
 
+  // Upscaling automático em segundo plano (HD → Full HD / 4K)
+  const [upscaleStatus, setUpscaleStatus] = useState<UpscaleStatus | null>(null);
+  const [upscaleCfg, setUpscaleCfg] = useState<UpscaleConfig | null>(null);
+  const [upscaleSaving, setUpscaleSaving] = useState(false);
+  const [upscaleScanning, setUpscaleScanning] = useState(false);
+  const [upscaleMsg, setUpscaleMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [wfPath, setWfPath] = useState('~/Downloads/media');
+  const [wfTarget, setWfTarget] = useState<UpscaleTarget>('1080p');
+  const [wfProfile, setWfProfile] = useState<UpscaleProfile>('cinema');
+  const [wfOutput, setWfOutput] = useState<UpscaleOutputMode>('alongside');
+  const [wfRecursive, setWfRecursive] = useState(true);
+  const [wfSuggestions, setWfSuggestions] = useState<string[]>([]);
+  const [wfFocus, setWfFocus] = useState(false);
+
   // Teste de velocidade da rede & capacidade de vídeo
   const [speedRunning, setSpeedRunning] = useState(false);
   const [speedStep, setSpeedStep] = useState('');
@@ -207,6 +229,107 @@ export function SystemView({
       .then((bms) => setPrewarmBookmarks(bms))
       .catch(() => {});
   }, [canAdvanced]);
+
+  const loadUpscaler = useCallback(async (syncCfg = false) => {
+    if (!canAdvanced) return;
+    try {
+      const st = await api.getUpscalerStatus();
+      setUpscaleStatus(st);
+      if (syncCfg && st.config) {
+        setUpscaleCfg(st.config);
+      }
+    } catch {
+      // ignore
+    }
+  }, [canAdvanced]);
+
+  useEffect(() => {
+    if (!canAdvanced || !showAdvanced) return;
+    loadUpscaler(true);
+  }, [canAdvanced, showAdvanced, loadUpscaler]);
+
+  useEffect(() => {
+    if (!canAdvanced || !showAdvanced) return;
+    const hasActive = Boolean(
+      upscaleStatus?.jobs.some((j) => j.status === 'running' || j.status === 'queued')
+    );
+    if (!hasActive) return;
+    const t = setInterval(() => loadUpscaler(false), 3000);
+    return () => clearInterval(t);
+  }, [canAdvanced, showAdvanced, upscaleStatus, loadUpscaler]);
+
+  useEffect(() => {
+    if (!canAdvanced || !wfFocus) {
+      setWfSuggestions([]);
+      return;
+    }
+    const t = setTimeout(() => {
+      api
+        .suggestDirs(wfPath, 8)
+        .then(setWfSuggestions)
+        .catch(() => setWfSuggestions([]));
+    }, 180);
+    return () => clearTimeout(t);
+  }, [canAdvanced, wfFocus, wfPath]);
+
+  const handleSaveUpscaleCfg = async (nextCfg?: UpscaleConfig) => {
+    const cfg = nextCfg || upscaleCfg;
+    if (!cfg) return;
+    setUpscaleSaving(true);
+    setUpscaleMsg(null);
+    try {
+      const saved = await api.updateUpscalerConfig(cfg);
+      setUpscaleCfg(saved);
+      setUpscaleMsg({ type: 'ok', text: 'Configuração de upscaling salva.' });
+    } catch (err) {
+      setUpscaleMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao salvar configuração.',
+      });
+    } finally {
+      setUpscaleSaving(false);
+    }
+  };
+
+  const handleAddWatchFolder = async () => {
+    if (!upscaleCfg || !wfPath.trim()) return;
+    const next: UpscaleConfig = {
+      ...upscaleCfg,
+      watch_folders: [
+        ...upscaleCfg.watch_folders,
+        {
+          path: wfPath.trim(),
+          target: wfTarget,
+          profile: wfProfile,
+          output_mode: wfOutput,
+          recursive: wfRecursive,
+          enabled: true,
+        },
+      ],
+    };
+    await handleSaveUpscaleCfg(next);
+    setWfFocus(false);
+  };
+
+  const handleScanUpscale = async () => {
+    setUpscaleScanning(true);
+    setUpscaleMsg(null);
+    try {
+      const res = await api.scanUpscaleFolders();
+      setUpscaleMsg({
+        type: 'ok',
+        text: `Escaneados ${res.scanned} vídeo(s) · ${res.queued} adicionado(s) à fila.`,
+      });
+      await loadUpscaler(false);
+    } catch (err) {
+      setUpscaleMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao escanear pastas.',
+      });
+    } finally {
+      setUpscaleScanning(false);
+    }
+  };
 
   const handleRunSpeedTest = async () => {
     setSpeedRunning(true);
@@ -1681,6 +1804,407 @@ export function SystemView({
             </p>
           )}
         </form>
+      )}
+
+      {/* Upscaling Automático em Segundo Plano (HD → Full HD / 4K) */}
+      {canAdvanced && upscaleCfg && (
+        <div className="glass-card p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-500/15 border border-violet-500/25">
+                <Wand2 className="h-4 w-4 text-violet-300" />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-100">
+                  Upscaling Automático em Segundo Plano (HD → Full HD / 4K)
+                </h3>
+                <p className="text-xs text-zinc-400">
+                  Gera cópias <code className="font-mono text-zinc-300">.mp4</code> em qualidade superior usando Lanczos/Spline + denoise + FidelityFX CAS, sem sobrescrever os originais.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={upscaleScanning}
+                onClick={handleScanUpscale}
+                className="btn-secondary py-1.5 px-3 text-xs"
+              >
+                {upscaleScanning ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                Escanear agora
+              </button>
+              <button
+                type="button"
+                disabled={upscaleSaving}
+                onClick={() => handleSaveUpscaleCfg()}
+                className="btn-primary py-1.5 px-3 text-xs"
+              >
+                {upscaleSaving ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" />
+                )}
+                Salvar
+              </button>
+            </div>
+          </div>
+
+          {/* Toggle master + status térmico */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 p-4">
+            <label className="flex items-start gap-2.5 text-xs text-zinc-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={upscaleCfg.enabled}
+                onChange={(e) => setUpscaleCfg({ ...upscaleCfg, enabled: e.target.checked })}
+                className="mt-0.5 h-3.5 w-3.5 rounded border-white/20 bg-white/5 accent-violet-500 shrink-0"
+              />
+              <span>
+                <strong>Ativar monitoramento automático de pastas</strong> (verifica a cada ~1 min e ignora vídeos já na resolução alvo).
+              </span>
+            </label>
+            <div className="flex items-center gap-2 text-xs font-mono text-zinc-400 shrink-0">
+              <Flame className={`h-3.5 w-3.5 ${upscaleStatus?.thermal_paused ? 'text-amber-400' : 'text-zinc-500'}`} />
+              <span>
+                Bateria:{' '}
+                {upscaleStatus?.battery_temp_c !== null && upscaleStatus?.battery_temp_c !== undefined
+                  ? `${upscaleStatus.battery_temp_c.toFixed(1)} °C`
+                  : 'N/D'}
+              </span>
+              {upscaleStatus?.thermal_paused && (
+                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-sans text-amber-200">
+                  Pausa térmica
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Limites de hardware */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <label className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 p-3 space-y-1 text-xs">
+              <span className="text-zinc-400">Threads CPU (1–6)</span>
+              <input
+                type="number"
+                min={1}
+                max={6}
+                value={upscaleCfg.threads}
+                onChange={(e) =>
+                  setUpscaleCfg({ ...upscaleCfg, threads: Math.max(1, Math.min(6, Number(e.target.value) || 4)) })
+                }
+                className="input-dark py-1.5 text-xs font-mono"
+              />
+            </label>
+            <label className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 p-3 space-y-1 text-xs">
+              <span className="text-zinc-400">Temp. máx. bateria (°C)</span>
+              <input
+                type="number"
+                min={38}
+                max={55}
+                step={0.5}
+                value={upscaleCfg.max_temp_c}
+                onChange={(e) =>
+                  setUpscaleCfg({ ...upscaleCfg, max_temp_c: Math.max(38, Math.min(55, Number(e.target.value) || 44)) })
+                }
+                className="input-dark py-1.5 text-xs font-mono"
+              />
+            </label>
+            <label className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 p-3 space-y-1 text-xs">
+              <span className="text-zinc-400">Disco mínimo livre (GB)</span>
+              <input
+                type="number"
+                min={0.5}
+                max={20}
+                step={0.5}
+                value={upscaleCfg.min_free_gb}
+                onChange={(e) =>
+                  setUpscaleCfg({ ...upscaleCfg, min_free_gb: Math.max(0.5, Math.min(20, Number(e.target.value) || 1.5)) })
+                }
+                className="input-dark py-1.5 text-xs font-mono"
+              />
+            </label>
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={upscaleCfg.copy_subtitles}
+              onChange={(e) => setUpscaleCfg({ ...upscaleCfg, copy_subtitles: e.target.checked })}
+              className="rounded border-white/20 bg-white/5 accent-emerald-500"
+            />
+            <span>Copiar legendas <code className="font-mono text-zinc-300">.srt / .vtt / .ass</code> junto para a cópia upscaled</span>
+          </label>
+
+          {/* Pastas Monitoradas */}
+          <div className="space-y-3">
+            <div className="text-xs font-medium text-zinc-200">Pastas monitoradas (Watch Folders)</div>
+            {upscaleCfg.watch_folders.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-white/[0.1] p-4 text-center text-xs text-zinc-500">
+                Nenhuma pasta monitorada cadastrada.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {upscaleCfg.watch_folders.map((wf, idx) => (
+                  <div
+                    key={`${wf.path}:${wf.target}:${idx}`}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-[#0A0C12]/70 px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="truncate font-mono text-zinc-200" title={wf.path}>
+                        {wf.path}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-400">
+                        <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-violet-200">
+                          {wf.target.toUpperCase()}
+                        </span>
+                        <span className="rounded bg-white/[0.06] px-1.5 py-0.5">{wf.profile}</span>
+                        <span className="rounded bg-white/[0.06] px-1.5 py-0.5">
+                          {wf.output_mode === 'subfolder' ? 'Upscaled/' : 'Mesma pasta'}
+                        </span>
+                        {wf.recursive && (
+                          <span className="rounded bg-white/[0.06] px-1.5 py-0.5">recursivo</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <label className="inline-flex items-center gap-1 text-[11px] text-zinc-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={wf.enabled}
+                          onChange={(e) => {
+                            const updated = upscaleCfg.watch_folders.map((item, i) =>
+                              i === idx ? { ...item, enabled: e.target.checked } : item
+                            );
+                            handleSaveUpscaleCfg({ ...upscaleCfg, watch_folders: updated });
+                          }}
+                          className="rounded border-white/20 bg-white/5 accent-emerald-500"
+                        />
+                        Ativa
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const updated = upscaleCfg.watch_folders.filter((_, i) => i !== idx);
+                          handleSaveUpscaleCfg({ ...upscaleCfg, watch_folders: updated });
+                        }}
+                        className="rounded-lg p-1.5 text-zinc-400 hover:bg-red-500/15 hover:text-red-300"
+                        title="Remover pasta"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Form adicionar pasta monitorada */}
+            <div className="rounded-xl border border-white/[0.07] bg-[#0A0C12]/50 p-3.5 space-y-2.5">
+              <div className="relative">
+                <input
+                  className="input-dark py-1.5 font-mono text-xs"
+                  placeholder="~/Downloads/media/series"
+                  value={wfPath}
+                  onFocus={() => setWfFocus(true)}
+                  onBlur={() => setTimeout(() => setWfFocus(false), 180)}
+                  onChange={(e) => setWfPath(e.target.value)}
+                />
+                {wfSuggestions.length > 0 && (
+                  <div className="absolute left-0 right-0 z-20 mt-1 max-h-40 overflow-y-auto rounded-xl border border-white/[0.1] bg-[#0B0E15]/95 p-1 shadow-xl">
+                    {wfSuggestions.map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onMouseDown={(ev) => {
+                          ev.preventDefault();
+                          setWfPath(d);
+                          setWfFocus(false);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left font-mono text-[11px] text-zinc-200 hover:bg-emerald-500/15"
+                      >
+                        <FolderOpen className="h-3 w-3 shrink-0 text-amber-400" />
+                        <span className="truncate">{d}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <select
+                  value={wfTarget}
+                  onChange={(e) => setWfTarget(e.target.value as UpscaleTarget)}
+                  className="input-dark py-1.5 text-xs w-32"
+                >
+                  <option value="1080p">Full HD 1080p</option>
+                  <option value="1440p">2K 1440p</option>
+                  <option value="4k">4K 2160p</option>
+                </select>
+                <select
+                  value={wfProfile}
+                  onChange={(e) => setWfProfile(e.target.value as UpscaleProfile)}
+                  className="input-dark py-1.5 text-xs w-36"
+                >
+                  <option value="fast">Rápido</option>
+                  <option value="cinema">Cinema HD+</option>
+                  <option value="detail">Máxima Nitidez</option>
+                </select>
+                <select
+                  value={wfOutput}
+                  onChange={(e) => setWfOutput(e.target.value as UpscaleOutputMode)}
+                  className="input-dark py-1.5 text-xs w-40"
+                >
+                  <option value="alongside">Mesma pasta</option>
+                  <option value="subfolder">Subpasta Upscaled/</option>
+                </select>
+                <label className="inline-flex items-center gap-1.5 text-zinc-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={wfRecursive}
+                    onChange={(e) => setWfRecursive(e.target.checked)}
+                    className="rounded border-white/20 bg-white/5 accent-emerald-500"
+                  />
+                  Subpastas
+                </label>
+                <button
+                  type="button"
+                  disabled={upscaleSaving || !wfPath.trim()}
+                  onClick={handleAddWatchFolder}
+                  className="btn-secondary py-1.5 px-3 text-xs ml-auto"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Adicionar
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {upscaleMsg && (
+            <p className={`text-xs ${upscaleMsg.type === 'ok' ? 'text-emerald-400' : 'text-red-400'}`}>
+              {upscaleMsg.text}
+            </p>
+          )}
+
+          {/* Fila & Histórico */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-medium text-zinc-200">
+                Fila &amp; histórico ({upscaleStatus?.jobs.length || 0})
+              </div>
+              {(upscaleStatus?.jobs.some((j) => j.status !== 'running' && j.status !== 'queued') ?? false) && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await api.clearUpscaleHistory().catch(() => {});
+                    loadUpscaler(false);
+                  }}
+                  className="text-[11px] text-zinc-400 hover:text-zinc-200"
+                >
+                  Limpar histórico
+                </button>
+              )}
+            </div>
+            {(upscaleStatus?.jobs.length || 0) === 0 ? (
+              <div className="rounded-xl border border-dashed border-white/[0.1] p-4 text-center text-xs text-zinc-500">
+                Nenhuma tarefa de upscaling ainda.
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {upscaleStatus!.jobs.slice(0, 20).map((job) => (
+                  <div
+                    key={job.id}
+                    className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/70 p-3 space-y-1.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex items-center gap-2">
+                        <span className="truncate font-medium text-zinc-200">{job.source_name}</span>
+                        <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 shrink-0">
+                          {job.src_res} → {job.dst_res}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                            job.status === 'done'
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : job.status === 'running'
+                              ? 'bg-violet-500/20 text-violet-200'
+                              : job.status === 'queued'
+                              ? 'bg-sky-500/15 text-sky-300'
+                              : job.status === 'error'
+                              ? 'bg-red-500/15 text-red-300'
+                              : 'bg-zinc-500/20 text-zinc-400'
+                          }`}
+                        >
+                          {job.status === 'done'
+                            ? 'Concluído'
+                            : job.status === 'running'
+                            ? `${job.progress_pct.toFixed(1)}%`
+                            : job.status === 'queued'
+                            ? 'Na fila'
+                            : job.status === 'error'
+                            ? 'Erro'
+                            : 'Cancelado'}
+                        </span>
+                        {job.status === 'running' || job.status === 'queued' ? (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await api.cancelUpscaleJob(job.id).catch(() => {});
+                              loadUpscaler(false);
+                            }}
+                            className="text-[11px] text-red-300 hover:underline"
+                          >
+                            Cancelar
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await api.deleteUpscaleJob(job.id).catch(() => {});
+                              loadUpscaler(false);
+                            }}
+                            className="text-zinc-500 hover:text-red-300"
+                            title="Remover"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {job.status === 'running' && (
+                      <div className="space-y-1">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                          <div
+                            className="h-full rounded-full bg-violet-400 transition-all duration-500"
+                            style={{ width: `${Math.max(3, job.progress_pct)}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center gap-3 font-mono text-[10px] text-zinc-400">
+                          <span>{job.fps.toFixed(1)} fps</span>
+                          {job.speed && <span>{job.speed}</span>}
+                          {job.eta_seconds !== null && (
+                            <span className="text-violet-200">
+                              ETA {Math.floor(job.eta_seconds / 60)}m {job.eta_seconds % 60}s
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                    {job.error && <div className="text-[11px] text-red-300">{job.error}</div>}
+                    {job.status === 'done' && (
+                      <div className="text-[11px] text-zinc-500 truncate">
+                        Salvo: <code className="font-mono text-zinc-300">{job.output_name}</code>
+                        {job.subtitles_copied > 0 ? ` · ${job.subtitles_copied} legenda(s) copiada(s)` : ''}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {/* Usuários & Permissões (somente Admin) */}

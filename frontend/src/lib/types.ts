@@ -446,3 +446,60 @@ export interface SpeedTestResult {
   upload_mbs: number;
   tested_at: number;
 }
+
+export type UpscaleTarget = '1080p' | '1440p' | '4k';
+export type UpscaleProfile = 'fast' | 'cinema' | 'detail';
+export type UpscaleOutputMode = 'alongside' | 'subfolder';
+
+export interface UpscaleWatchFolder {
+  id?: string;
+  path: string;
+  target: UpscaleTarget;
+  profile: UpscaleProfile;
+  recursive: boolean;
+  enabled: boolean;
+  output_mode: UpscaleOutputMode;
+}
+
+export interface UpscaleConfig {
+  enabled: boolean;
+  threads: number;
+  max_temp_c: number;
+  copy_subtitles: boolean;
+  min_free_gb: number;
+  watch_folders: UpscaleWatchFolder[];
+}
+
+export interface UpscaleJob {
+  id: string;
+  source_path: string;
+  source_name: string;
+  output_path: string;
+  output_name: string;
+  target: UpscaleTarget;
+  profile: UpscaleProfile;
+  output_mode: UpscaleOutputMode;
+  origin: 'manual' | 'watch';
+  status: 'queued' | 'running' | 'done' | 'error' | 'cancelled';
+  progress_pct: number;
+  fps: number;
+  speed: string;
+  eta_seconds: number | null;
+  src_res: string;
+  dst_res: string;
+  duration: number;
+  subtitles_copied: number;
+  error: string | null;
+  created_at: number;
+  started_at: number | null;
+  finished_at: number | null;
+}
+
+export interface UpscaleStatus {
+  active_job_id: string | null;
+  thermal_paused: boolean;
+  battery_temp_c: number | null;
+  ffmpeg_available: boolean;
+  jobs: UpscaleJob[];
+  config?: UpscaleConfig;
+}
