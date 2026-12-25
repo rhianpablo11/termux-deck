@@ -362,6 +362,10 @@ def _probe_video_duration(target: Path) -> float:
                 "ffprobe",
                 "-v",
                 "error",
+                "-analyzeduration",
+                "200000",
+                "-probesize",
+                "500000",
                 "-show_entries",
                 "format=duration",
                 "-of",
@@ -386,8 +390,8 @@ def _run_ffmpeg_thumb(src: Path, out_tmp: Path, width: int, is_video: bool) -> b
     vf = f"scale='min({width},iw)':-2"
     attempts = (
         [
-            ["-ss", "1", "-i", str(src), "-vf", vf, "-q:v", "5", "-frames:v", "1"],
-            ["-ss", "0", "-i", str(src), "-vf", vf, "-q:v", "5", "-frames:v", "1"],
+            ["-noaccurate_seek", "-ss", "1", "-i", str(src), "-an", "-sn", "-dn", "-threads", "2", "-vf", vf, "-q:v", "5", "-frames:v", "1"],
+            ["-noaccurate_seek", "-ss", "0", "-i", str(src), "-an", "-sn", "-dn", "-threads", "2", "-vf", vf, "-q:v", "5", "-frames:v", "1"],
         ]
         if is_video
         else [["-i", str(src), "-vf", vf, "-q:v", "4", "-frames:v", "1"]]
@@ -481,7 +485,7 @@ def generate_thumbnail(
 
 
 def _run_ffmpeg_video_strip(
-    src: Path, out_tmp: Path, frames: int = 6, tile_w: int = 320, tile_h: int = 180
+    src: Path, out_tmp: Path, frames: int = 6, tile_w: int = 240, tile_h: int = 136
 ) -> bool:
     duration = _probe_video_duration(src)
     if duration >= 3.0 and frames == 6:
@@ -492,18 +496,25 @@ def _run_ffmpeg_video_strip(
     else:
         timestamps = [float(i) for i in range(frames)]
 
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-threads", "2"]
     filter_parts = []
     inputs_labels = []
     for idx, ts in enumerate(timestamps):
-        cmd += ["-ss", f"{ts:.2f}", "-i", str(src)]
+        cmd += ["-noaccurate_seek", "-ss", f"{ts:.2f}", "-i", str(src)]
         filter_parts.append(
             f"[{idx}:v]scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease,"
             f"pad={tile_w}:{tile_h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[v{idx}]"
         )
         inputs_labels.append(f"[v{idx}]")
     filter_complex = ";".join(filter_parts) + f";{''.join(inputs_labels)}hstack=inputs={len(timestamps)}[out]"
-    cmd += ["-filter_complex", filter_complex, "-map", "[out]", "-frames:v", "1", "-q:v", "5", str(out_tmp)]
+    cmd += [
+        "-filter_complex", filter_complex,
+        "-map", "[out]",
+        "-an", "-sn", "-dn",
+        "-frames:v", "1",
+        "-q:v", "6",
+        str(out_tmp),
+    ]
     try:
         res = subprocess.run(cmd, capture_output=True, timeout=15, check=False)
         if res.returncode == 0 and out_tmp.is_file() and out_tmp.stat().st_size > 0:
@@ -518,8 +529,8 @@ def generate_video_preview_for_path(
     target: Path,
     cache_dir: Path = THUMB_CACHE_DIR,
     frames: int = 6,
-    tile_w: int = 320,
-    tile_h: int = 180,
+    tile_w: int = 240,
+    tile_h: int = 136,
 ) -> Path:
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="Vídeo não encontrado.")
@@ -528,7 +539,7 @@ def generate_video_preview_for_path(
 
     st = target.stat()
     key = hashlib.sha256(
-        f"strip|{target}|{st.st_mtime_ns}|{st.st_size}|{frames}|{tile_w}x{tile_h}".encode("utf-8")
+        f"strip2|{target}|{st.st_mtime_ns}|{st.st_size}|{frames}|{tile_w}x{tile_h}".encode("utf-8")
     ).hexdigest()[:24]
     cache_dir.mkdir(parents=True, exist_ok=True)
     cache_path = cache_dir / f"{key}.jpg"

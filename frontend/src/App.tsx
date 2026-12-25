@@ -27,6 +27,7 @@ import type {
   ServiceFormPayload,
   ServiceItem,
   TelemetryData,
+  VaultStatus,
 } from './lib/types';
 import { DashboardView } from './views/DashboardView';
 
@@ -84,6 +85,7 @@ export default function App() {
   const [tab, setTab] = useState<NavTab>('dashboard');
   const [telemetry, setTelemetry] = useState<TelemetryData | null>(null);
   const [services, setServices] = useState<ServiceItem[]>([]);
+  const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
   const [logDrawerId, setLogDrawerId] = useState<string | null>(null);
   const [filesInitialPath, setFilesInitialPath] = useState<string | null>(null);
@@ -156,9 +158,10 @@ export default function App() {
     auth?.authenticated && (can('dashboard') || can('cinema') || can('services') || can('system'));
   const needsServices =
     auth?.authenticated && (can('dashboard') || can('cinema') || can('services') || can('system'));
+  const canVault = auth?.authenticated && can('vault');
 
   const refreshAll = useCallback(async () => {
-    if (!needsTelemetry && !needsServices) {
+    if (!needsTelemetry && !needsServices && !canVault) {
       setOnline(true);
       return;
     }
@@ -166,6 +169,7 @@ export default function App() {
       const tasks: Promise<unknown>[] = [];
       if (needsTelemetry) tasks.push(api.getTelemetry().then(setTelemetry));
       if (needsServices) tasks.push(api.getServices().then(setServices));
+      if (canVault) tasks.push(api.vaultStatus().then(setVaultStatus).catch(() => {}));
       await Promise.all(tasks);
       setOnline(true);
     } catch (err) {
@@ -177,7 +181,21 @@ export default function App() {
         setOnline(false);
       }
     }
-  }, [needsTelemetry, needsServices, forceRelogin]);
+  }, [needsTelemetry, needsServices, canVault, forceRelogin]);
+
+  const handleLockVault = useCallback(async () => {
+    try {
+      const st = await api.vaultLock();
+      setVaultStatus(st);
+      notify('ok', 'Cofre trancado e chave limpa da memória.');
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        forceRelogin();
+        return;
+      }
+      notify('err', err instanceof Error ? err.message : 'Erro ao trancar o Cofre.');
+    }
+  }, [notify, forceRelogin]);
 
   useEffect(() => {
     refreshAuth();
@@ -277,6 +295,7 @@ export default function App() {
     await api.logout().catch(() => {});
     setTelemetry(null);
     setServices([]);
+    setVaultStatus(null);
     setLogDrawerId(null);
     forceRelogin();
     notify('ok', 'Sessão encerrada.');
@@ -348,6 +367,12 @@ export default function App() {
                   <span>{label}</span>
                   {id === 'cinema' && jellyfin?.status === 'running' && (
                     <span className="ml-auto h-2 w-2 rounded-full bg-emerald-400" />
+                  )}
+                  {id === 'vault' && vaultStatus?.unlocked && (
+                    <span
+                      className="ml-auto h-2 w-2 rounded-full bg-amber-400 animate-pulse"
+                      title="Cofre destrancado"
+                    />
                   )}
                 </button>
               );
@@ -455,6 +480,8 @@ export default function App() {
               onRestart={handleRestart}
               onLogs={(id) => setLogDrawerId(id)}
               onOpenTab={(t) => setTab(t)}
+              vaultStatus={canVault ? vaultStatus : null}
+              onLockVault={handleLockVault}
             />
           )}
           {tab === 'services' && can('services') && (
@@ -554,10 +581,13 @@ export default function App() {
               key={id}
               type="button"
               onClick={() => setTab(id)}
-              className={`flex min-w-[54px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-medium transition ${
+              className={`relative flex min-w-[54px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-medium transition ${
                 active ? 'text-emerald-300 bg-emerald-500/10' : 'text-zinc-500'
               }`}
             >
+              {id === 'vault' && vaultStatus?.unlocked && (
+                <span className="absolute top-1 right-2 h-2 w-2 rounded-full bg-amber-400 animate-pulse" />
+              )}
               <Icon className="h-4 w-4" />
               <span className="truncate">{label}</span>
             </button>

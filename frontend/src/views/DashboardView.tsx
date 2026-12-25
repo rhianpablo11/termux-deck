@@ -1,6 +1,16 @@
-import { BatteryCharging, Cpu, HardDrive, MemoryStick, Thermometer } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  BatteryCharging,
+  Clock,
+  Cpu,
+  HardDrive,
+  Lock,
+  MemoryStick,
+  Thermometer,
+  Unlock,
+} from 'lucide-react';
 import { batteryStatusLabel, formatMb } from '../lib/format';
-import type { NavTab, ServiceItem, TelemetryData } from '../lib/types';
+import type { NavTab, ServiceItem, TelemetryData, VaultStatus } from '../lib/types';
 import { ServiceCard } from '../components/ServiceCard';
 
 interface Props {
@@ -12,6 +22,8 @@ interface Props {
   onRestart: (id: string) => void;
   onLogs: (id: string) => void;
   onOpenTab?: (tab: NavTab) => void;
+  vaultStatus?: VaultStatus | null;
+  onLockVault?: () => Promise<void> | void;
 }
 
 function barColor(percent: number): string {
@@ -29,7 +41,40 @@ export function DashboardView({
   onRestart,
   onLogs,
   onOpenTab,
+  vaultStatus,
+  onLockVault,
 }: Props) {
+  const [vaultRemaining, setVaultRemaining] = useState(0);
+  const [lockingVault, setLockingVault] = useState(false);
+
+  useEffect(() => {
+    if (!vaultStatus?.unlocked) {
+      setVaultRemaining(0);
+      return;
+    }
+    setVaultRemaining(Math.max(0, vaultStatus.expires_in_seconds || 0));
+    const t = setInterval(() => {
+      setVaultRemaining((s) => (s > 0 ? s - 1 : 0));
+    }, 1000);
+    return () => clearInterval(t);
+  }, [vaultStatus?.unlocked, vaultStatus?.expires_in_seconds]);
+
+  const fmtCountdown = (sec: number) => {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}m ${String(s).padStart(2, '0')}s`;
+  };
+
+  const handleLockClick = async () => {
+    if (!onLockVault) return;
+    setLockingVault(true);
+    try {
+      await onLockVault();
+    } finally {
+      setLockingVault(false);
+    }
+  };
+
   const runningCount = services.filter((s) => s.status === 'running').length;
   const cpuPct = telemetry?.cpu.percent ?? 0;
   const memPct = telemetry?.memory.percent ?? 0;
@@ -38,6 +83,54 @@ export function DashboardView({
 
   return (
     <div className="space-y-6">
+      {/* Alerta de Cofre Destrancado */}
+      {vaultStatus?.unlocked && (
+        <div className="glass-card border-amber-500/35 bg-amber-500/[0.08] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/20 border border-amber-400/35">
+              <Unlock className="h-5 w-5 text-amber-300 animate-pulse" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-semibold text-amber-200">
+                  Cofre Seguro está destrancado
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 border border-amber-400/25 px-2 py-0.5 font-mono text-[10px] text-amber-200">
+                  <Clock className="h-3 w-3" />
+                  Auto-trava em {fmtCountdown(vaultRemaining)}
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-zinc-300">
+                {vaultStatus.open_count} item(s) no Espaço Isolado · {vaultStatus.encrypted_count} em AES-256-GCM. Tranque ao terminar de usar.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {onOpenTab && (
+              <button
+                type="button"
+                onClick={() => onOpenTab('vault')}
+                className="btn-secondary py-1.5 px-3 text-xs"
+              >
+                Abrir Cofre
+              </button>
+            )}
+            {onLockVault && (
+              <button
+                type="button"
+                disabled={lockingVault}
+                onClick={handleLockClick}
+                className="btn-danger py-1.5 px-3 text-xs"
+              >
+                <Lock className="h-3.5 w-3.5" />
+                {lockingVault ? 'Trancando...' : 'Trancar agora'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Telemetria */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="glass-card p-5">
