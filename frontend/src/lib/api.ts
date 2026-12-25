@@ -21,9 +21,11 @@ import type {
   TorrentLimits,
   TorrentOverview,
   TorrentSecurityStatus,
+  UpscaleCodec,
   UpscaleConfig,
   UpscaleJob,
   UpscaleOutputMode,
+  UpscalePreviewResult,
   UpscaleProfile,
   UpscaleStatus,
   UpscaleTarget,
@@ -618,9 +620,21 @@ export const api = {
     path: string;
     target: UpscaleTarget;
     profile: UpscaleProfile;
+    codec: UpscaleCodec;
     output_mode: UpscaleOutputMode;
   }) =>
     request<UpscaleJob>('/api/upscaler/enqueue', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  generateUpscalePreview: (body: {
+    path: string;
+    target: UpscaleTarget;
+    profile: UpscaleProfile;
+    codec: UpscaleCodec;
+    start_sec?: number;
+  }) =>
+    request<UpscalePreviewResult>('/api/upscaler/preview', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

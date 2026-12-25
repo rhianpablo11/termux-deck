@@ -50,6 +50,7 @@ import type {
   ServiceItem,
   SpeedTestResult,
   TelemetryData,
+  UpscaleCodec,
   UpscaleConfig,
   UpscaleOutputMode,
   UpscaleProfile,
@@ -196,6 +197,7 @@ export function SystemView({
   const [wfPath, setWfPath] = useState('~/Downloads/media');
   const [wfTarget, setWfTarget] = useState<UpscaleTarget>('1080p');
   const [wfProfile, setWfProfile] = useState<UpscaleProfile>('cinema');
+  const [wfCodec, setWfCodec] = useState<UpscaleCodec>('hevc');
   const [wfOutput, setWfOutput] = useState<UpscaleOutputMode>('alongside');
   const [wfRecursive, setWfRecursive] = useState(true);
   const [wfSuggestions, setWfSuggestions] = useState<string[]>([]);
@@ -301,6 +303,7 @@ export function SystemView({
           path: wfPath.trim(),
           target: wfTarget,
           profile: wfProfile,
+          codec: wfCodec,
           output_mode: wfOutput,
           recursive: wfRecursive,
           enabled: true,
@@ -1866,9 +1869,14 @@ export function SystemView({
                 <strong>Ativar monitoramento automático de pastas</strong> (verifica a cada ~1 min e ignora vídeos já na resolução alvo).
               </span>
             </label>
-            <div className="flex items-center gap-2 text-xs font-mono text-zinc-400 shrink-0">
-              <Flame className={`h-3.5 w-3.5 ${upscaleStatus?.thermal_paused ? 'text-amber-400' : 'text-zinc-500'}`} />
-              <span>
+            <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-zinc-400 shrink-0">
+              {upscaleStatus?.ai_available && (
+                <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-sans text-emerald-300">
+                  IA GPU: {upscaleStatus.ai_device || 'OK'}
+                </span>
+              )}
+              <span className="inline-flex items-center gap-1.5">
+                <Flame className={`h-3.5 w-3.5 ${upscaleStatus?.thermal_paused ? 'text-amber-400' : 'text-zinc-500'}`} />
                 Bateria:{' '}
                 {upscaleStatus?.battery_temp_c !== null && upscaleStatus?.battery_temp_c !== undefined
                   ? `${upscaleStatus.battery_temp_c.toFixed(1)} °C`
@@ -1960,6 +1968,9 @@ export function SystemView({
                           {wf.target.toUpperCase()}
                         </span>
                         <span className="rounded bg-white/[0.06] px-1.5 py-0.5">{wf.profile}</span>
+                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300">
+                          {(wf.codec || 'h264').toUpperCase()}
+                        </span>
                         <span className="rounded bg-white/[0.06] px-1.5 py-0.5">
                           {wf.output_mode === 'subfolder' ? 'Upscaled/' : 'Mesma pasta'}
                         </span>
@@ -2044,11 +2055,23 @@ export function SystemView({
                 <select
                   value={wfProfile}
                   onChange={(e) => setWfProfile(e.target.value as UpscaleProfile)}
-                  className="input-dark py-1.5 text-xs w-36"
+                  className="input-dark py-1.5 text-xs w-40"
                 >
+                  <option value="restore">Restauração SD</option>
                   <option value="fast">Rápido</option>
                   <option value="cinema">Cinema HD+</option>
                   <option value="detail">Máxima Nitidez</option>
+                  {upscaleStatus?.ai_available && (
+                    <option value="ai">IA Neural 2× (GPU)</option>
+                  )}
+                </select>
+                <select
+                  value={wfCodec}
+                  onChange={(e) => setWfCodec(e.target.value as UpscaleCodec)}
+                  className="input-dark py-1.5 text-xs w-32"
+                >
+                  <option value="hevc">HEVC (~50% menor)</option>
+                  <option value="h264">H.264 Universal</option>
                 </select>
                 <select
                   value={wfOutput}

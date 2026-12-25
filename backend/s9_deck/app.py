@@ -96,6 +96,7 @@ from .models import (
     TorrentSecurityRequest,
     UpscaleConfigUpdate,
     UpscaleEnqueueRequest,
+    UpscalePreviewRequest,
     UserCreateRequest,
     UserUpdateRequest,
     VaultChangePasswordRequest,
@@ -129,6 +130,7 @@ _GZIP_SKIP_PREFIXES = (
     "/api/vault/open/thumb",
     "/api/vault/open/video-preview",
     "/api/vault/encrypted/file",
+    "/api/upscaler/preview/",
     "/api/system/speedtest",
 )
 
@@ -1578,8 +1580,41 @@ def api_upscaler_enqueue(
         target_path,
         target=body.target,
         profile=body.profile,
+        codec=body.codec,
         output_mode=body.output_mode,
         origin="manual",
+    )
+
+
+@app.post("/api/upscaler/preview")
+def api_upscaler_preview(
+    body: UpscalePreviewRequest,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root_str = _user_files_access(user)
+    target_path = _resolve_path(body.path, scope=scope, custom_root=root_str)
+    return upscaler.generate_preview(
+        target_path,
+        target=body.target,
+        profile=body.profile,
+        codec=body.codec,
+        start_sec=body.start_sec,
+    )
+
+
+@app.get("/api/upscaler/preview/{preview_id}/{side}")
+def api_upscaler_preview_file(
+    preview_id: str,
+    side: str,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+):
+    meta, vid_file = upscaler.get_preview_meta_and_file(preview_id, side)
+    if not _upscale_path_in_scope(str(meta.get("source_path") or ""), user):
+        raise HTTPException(status_code=403, detail="Sem permissão para acessar esta prévia.")
+    return FastFileResponse(
+        str(vid_file),
+        media_type="video/mp4",
+        headers={"Cache-Control": "private, max-age=600"},
     )
 
 

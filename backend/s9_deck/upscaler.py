@@ -4,6 +4,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -18,6 +19,10 @@ from .telemetry import _get_battery_info
 
 UPSCALE_CONFIG_FILE = DECK_DIR / "upscale_config.json"
 UPSCALE_JOBS_FILE = DECK_DIR / "upscale_jobs.json"
+UPSCALE_PREVIEW_DIR = (DECK_DIR / "cache" / "upscale_previews").resolve()
+AI_MODEL_DIR = DECK_DIR / "models" / "upscaler"
+AI_MODEL_PARAM = AI_MODEL_DIR / "realesr-animevideov3-x2.param"
+AI_MODEL_BIN = AI_MODEL_DIR / "realesr-animevideov3-x2.bin"
 
 VIDEO_EXTENSIONS = {
     ".mp4",
@@ -34,6 +39,7 @@ SUBTITLE_EXTENSIONS = {".srt", ".vtt", ".ass", ".ssa"}
 
 UPSCALED_TAG_RE = re.compile(r"\[(?:1080p|1440p|4K)-HD\+\]", re.IGNORECASE)
 _TEMP_MARKER = ".upscale.tmp."
+_SAFE_PREVIEW_ID_RE = re.compile(r"^[a-f0-9]{12}$")
 
 TARGET_SPECS: Dict[str, Dict[str, Any]] = {
     "1080p": {
@@ -41,47 +47,78 @@ TARGET_SPECS: Dict[str, Dict[str, Any]] = {
         "max_h": 1080,
         "tag": "[1080p-HD+]",
         "label": "Full HD 1080p",
+        "abs_ceil_h264": 5500,
+        "rel_mult": 2.4,
+        "floor_h264": 1100,
     },
     "1440p": {
         "max_w": 2560,
         "max_h": 1440,
         "tag": "[1440p-HD+]",
         "label": "2K 1440p",
+        "abs_ceil_h264": 9000,
+        "rel_mult": 3.2,
+        "floor_h264": 1800,
     },
     "4k": {
         "max_w": 3840,
         "max_h": 2160,
         "tag": "[4K-HD+]",
         "label": "4K 2160p",
+        "abs_ceil_h264": 15000,
+        "rel_mult": 4.2,
+        "floor_h264": 3200,
     },
 }
 
 PROFILE_SPECS: Dict[str, Dict[str, Any]] = {
+    "restore": {
+        "label": "Restauração SD",
+        "preset": "veryfast",
+        "crf_h264": 23,
+        "crf_hevc": 25,
+        "vf": (
+            "deblock=filter=strong:block=4,"
+            "hqdn3d=3.0:2.2:6.0:4.5,"
+            "scale={w}:{h}:flags=lanczos+accurate_rnd,"
+            "cas=0.22,format=yuv420p"
+        ),
+    },
     "fast": {
         "label": "Rápido",
         "preset": "superfast",
-        "crf": 21,
-        "vf": "scale={w}:{h}:flags=lanczos,cas=0.30,format=yuv420p",
+        "crf_h264": 23,
+        "crf_hevc": 26,
+        "vf": "scale={w}:{h}:flags=lanczos,cas=0.25,format=yuv420p",
     },
     "cinema": {
         "label": "Cinema HD+",
         "preset": "veryfast",
-        "crf": 19,
+        "crf_h264": 22,
+        "crf_hevc": 24,
         "vf": (
             "hqdn3d=1.2:1.0:3.0:2.5,"
             "scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int,"
-            "cas=0.38,format=yuv420p"
+            "cas=0.32,format=yuv420p"
         ),
     },
     "detail": {
         "label": "Máxima Nitidez",
         "preset": "fast",
-        "crf": 18,
+        "crf_h264": 21,
+        "crf_hevc": 23,
         "vf": (
             "hqdn3d=1.8:1.4:4.0:3.0,"
             "scale={w}:{h}:flags=spline+accurate_rnd+full_chroma_int,"
-            "cas=0.45,unsharp=3:3:0.35:3:3:0.0,format=yuv420p"
+            "cas=0.38,unsharp=3:3:0.25:3:3:0.0,format=yuv420p"
         ),
+    },
+    "ai": {
+        "label": "IA Neural 2×",
+        "preset": "veryfast",
+        "crf_h264": 22,
+        "crf_hevc": 24,
+        "vf": "",
     },
 }
 
@@ -95,7 +132,10 @@ DEFAULT_UPSCALE_CONFIG: Dict[str, Any] = {
 }
 
 _MAX_JOBS_KEPT = 60
+_MAX_PREVIEWS_KEPT = 5
+_PREVIEW_TTL_SEC = 20 * 60
 _LOCK = threading.RLock()
+_PREVIEW_LOCK = threading.Lock()
 _WAKE_EVENT = threading.Event()
 _WORKER_STARTED = False
 _ACTIVE_PROC: Optional[subprocess.Popen] = None
@@ -103,7 +143,52 @@ _ACTIVE_JOB_ID: Optional[str] = None
 _THERMAL_PAUSED = False
 _CONFIG_CACHE: Optional[Dict[str, Any]] = None
 _JOBS_CACHE: Optional[List[Dict[str, Any]]] = None
+_AI_INFO_CACHE: Optional[Dict[str, Any]] = None
 _ALREADY_TARGET_CACHE: Dict[Tuple[str, float, str], bool] = {}
+
+
+def ai_info() -> Dict[str, Any]:
+    global _AI_INFO_CACHE
+    if _AI_INFO_CACHE is not None:
+        return dict(_AI_INFO_CACHE)
+    available = False
+    device = ""
+    vulkan = False
+    if AI_MODEL_PARAM.is_file() and AI_MODEL_BIN.is_file():
+        probe_code = (
+            "import json, ncnn, cv2, numpy\n"
+            "name='CPU NEON'; vk=False\n"
+            "try:\n"
+            "  n=ncnn.get_gpu_count()\n"
+            "  for i in range(n):\n"
+            "    d=str(ncnn.get_gpu_info(i).device_name() or '')\n"
+            "    if d and 'llvmpipe' not in d.lower() and 'swiftshader' not in d.lower():\n"
+            "      name=d; vk=True; break\n"
+            "except Exception: pass\n"
+            "print(json.dumps({'ok':True,'device':name,'vulkan':vk}))\n"
+        )
+        try:
+            res = subprocess.run(
+                [sys.executable, "-c", probe_code],
+                capture_output=True,
+                text=True,
+                timeout=8.0,
+                check=False,
+            )
+            if res.returncode == 0:
+                for line in reversed((res.stdout or "").splitlines()):
+                    line = line.strip()
+                    if line.startswith("{"):
+                        data = json.loads(line)
+                        if data.get("ok"):
+                            available = True
+                            device = str(data.get("device") or "CPU NEON")
+                            vulkan = bool(data.get("vulkan"))
+                            break
+        except Exception:
+            pass
+    _AI_INFO_CACHE = {"available": available, "device": device, "vulkan": vulkan}
+    return dict(_AI_INFO_CACHE)
 
 
 def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
@@ -140,6 +225,9 @@ def _normalize_watch_folder(item: Any) -> Optional[Dict[str, Any]]:
     profile = str(item.get("profile") or "cinema").lower()
     if profile not in PROFILE_SPECS:
         profile = "cinema"
+    codec = str(item.get("codec") or "h264").lower()
+    if codec not in ("h264", "hevc"):
+        codec = "h264"
     output_mode = str(item.get("output_mode") or "alongside").lower()
     if output_mode not in ("alongside", "subfolder"):
         output_mode = "alongside"
@@ -149,6 +237,7 @@ def _normalize_watch_folder(item: Any) -> Optional[Dict[str, Any]]:
         "path": str(p),
         "target": target,
         "profile": profile,
+        "codec": codec,
         "recursive": bool(item.get("recursive", True)),
         "enabled": bool(item.get("enabled", True)),
         "output_mode": output_mode,
@@ -236,6 +325,26 @@ def _save_jobs_unlocked() -> None:
     save_json_atomic(UPSCALE_JOBS_FILE, jobs, mode=0o600)
 
 
+def _parse_fps(rate_str: str) -> float:
+    s = (rate_str or "").strip()
+    if not s or s == "0/0":
+        return 24.0
+    if "/" in s:
+        num_s, den_s = s.split("/", 1)
+        try:
+            num, den = float(num_s), float(den_s)
+            if den > 0 and num > 0:
+                val = num / den
+                return val if 1.0 <= val <= 120.0 else 24.0
+        except ValueError:
+            return 24.0
+    try:
+        val = float(s)
+        return val if 1.0 <= val <= 120.0 else 24.0
+    except ValueError:
+        return 24.0
+
+
 def probe_video(path: Path) -> Dict[str, Any]:
     if not shutil.which("ffprobe"):
         raise HTTPException(status_code=500, detail="ffprobe não encontrado no servidor.")
@@ -244,7 +353,7 @@ def probe_video(path: Path) -> Dict[str, Any]:
         "-v",
         "error",
         "-show_entries",
-        "format=duration:stream=codec_type,codec_name,width,height",
+        "format=duration,bit_rate,size:stream=codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,bit_rate",
         "-of",
         "json",
         str(path),
@@ -264,20 +373,40 @@ def probe_video(path: Path) -> Dict[str, Any]:
     src_h = 0
     video_codec = ""
     audio_codec = ""
+    fps = 24.0
+    v_bitrate = 0
     for st in data.get("streams") or []:
         ctype = st.get("codec_type")
         if ctype == "video" and not src_w:
             src_w = int(st.get("width") or 0)
             src_h = int(st.get("height") or 0)
             video_codec = str(st.get("codec_name") or "")
+            fps = _parse_fps(st.get("avg_frame_rate") or st.get("r_frame_rate") or "")
+            try:
+                v_bitrate = int(st.get("bit_rate") or 0)
+            except (TypeError, ValueError):
+                v_bitrate = 0
         elif ctype == "audio" and not audio_codec:
             audio_codec = str(st.get("codec_name") or "")
 
-    duration = 0.0
+    fmt = data.get("format") or {}
     try:
-        duration = float((data.get("format") or {}).get("duration") or 0.0)
+        duration = float(fmt.get("duration") or 0.0)
     except (TypeError, ValueError):
         duration = 0.0
+    try:
+        file_size = int(fmt.get("size") or path.stat().st_size)
+    except (TypeError, ValueError, OSError):
+        file_size = 0
+    if v_bitrate <= 0:
+        try:
+            fmt_br = int(fmt.get("bit_rate") or 0)
+        except (TypeError, ValueError):
+            fmt_br = 0
+        if fmt_br > 0:
+            v_bitrate = fmt_br
+        elif duration > 0 and file_size > 0:
+            v_bitrate = int((file_size * 8) / duration)
 
     if src_w <= 0 or src_h <= 0:
         raise HTTPException(status_code=400, detail="O arquivo não contém uma faixa de vídeo válida.")
@@ -286,8 +415,11 @@ def probe_video(path: Path) -> Dict[str, Any]:
         "width": src_w,
         "height": src_h,
         "duration": duration,
+        "fps": round(fps, 3),
         "video_codec": video_codec,
         "audio_codec": audio_codec,
+        "file_size": file_size,
+        "bitrate_kbps": max(0, v_bitrate // 1000),
     }
 
 
@@ -310,6 +442,65 @@ def compute_target_dims(src_w: int, src_h: int, target: str) -> Dict[str, Any]:
         "scale": round(scale, 3),
         "already_target": already_target,
     }
+
+
+def _compute_encode_params(
+    codec: str, profile: str, target: str, src_bitrate_kbps: int
+) -> Dict[str, Any]:
+    t_spec = TARGET_SPECS[target]
+    p_spec = PROFILE_SPECS[profile]
+    is_hevc = codec == "hevc"
+    crf = int(p_spec["crf_hevc"] if is_hevc else p_spec["crf_h264"])
+    abs_ceil = int(t_spec["abs_ceil_h264"] * (0.65 if is_hevc else 1.0))
+    floor_kbps = int(t_spec["floor_h264"] * (0.70 if is_hevc else 1.0))
+    rel_mult = float(t_spec["rel_mult"]) * (0.70 if is_hevc else 1.0)
+    if src_bitrate_kbps > 0:
+        est = int(src_bitrate_kbps * rel_mult)
+        maxrate = max(floor_kbps, min(abs_ceil, est))
+    else:
+        maxrate = abs_ceil
+    return {"crf": crf, "maxrate_kbps": maxrate}
+
+
+def _validate_request_combo(
+    info: Dict[str, Any], dims: Dict[str, Any], target: str, profile: str, codec: str
+) -> None:
+    if target not in TARGET_SPECS:
+        raise HTTPException(status_code=400, detail="Resolução alvo inválida (use 1080p, 1440p ou 4k).")
+    if profile not in PROFILE_SPECS:
+        raise HTTPException(status_code=400, detail="Perfil inválido.")
+    if codec not in ("h264", "hevc"):
+        raise HTTPException(status_code=400, detail="Codec inválido (use h264 ou hevc).")
+    if dims["already_target"]:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Este vídeo já está em {info['width']}×{info['height']} "
+                f"(igual ou acima de {TARGET_SPECS[target]['label']})."
+            ),
+        )
+    if profile != "ai" and max(info["width"], info["height"]) <= 900 and target == "4k":
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Vídeos SD (≤480p) para 4K via DSP desperdiçam espaço sem criar detalhes reais. "
+                "Escolha Full HD 1080p (ex.: Restauração SD) ou o perfil IA Neural 2×."
+            ),
+        )
+    if profile == "ai":
+        if not ai_info()["available"]:
+            raise HTTPException(
+                status_code=400,
+                detail="IA Neural (NCNN/Real-ESRGAN) não está disponível neste aparelho.",
+            )
+        if dims["scale"] > 2.6:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "O modelo IA 2× entrega o melhor resultado dobrando a resolução "
+                    "(ex.: 480p → 1080p ou 720p → 1440p). Escolha um alvo menor."
+                ),
+            )
 
 
 def _build_output_paths(
@@ -363,6 +554,127 @@ def _current_temp_c() -> Optional[float]:
         return None
 
 
+def _build_ffmpeg_dsp_cmd(
+    src: Path,
+    dst_path: Path,
+    dst_w: int,
+    dst_h: int,
+    profile: str,
+    codec: str,
+    crf: int,
+    maxrate_kbps: int,
+    threads: int,
+    audio_codec: str,
+    start_sec: float = 0.0,
+    clip_sec: float = 0.0,
+) -> List[str]:
+    profile_spec = PROFILE_SPECS.get(profile, PROFILE_SPECS["cinema"])
+    vf = profile_spec["vf"].format(w=dst_w, h=dst_h)
+    cmd = ["ffmpeg", "-y", "-hide_banner"]
+    if start_sec > 0:
+        cmd += ["-ss", f"{start_sec:.3f}"]
+    cmd += ["-i", str(src)]
+    if clip_sec > 0:
+        cmd += ["-t", f"{clip_sec:.3f}"]
+    cmd += ["-map", "0:v:0", "-map", "0:a:0?", "-vf", vf]
+
+    if codec == "hevc":
+        cmd += [
+            "-c:v",
+            "libx265",
+            "-preset",
+            profile_spec["preset"],
+            "-crf",
+            str(crf),
+            "-tag:v",
+            "hvc1",
+            "-x265-params",
+            (
+                f"log-level=error:pools={threads}:"
+                f"vbv-maxrate={maxrate_kbps}:vbv-bufsize={maxrate_kbps * 2}"
+            ),
+        ]
+    else:
+        cmd += [
+            "-c:v",
+            "libx264",
+            "-preset",
+            profile_spec["preset"],
+            "-crf",
+            str(crf),
+            "-maxrate",
+            f"{maxrate_kbps}k",
+            "-bufsize",
+            f"{maxrate_kbps * 2}k",
+            "-threads",
+            str(threads),
+        ]
+
+    if audio_codec.lower() == "aac":
+        cmd += ["-c:a", "copy"]
+    else:
+        cmd += ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
+
+    cmd += ["-movflags", "+faststart", "-progress", "pipe:1", "-nostats", str(dst_path)]
+    return cmd
+
+
+def _build_ai_worker_cmd(
+    src: Path,
+    dst_path: Path,
+    src_w: int,
+    src_h: int,
+    dst_w: int,
+    dst_h: int,
+    fps: float,
+    duration: float,
+    codec: str,
+    crf: int,
+    maxrate_kbps: int,
+    threads: int,
+    audio_codec: str,
+    start_sec: float = 0.0,
+    clip_sec: float = 0.0,
+) -> List[str]:
+    backend_dir = str(Path(__file__).resolve().parent.parent)
+    cmd = [
+        sys.executable,
+        "-m",
+        "s9_deck.ai_upscale_worker",
+        "--input",
+        str(src),
+        "--output",
+        str(dst_path),
+        "--src-w",
+        str(src_w),
+        "--src-h",
+        str(src_h),
+        "--dst-w",
+        str(dst_w),
+        "--dst-h",
+        str(dst_h),
+        "--fps",
+        f"{fps:.4f}",
+        "--duration",
+        f"{clip_sec if clip_sec > 0 else duration:.3f}",
+        "--start",
+        f"{start_sec:.3f}",
+        "--codec",
+        codec,
+        "--crf",
+        str(crf),
+        "--maxrate",
+        str(maxrate_kbps),
+        "--threads",
+        str(threads),
+    ]
+    if audio_codec.lower() == "aac":
+        cmd.append("--audio-copy")
+    elif not audio_codec:
+        cmd.append("--no-audio")
+    return cmd
+
+
 def _public_job(job: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": job["id"],
@@ -372,6 +684,7 @@ def _public_job(job: Dict[str, Any]) -> Dict[str, Any]:
         "output_name": job["output_name"],
         "target": job["target"],
         "profile": job["profile"],
+        "codec": job.get("codec", "h264"),
         "output_mode": job["output_mode"],
         "origin": job.get("origin", "manual"),
         "status": job["status"],
@@ -391,6 +704,7 @@ def _public_job(job: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def get_status(include_config: bool = True) -> Dict[str, Any]:
+    ai = ai_info()
     with _LOCK:
         jobs = [_public_job(j) for j in reversed(_load_jobs_unlocked())]
         active_job_id = _ACTIVE_JOB_ID
@@ -400,6 +714,8 @@ def get_status(include_config: bool = True) -> Dict[str, Any]:
         "thermal_paused": thermal_paused,
         "battery_temp_c": _current_temp_c(),
         "ffmpeg_available": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
+        "ai_available": ai["available"],
+        "ai_device": ai["device"],
         "jobs": jobs,
     }
     if include_config:
@@ -407,10 +723,232 @@ def get_status(include_config: bool = True) -> Dict[str, Any]:
     return resp
 
 
+def _cleanup_old_previews() -> None:
+    if not UPSCALE_PREVIEW_DIR.is_dir():
+        return
+    now = time.time()
+    dirs: List[Tuple[float, Path]] = []
+    for d in UPSCALE_PREVIEW_DIR.iterdir():
+        if not d.is_dir():
+            continue
+        try:
+            mt = d.stat().st_mtime
+        except OSError:
+            continue
+        if (now - mt) > _PREVIEW_TTL_SEC:
+            shutil.rmtree(d, ignore_errors=True)
+        else:
+            dirs.append((mt, d))
+    dirs.sort(reverse=True)
+    for _, old_dir in dirs[_MAX_PREVIEWS_KEPT:]:
+        shutil.rmtree(old_dir, ignore_errors=True)
+
+
+def generate_preview(
+    source_path: Path,
+    target: str = "1080p",
+    profile: str = "cinema",
+    codec: str = "h264",
+    start_sec: Optional[float] = None,
+) -> Dict[str, Any]:
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        raise HTTPException(status_code=500, detail="ffmpeg/ffprobe não está instalado no servidor.")
+    src = source_path.resolve()
+    if _is_forbidden(src) or not src.is_file():
+        raise HTTPException(status_code=403, detail="Arquivo inválido ou bloqueado.")
+    if src.suffix.lower() not in VIDEO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Formato de arquivo não suportado.")
+
+    target = (target or "1080p").lower()
+    profile = (profile or "cinema").lower()
+    codec = (codec or "h264").lower()
+    info = probe_video(src)
+    dims = compute_target_dims(info["width"], info["height"], target)
+    _validate_request_combo(info, dims, target, profile, codec)
+
+    dur = float(info["duration"] or 0.0)
+    want_clip = 3.0 if profile == "ai" else 5.0
+    clip_sec = min(want_clip, dur) if dur > 0.5 else want_clip
+    if start_sec is None:
+        st = max(0.0, (dur * 0.25) if dur > clip_sec + 1.0 else 0.0)
+    else:
+        st = max(0.0, min(float(start_sec), max(0.0, dur - clip_sec)))
+
+    enc = _compute_encode_params(codec, profile, target, info["bitrate_kbps"])
+    cfg = load_config()
+    threads = int(cfg["threads"])
+
+    with _PREVIEW_LOCK:
+        UPSCALE_PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+        _cleanup_old_previews()
+        preview_id = uuid.uuid4().hex[:12]
+        pdir = UPSCALE_PREVIEW_DIR / preview_id
+        pdir.mkdir(parents=True, exist_ok=True)
+        orig_out = pdir / "orig.mp4"
+        up_out = pdir / "up.mp4"
+
+        def _lower_prio() -> None:
+            try:
+                os.nice(12)
+            except Exception:
+                pass
+
+        # Original preview (fast H.264 universal playback)
+        orig_cmd = [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            f"{st:.3f}",
+            "-i",
+            str(src),
+            "-t",
+            f"{clip_sec:.3f}",
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-ac",
+            "2",
+            "-movflags",
+            "+faststart",
+            str(orig_out),
+        ]
+        subprocess.run(orig_cmd, timeout=45.0, check=False, preexec_fn=_lower_prio)
+
+        t0 = time.monotonic()
+        if profile == "ai":
+            up_cmd = _build_ai_worker_cmd(
+                src,
+                up_out,
+                info["width"],
+                info["height"],
+                dims["dst_w"],
+                dims["dst_h"],
+                info["fps"],
+                dur,
+                codec,
+                enc["crf"],
+                enc["maxrate_kbps"],
+                threads,
+                info["audio_codec"],
+                start_sec=st,
+                clip_sec=clip_sec,
+            )
+            env = os.environ.copy()
+            backend_dir = str(Path(__file__).resolve().parent.parent)
+            env["PYTHONPATH"] = backend_dir + (
+                ":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
+            )
+            res = subprocess.run(
+                up_cmd,
+                capture_output=True,
+                text=True,
+                timeout=240.0,
+                check=False,
+                env=env,
+                preexec_fn=_lower_prio,
+            )
+        else:
+            up_cmd = _build_ffmpeg_dsp_cmd(
+                src,
+                up_out,
+                dims["dst_w"],
+                dims["dst_h"],
+                profile,
+                codec,
+                enc["crf"],
+                enc["maxrate_kbps"],
+                threads,
+                info["audio_codec"],
+                start_sec=st,
+                clip_sec=clip_sec,
+            )
+            res = subprocess.run(
+                up_cmd,
+                capture_output=True,
+                text=True,
+                timeout=120.0,
+                check=False,
+                preexec_fn=_lower_prio,
+            )
+        elapsed = max(0.1, time.monotonic() - t0)
+
+        if res.returncode != 0 or not up_out.is_file() or not orig_out.is_file():
+            shutil.rmtree(pdir, ignore_errors=True)
+            raise HTTPException(
+                status_code=500, detail="Falha ao gerar prévia comparativa do vídeo."
+            )
+
+        clip_orig_bytes = orig_out.stat().st_size
+        clip_up_bytes = up_out.stat().st_size
+        ratio = (dur / clip_sec) if (dur > 0 and clip_sec > 0) else 1.0
+        est_output_bytes = int(clip_up_bytes * ratio)
+        est_total_seconds = int(elapsed * ratio)
+
+        meta = {
+            "preview_id": preview_id,
+            "source_path": str(src),
+            "created_at": time.time(),
+        }
+        save_json_atomic(pdir / "meta.json", meta, mode=0o600)
+
+        return {
+            "preview_id": preview_id,
+            "orig_url": f"/api/upscaler/preview/{preview_id}/orig",
+            "up_url": f"/api/upscaler/preview/{preview_id}/up",
+            "clip_seconds": round(clip_sec, 1),
+            "start_seconds": round(st, 1),
+            "elapsed_seconds": round(elapsed, 1),
+            "orig_res": f"{info['width']}×{info['height']}",
+            "dst_res": f"{dims['dst_w']}×{dims['dst_h']}",
+            "src_size_bytes": info["file_size"],
+            "clip_orig_bytes": clip_orig_bytes,
+            "clip_up_bytes": clip_up_bytes,
+            "est_output_bytes": est_output_bytes,
+            "est_total_seconds": est_total_seconds,
+            "maxrate_kbps": enc["maxrate_kbps"],
+            "codec": codec,
+            "profile": profile,
+            "target": target,
+        }
+
+
+def get_preview_meta_and_file(preview_id: str, side: str) -> Tuple[Dict[str, Any], Path]:
+    if not _SAFE_PREVIEW_ID_RE.match(preview_id or "") or side not in ("orig", "up"):
+        raise HTTPException(status_code=400, detail="Prévia inválida.")
+    pdir = (UPSCALE_PREVIEW_DIR / preview_id).resolve()
+    try:
+        pdir.relative_to(UPSCALE_PREVIEW_DIR)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="Acesso bloqueado.")
+    meta_file = pdir / "meta.json"
+    vid_file = pdir / f"{side}.mp4"
+    if not meta_file.is_file() or not vid_file.is_file():
+        raise HTTPException(status_code=404, detail="Prévia expirada ou não encontrada.")
+    meta = load_json(meta_file, {})
+    return meta, vid_file
+
+
 def enqueue_job(
     source_path: Path,
     target: str = "1080p",
     profile: str = "cinema",
+    codec: str = "h264",
     output_mode: str = "alongside",
     origin: str = "manual",
 ) -> Dict[str, Any]:
@@ -426,25 +964,16 @@ def enqueue_job(
         raise HTTPException(status_code=400, detail="Formato de arquivo não suportado para upscaling.")
 
     target = (target or "1080p").lower()
-    if target not in TARGET_SPECS:
-        raise HTTPException(status_code=400, detail="Resolução alvo inválida (use 1080p, 1440p ou 4k).")
     profile = (profile or "cinema").lower()
-    if profile not in PROFILE_SPECS:
-        raise HTTPException(status_code=400, detail="Perfil inválido (use fast, cinema ou detail).")
+    codec = (codec or "h264").lower()
     output_mode = (output_mode or "alongside").lower()
     if output_mode not in ("alongside", "subfolder"):
         raise HTTPException(status_code=400, detail="Destino inválido (use alongside ou subfolder).")
 
     info = probe_video(src)
     dims = compute_target_dims(info["width"], info["height"], target)
-    if dims["already_target"]:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Este vídeo já está em {info['width']}×{info['height']} "
-                f"(igual ou acima de {TARGET_SPECS[target]['label']})."
-            ),
-        )
+    _validate_request_combo(info, dims, target, profile, codec)
+    enc = _compute_encode_params(codec, profile, target, info["bitrate_kbps"])
 
     output_path, tmp_path = _build_output_paths(
         src, target, output_mode, allow_suffix=(origin == "manual")
@@ -472,6 +1001,9 @@ def enqueue_job(
             "tmp_path": str(tmp_path),
             "target": target,
             "profile": profile,
+            "codec": codec,
+            "crf": enc["crf"],
+            "maxrate_kbps": enc["maxrate_kbps"],
             "output_mode": output_mode,
             "origin": origin,
             "status": "queued",
@@ -485,6 +1017,7 @@ def enqueue_job(
             "dst_h": dims["dst_h"],
             "src_res": f"{info['width']}×{info['height']}",
             "dst_res": f"{dims['dst_w']}×{dims['dst_h']}",
+            "src_fps": info["fps"],
             "duration": info["duration"],
             "audio_codec": info["audio_codec"],
             "subtitles_copied": 0,
@@ -633,39 +1166,48 @@ def _run_job(job: Dict[str, Any]) -> None:
             _save_jobs_unlocked()
         return
 
-    profile_spec = PROFILE_SPECS.get(job["profile"], PROFILE_SPECS["cinema"])
-    vf = profile_spec["vf"].format(w=job["dst_w"], h=job["dst_h"])
-    audio_codec = str(job.get("audio_codec") or "").lower()
-    audio_args = ["-c:a", "copy"] if audio_codec == "aac" else ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
+    codec = job.get("codec", "h264")
+    profile = job.get("profile", "cinema")
+    enc_fallback = _compute_encode_params(codec, profile, job["target"], 0)
+    crf = int(job.get("crf") or enc_fallback["crf"])
+    maxrate_kbps = int(job.get("maxrate_kbps") or enc_fallback["maxrate_kbps"])
+    audio_codec = str(job.get("audio_codec") or "")
+    src_fps = float(job.get("src_fps") or 24.0)
+    duration = float(job.get("duration") or 0.0)
+    is_ai = profile == "ai"
 
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-hide_banner",
-        "-i",
-        str(src),
-        "-map",
-        "0:v:0",
-        "-map",
-        "0:a:0?",
-        "-vf",
-        vf,
-        "-c:v",
-        "libx264",
-        "-preset",
-        profile_spec["preset"],
-        "-crf",
-        str(profile_spec["crf"]),
-        "-threads",
-        str(cfg["threads"]),
-        *audio_args,
-        "-movflags",
-        "+faststart",
-        "-progress",
-        "pipe:1",
-        "-nostats",
-        str(tmp_path),
-    ]
+    env = os.environ.copy()
+    if is_ai:
+        backend_dir = str(Path(__file__).resolve().parent.parent)
+        env["PYTHONPATH"] = backend_dir + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        cmd = _build_ai_worker_cmd(
+            src,
+            tmp_path,
+            int(job["src_w"]),
+            int(job["src_h"]),
+            int(job["dst_w"]),
+            int(job["dst_h"]),
+            src_fps,
+            duration,
+            codec,
+            crf,
+            maxrate_kbps,
+            int(cfg["threads"]),
+            audio_codec,
+        )
+    else:
+        cmd = _build_ffmpeg_dsp_cmd(
+            src,
+            tmp_path,
+            int(job["dst_w"]),
+            int(job["dst_h"]),
+            profile,
+            codec,
+            crf,
+            maxrate_kbps,
+            int(cfg["threads"]),
+            audio_codec,
+        )
 
     _cleanup_tmp(str(tmp_path))
 
@@ -693,7 +1235,6 @@ def _run_job(job: Dict[str, Any]) -> None:
     requeued_thermal = False
     cancelled = False
     last_temp_check = time.monotonic()
-    duration = float(job.get("duration") or 0.0)
     crit_temp = float(cfg["max_temp_c"]) + 4.0
 
     try:
@@ -703,6 +1244,7 @@ def _run_job(job: Dict[str, Any]) -> None:
             stderr=subprocess.DEVNULL,
             text=True,
             bufsize=1,
+            env=env,
             preexec_fn=_lower_prio,
         )
         with _LOCK:
@@ -711,29 +1253,47 @@ def _run_job(job: Dict[str, Any]) -> None:
         assert proc.stdout is not None
         for raw_line in proc.stdout:
             line = raw_line.strip()
-            if not line or "=" not in line:
+            if not line:
                 continue
-            key, val = line.split("=", 1)
-            if key == "out_time_us" and duration > 0:
-                try:
-                    cur_s = max(0.0, int(val) / 1_000_000.0)
-                    pct = min(99.5, (cur_s / duration) * 100.0)
+            if is_ai and line.startswith("PROGRESS "):
+                parts = line.split()
+                if len(parts) >= 4:
+                    try:
+                        done_f = int(parts[1])
+                        total_f = max(1, int(parts[2]))
+                        cur_fps = float(parts[3])
+                        pct = min(99.5, (done_f / total_f) * 100.0)
+                        sp = cur_fps / src_fps if src_fps > 0 else 0.0
+                        eta = int((total_f - done_f) / cur_fps) if cur_fps > 0 and total_f > done_f else None
+                        with _LOCK:
+                            job["progress_pct"] = pct
+                            job["fps"] = cur_fps
+                            job["speed"] = f"{sp:.2f}x"
+                            job["eta_seconds"] = eta
+                    except ValueError:
+                        pass
+            elif "=" in line:
+                key, val = line.split("=", 1)
+                if key == "out_time_us" and duration > 0:
+                    try:
+                        cur_s = max(0.0, int(val) / 1_000_000.0)
+                        pct = min(99.5, (cur_s / duration) * 100.0)
+                        with _LOCK:
+                            job["progress_pct"] = pct
+                            sp_ratio = _parse_speed_ratio(job.get("speed", ""))
+                            if sp_ratio and duration > cur_s:
+                                job["eta_seconds"] = int((duration - cur_s) / sp_ratio)
+                    except ValueError:
+                        pass
+                elif key == "fps":
+                    try:
+                        with _LOCK:
+                            job["fps"] = float(val)
+                    except ValueError:
+                        pass
+                elif key == "speed":
                     with _LOCK:
-                        job["progress_pct"] = pct
-                        sp_ratio = _parse_speed_ratio(job.get("speed", ""))
-                        if sp_ratio and duration > cur_s:
-                            job["eta_seconds"] = int((duration - cur_s) / sp_ratio)
-                except ValueError:
-                    pass
-            elif key == "fps":
-                try:
-                    with _LOCK:
-                        job["fps"] = float(val)
-                except ValueError:
-                    pass
-            elif key == "speed":
-                with _LOCK:
-                    job["speed"] = val.strip()
+                        job["speed"] = val.strip()
 
             now = time.monotonic()
             if now - last_temp_check >= 20.0:
@@ -757,7 +1317,7 @@ def _run_job(job: Dict[str, Any]) -> None:
                     break
 
         try:
-            rc = proc.wait(timeout=4.0)
+            rc = proc.wait(timeout=6.0)
         except subprocess.TimeoutExpired:
             proc.kill()
             rc = proc.wait(timeout=3.0)
@@ -771,7 +1331,7 @@ def _run_job(job: Dict[str, Any]) -> None:
             _ACTIVE_PROC = None
             _ACTIVE_JOB_ID = None
             job["status"] = "error"
-            job["error"] = f"Falha ao executar ffmpeg: {exc}"
+            job["error"] = f"Falha ao executar upscaling: {exc}"
             job["eta_seconds"] = None
             job["finished_at"] = time.time()
             _save_jobs_unlocked()
@@ -832,7 +1392,7 @@ def _run_job(job: Dict[str, Any]) -> None:
         with _LOCK:
             job["status"] = "error"
             job["eta_seconds"] = None
-            job["error"] = f"ffmpeg encerrou com código {rc}."
+            job["error"] = f"Processo encerrou com código {rc}."
             job["finished_at"] = time.time()
             _save_jobs_unlocked()
 
@@ -933,6 +1493,7 @@ def scan_watch_folders(force: bool = False) -> Dict[str, int]:
             continue
         target = wf["target"]
         profile = wf["profile"]
+        codec = wf.get("codec", "h264")
         output_mode = wf["output_mode"]
         recursive = bool(wf.get("recursive", True))
 
@@ -991,6 +1552,7 @@ def scan_watch_folders(force: bool = False) -> Dict[str, int]:
                     resolved,
                     target=target,
                     profile=profile,
+                    codec=codec,
                     output_mode=output_mode,
                     origin="watch",
                 )

@@ -349,6 +349,7 @@ class UpscaleEnqueueRequest(BaseModel):
     path: str = Field(..., min_length=1, max_length=1000)
     target: str = Field(default="1080p")
     profile: str = Field(default="cinema")
+    codec: str = Field(default="h264")
     output_mode: str = Field(default="alongside")
 
     @validator("target")
@@ -361,8 +362,15 @@ class UpscaleEnqueueRequest(BaseModel):
     @validator("profile")
     def validate_profile(cls, v: str) -> str:
         val = (v or "cinema").strip().lower()
-        if val not in ("fast", "cinema", "detail"):
-            raise ValueError("profile deve ser 'fast', 'cinema' ou 'detail'")
+        if val not in ("restore", "fast", "cinema", "detail", "ai"):
+            raise ValueError("profile deve ser 'restore', 'fast', 'cinema', 'detail' ou 'ai'")
+        return val
+
+    @validator("codec")
+    def validate_codec(cls, v: str) -> str:
+        val = (v or "h264").strip().lower()
+        if val not in ("h264", "hevc"):
+            raise ValueError("codec deve ser 'h264' ou 'hevc'")
         return val
 
     @validator("output_mode")
@@ -373,11 +381,20 @@ class UpscaleEnqueueRequest(BaseModel):
         return val
 
 
+class UpscalePreviewRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1000)
+    target: str = Field(default="1080p")
+    profile: str = Field(default="cinema")
+    codec: str = Field(default="h264")
+    start_sec: Optional[float] = Field(default=None, ge=0.0)
+
+
 class UpscaleWatchFolderModel(BaseModel):
     id: Optional[str] = Field(default=None, max_length=32)
     path: str = Field(..., min_length=1, max_length=1000)
     target: str = Field(default="1080p")
     profile: str = Field(default="cinema")
+    codec: str = Field(default="h264")
     recursive: bool = Field(default=True)
     enabled: bool = Field(default=True)
     output_mode: str = Field(default="alongside")

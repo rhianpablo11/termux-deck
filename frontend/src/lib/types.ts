@@ -448,7 +448,8 @@ export interface SpeedTestResult {
 }
 
 export type UpscaleTarget = '1080p' | '1440p' | '4k';
-export type UpscaleProfile = 'fast' | 'cinema' | 'detail';
+export type UpscaleProfile = 'restore' | 'fast' | 'cinema' | 'detail' | 'ai';
+export type UpscaleCodec = 'h264' | 'hevc';
 export type UpscaleOutputMode = 'alongside' | 'subfolder';
 
 export interface UpscaleWatchFolder {
@@ -456,6 +457,7 @@ export interface UpscaleWatchFolder {
   path: string;
   target: UpscaleTarget;
   profile: UpscaleProfile;
+  codec?: UpscaleCodec;
   recursive: boolean;
   enabled: boolean;
   output_mode: UpscaleOutputMode;
@@ -478,6 +480,7 @@ export interface UpscaleJob {
   output_name: string;
   target: UpscaleTarget;
   profile: UpscaleProfile;
+  codec?: UpscaleCodec;
   output_mode: UpscaleOutputMode;
   origin: 'manual' | 'watch';
   status: 'queued' | 'running' | 'done' | 'error' | 'cancelled';
@@ -500,6 +503,28 @@ export interface UpscaleStatus {
   thermal_paused: boolean;
   battery_temp_c: number | null;
   ffmpeg_available: boolean;
+  ai_available?: boolean;
+  ai_device?: string;
   jobs: UpscaleJob[];
   config?: UpscaleConfig;
+}
+
+export interface UpscalePreviewResult {
+  preview_id: string;
+  orig_url: string;
+  up_url: string;
+  clip_seconds: number;
+  start_seconds: number;
+  elapsed_seconds: number;
+  orig_res: string;
+  dst_res: string;
+  src_size_bytes: number;
+  clip_orig_bytes: number;
+  clip_up_bytes: number;
+  est_output_bytes: number;
+  est_total_seconds: number;
+  maxrate_kbps: number;
+  codec: UpscaleCodec;
+  profile: UpscaleProfile;
+  target: UpscaleTarget;
 }
