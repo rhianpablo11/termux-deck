@@ -38,6 +38,7 @@ from .file_manager import (
     build_etag,
     delete_entry,
     generate_thumbnail,
+    generate_video_preview,
     get_bookmarks,
     guess_media_type,
     list_directory,
@@ -467,6 +468,25 @@ def files_thumb(
     )
 
 
+@app.get("/api/files/video-preview")
+def files_video_preview(
+    request: Request,
+    path: str = Query(...),
+    user: Dict[str, Any] = Depends(require_permission("files")),
+):
+    scope, root = _user_files_access(user)
+    strip_path = generate_video_preview(path, scope=scope, custom_root=root)
+    etag = f'"{strip_path.stem}"'
+    inm = request.headers.get("if-none-match")
+    if inm and inm == etag:
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, max-age=86400"})
+    return FileResponse(
+        str(strip_path),
+        media_type="image/jpeg",
+        headers={"ETag": etag, "Cache-Control": "private, max-age=86400"},
+    )
+
+
 @app.get("/api/files/stream-compat")
 def files_stream_compat(
     path: str = Query(...),
@@ -728,6 +748,35 @@ async def api_vault_open_upload(
 ) -> Dict[str, Any]:
     vault.require_unlocked_key(user["username"])
     return await vault.open_upload(path, filename, request)
+
+
+@app.get("/api/vault/open/thumb")
+def api_vault_open_thumb(
+    path: str = Query(...),
+    w: int = Query(default=480, ge=120, le=960),
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> FileResponse:
+    vault.require_unlocked_key(user["username"])
+    thumb_path = vault.open_generate_thumb(path, width=w)
+    return FileResponse(
+        str(thumb_path),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@app.get("/api/vault/open/video-preview")
+def api_vault_open_video_preview(
+    path: str = Query(...),
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> FileResponse:
+    vault.require_unlocked_key(user["username"])
+    strip_path = vault.open_generate_video_preview(path)
+    return FileResponse(
+        str(strip_path),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @app.get("/api/vault/open/download")

@@ -74,6 +74,8 @@ export function categoryLabel(category: string): string {
       return 'Arquivos';
     case 'cinema':
       return 'Cinema';
+    case 'tools':
+      return 'Ferramentas';
     default:
       return 'Custom';
   }

@@ -324,11 +324,11 @@ def build_etag(path: Path) -> str:
     return f'"{st.st_mtime_ns}-{st.st_size}"'
 
 
-def _prune_thumb_cache() -> None:
+def _prune_thumb_cache(cache_dir: Path = THUMB_CACHE_DIR, max_bytes: int = _THUMB_MAX_CACHE_BYTES) -> None:
     try:
         files = []
         total = 0
-        with os.scandir(THUMB_CACHE_DIR) as it:
+        with os.scandir(cache_dir) as it:
             for item in it:
                 if not item.name.endswith(".jpg"):
                     continue
@@ -338,7 +338,7 @@ def _prune_thumb_cache() -> None:
                     files.append((st.st_atime, st.st_size, Path(item.path)))
                 except OSError:
                     continue
-        if total <= _THUMB_MAX_CACHE_BYTES:
+        if total <= max_bytes:
             return
         files.sort(key=lambda x: x[0])
         for _atime, sz, fp in files:
@@ -347,10 +347,39 @@ def _prune_thumb_cache() -> None:
                 total -= sz
             except OSError:
                 continue
-            if total <= int(_THUMB_MAX_CACHE_BYTES * 0.75):
+            if total <= int(max_bytes * 0.75):
                 break
     except OSError:
         pass
+
+
+def _probe_video_duration(target: Path) -> float:
+    if not shutil.which("ffprobe"):
+        return 0.0
+    try:
+        res = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(target),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            val = float(res.stdout.strip())
+            if val > 0:
+                return val
+    except Exception:
+        pass
+    return 0.0
 
 
 def _run_ffmpeg_thumb(src: Path, out_tmp: Path, width: int, is_video: bool) -> bool:
@@ -378,13 +407,14 @@ def _run_ffmpeg_thumb(src: Path, out_tmp: Path, width: int, is_video: bool) -> b
     return False
 
 
-def generate_thumbnail(
-    path_str: str,
+def generate_thumbnail_for_path(
+    target: Path,
     width: int = 480,
-    scope: str = "full",
-    custom_root: Optional[str] = None,
+    cache_dir: Path = THUMB_CACHE_DIR,
+    file_mode: int = 0o600,
 ) -> Path:
-    target = resolve_download_path(path_str, scope=scope, custom_root=custom_root)
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Arquivo não encontrado.")
     ext = target.suffix.lower()
     is_img = ext in _IMAGE_EXTS
     is_vid = ext in _VIDEO_EXTS
@@ -401,11 +431,11 @@ def generate_thumbnail(
 
     st = target.stat()
     key = hashlib.sha256(f"{target}|{st.st_mtime_ns}|{st.st_size}|{bucket}".encode("utf-8")).hexdigest()[:24]
-    THUMB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cache_path = THUMB_CACHE_DIR / f"{key}.jpg"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_path = cache_dir / f"{key}.jpg"
     if cache_path.is_file() and cache_path.stat().st_size > 0:
         try:
-            os.utime(cache_path, None)
+            os.utime(cache_path, (os.stat(cache_path).st_atime, st.st_mtime))
         except OSError:
             pass
         return cache_path
@@ -418,19 +448,18 @@ def generate_thumbnail(
 
     tmp_name = None
     try:
-        # Double-check cache after waiting
         if cache_path.is_file() and cache_path.stat().st_size > 0:
             return cache_path
-        fd, tmp_name = tempfile.mkstemp(prefix=".thumb.", suffix=".jpg", dir=str(THUMB_CACHE_DIR))
+        fd, tmp_name = tempfile.mkstemp(prefix=".thumb.", suffix=".jpg", dir=str(cache_dir))
         os.close(fd)
         tmp_path = Path(tmp_name)
         ok = _run_ffmpeg_thumb(target, tmp_path, bucket, is_video=is_vid)
         if not ok:
             raise HTTPException(status_code=404, detail="Não foi possível gerar miniatura.")
-        os.chmod(tmp_path, 0o600)
+        os.chmod(tmp_path, file_mode)
         os.replace(tmp_path, cache_path)
         tmp_name = None
-        _prune_thumb_cache()
+        _prune_thumb_cache(cache_dir=cache_dir)
         return cache_path
     finally:
         if tmp_name and os.path.exists(tmp_name):
@@ -439,6 +468,110 @@ def generate_thumbnail(
             except OSError:
                 pass
         _THUMB_SEM.release()
+
+
+def generate_thumbnail(
+    path_str: str,
+    width: int = 480,
+    scope: str = "full",
+    custom_root: Optional[str] = None,
+) -> Path:
+    target = resolve_download_path(path_str, scope=scope, custom_root=custom_root)
+    return generate_thumbnail_for_path(target, width=width, cache_dir=THUMB_CACHE_DIR, file_mode=0o600)
+
+
+def _run_ffmpeg_video_strip(
+    src: Path, out_tmp: Path, frames: int = 6, tile_w: int = 320, tile_h: int = 180
+) -> bool:
+    duration = _probe_video_duration(src)
+    if duration >= 3.0 and frames == 6:
+        ratios = (0.10, 0.26, 0.42, 0.58, 0.74, 0.90)
+        timestamps = [duration * r for r in ratios]
+    elif duration > 0:
+        timestamps = [max(0.0, duration * i / max(1, frames)) for i in range(frames)]
+    else:
+        timestamps = [float(i) for i in range(frames)]
+
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
+    filter_parts = []
+    inputs_labels = []
+    for idx, ts in enumerate(timestamps):
+        cmd += ["-ss", f"{ts:.2f}", "-i", str(src)]
+        filter_parts.append(
+            f"[{idx}:v]scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease,"
+            f"pad={tile_w}:{tile_h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[v{idx}]"
+        )
+        inputs_labels.append(f"[v{idx}]")
+    filter_complex = ";".join(filter_parts) + f";{''.join(inputs_labels)}hstack=inputs={len(timestamps)}[out]"
+    cmd += ["-filter_complex", filter_complex, "-map", "[out]", "-frames:v", "1", "-q:v", "5", str(out_tmp)]
+    try:
+        res = subprocess.run(cmd, capture_output=True, timeout=15, check=False)
+        if res.returncode == 0 and out_tmp.is_file() and out_tmp.stat().st_size > 0:
+            return True
+    except Exception:
+        pass
+    # Fallback para container sem índice de seek: miniatura única em 0s
+    return _run_ffmpeg_thumb(src, out_tmp, tile_w, is_video=True)
+
+
+def generate_video_preview_for_path(
+    target: Path,
+    cache_dir: Path = THUMB_CACHE_DIR,
+    frames: int = 6,
+    tile_w: int = 320,
+    tile_h: int = 180,
+) -> Path:
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Vídeo não encontrado.")
+    if target.suffix.lower() not in _VIDEO_EXTS:
+        raise HTTPException(status_code=400, detail="Prévia disponível apenas para arquivos de vídeo.")
+
+    st = target.stat()
+    key = hashlib.sha256(
+        f"strip|{target}|{st.st_mtime_ns}|{st.st_size}|{frames}|{tile_w}x{tile_h}".encode("utf-8")
+    ).hexdigest()[:24]
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_path = cache_dir / f"{key}.jpg"
+    if cache_path.is_file() and cache_path.stat().st_size > 0:
+        return cache_path
+
+    if not shutil.which("ffmpeg"):
+        raise HTTPException(status_code=404, detail="ffmpeg indisponível para gerar prévia.")
+
+    if not _THUMB_SEM.acquire(timeout=10.0):
+        raise HTTPException(status_code=503, detail="Gerador de prévias ocupado.")
+
+    tmp_name = None
+    try:
+        if cache_path.is_file() and cache_path.stat().st_size > 0:
+            return cache_path
+        fd, tmp_name = tempfile.mkstemp(prefix=".strip.", suffix=".jpg", dir=str(cache_dir))
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        ok = _run_ffmpeg_video_strip(target, tmp_path, frames=frames, tile_w=tile_w, tile_h=tile_h)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Não foi possível gerar prévia do vídeo.")
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, cache_path)
+        tmp_name = None
+        _prune_thumb_cache(cache_dir=cache_dir)
+        return cache_path
+    finally:
+        if tmp_name and os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        _THUMB_SEM.release()
+
+
+def generate_video_preview(
+    path_str: str,
+    scope: str = "full",
+    custom_root: Optional[str] = None,
+) -> Path:
+    target = resolve_download_path(path_str, scope=scope, custom_root=custom_root)
+    return generate_video_preview_for_path(target, cache_dir=THUMB_CACHE_DIR)
 
 
 def _probe_video_codec(target: Path) -> str:

@@ -28,12 +28,15 @@ from .file_manager import (
     _VIDEO_EXTS,
     _is_forbidden,
     build_entry_dict,
+    generate_thumbnail_for_path,
+    generate_video_preview_for_path,
     guess_media_type,
 )
 
 VAULT_DIR = (DECK_DIR / "vault").resolve()
 VAULT_OPEN_DIR = (VAULT_DIR / "open").resolve()
 VAULT_ENC_DIR = (VAULT_DIR / "encrypted").resolve()
+VAULT_CACHE_DIR = (VAULT_DIR / ".cache" / "thumbs").resolve()
 VAULT_CONFIG = (VAULT_DIR / "config.json").resolve()
 
 _PBKDF2_ITERS = 150_000
@@ -54,12 +57,26 @@ _UNLOCK_WINDOW = 300.0
 
 
 def _ensure_vault_dirs() -> None:
-    for d in (VAULT_DIR, VAULT_OPEN_DIR, VAULT_ENC_DIR):
+    for d in (VAULT_DIR, VAULT_OPEN_DIR, VAULT_ENC_DIR, VAULT_CACHE_DIR):
         d.mkdir(parents=True, exist_ok=True)
         try:
             os.chmod(d, 0o700)
         except OSError:
             pass
+
+
+def open_generate_thumb(rel_path: str, width: int = 480) -> Path:
+    _ensure_vault_dirs()
+    target = _resolve_open_path(rel_path)
+    return generate_thumbnail_for_path(
+        target, width=width, cache_dir=VAULT_CACHE_DIR, file_mode=0o600
+    )
+
+
+def open_generate_video_preview(rel_path: str) -> Path:
+    _ensure_vault_dirs()
+    target = _resolve_open_path(rel_path)
+    return generate_video_preview_for_path(target, cache_dir=VAULT_CACHE_DIR)
 
 
 def _derive_bytes(password: str, salt_hex: str) -> bytes:

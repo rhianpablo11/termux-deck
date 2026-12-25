@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { copyToClipboard, formatBytes } from '../lib/format';
+import { VideoHoverThumb } from '../components/VideoHoverThumb';
 import type { FileBookmark, FileEntry, NavTab, VaultStatus } from '../lib/types';
 
 interface Props {
@@ -875,31 +876,39 @@ export function FilesView({
                         onClick={() => handleOpenEntry(entry)}
                         className="relative aspect-[4/3] w-full overflow-hidden bg-[#0A0C12] flex items-center justify-center"
                       >
-                        {hasThumb ? (
-                          <img
-                            src={api.thumbUrl(entry.path, 480)}
+                        {!entry.is_dir && entry.is_video ? (
+                          <VideoHoverThumb
+                            posterUrl={api.thumbUrl(entry.path, 480)}
+                            previewUrl={api.videoPreviewUrl(entry.path)}
                             alt={entry.name}
-                            loading="lazy"
-                            decoding="async"
-                            onError={() => markThumbFailed(entry.path)}
-                            className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                            fallback={<EntryIcon entry={entry} />}
+                            sizeLabel={formatBytes(entry.size)}
                           />
-                        ) : (
-                          <div className="scale-150">
-                            <EntryIcon entry={entry} />
-                          </div>
-                        )}
-                        {entry.is_video && (
-                          <span className="absolute inset-0 flex items-center justify-center bg-black/20">
-                            <span className="flex h-9 w-9 items-center justify-center rounded-full bg-black/65 text-white border border-white/25 backdrop-blur-sm">
-                              <Play className="h-4 w-4 fill-current ml-0.5" />
+                        ) : hasThumb ? (
+                          <>
+                            <img
+                              src={api.thumbUrl(entry.path, 480)}
+                              alt={entry.name}
+                              loading="lazy"
+                              decoding="async"
+                              onError={() => markThumbFailed(entry.path)}
+                              className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                            />
+                            <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-zinc-100 backdrop-blur-sm">
+                              {formatBytes(entry.size)}
                             </span>
-                          </span>
-                        )}
-                        {!entry.is_dir && (
-                          <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-zinc-100 backdrop-blur-sm">
-                            {formatBytes(entry.size)}
-                          </span>
+                          </>
+                        ) : (
+                          <>
+                            <div className="scale-150">
+                              <EntryIcon entry={entry} />
+                            </div>
+                            {!entry.is_dir && (
+                              <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-zinc-100 backdrop-blur-sm">
+                                {formatBytes(entry.size)}
+                              </span>
+                            )}
+                          </>
                         )}
                       </button>
 
@@ -952,14 +961,14 @@ export function FilesView({
                       onClick={() => handleOpenEntry(entry)}
                       className="flex items-center gap-2.5 text-left min-w-0 max-w-[440px] group"
                     >
-                      {!entry.is_dir && entry.is_image && !failedThumbs[entry.path] ? (
+                      {!entry.is_dir && (entry.is_image || entry.is_video) && !failedThumbs[entry.path] ? (
                         <img
                           src={api.thumbUrl(entry.path, 240)}
                           alt=""
                           loading="lazy"
                           decoding="async"
                           onError={() => markThumbFailed(entry.path)}
-                          className="h-7 w-7 rounded-md object-cover shrink-0 border border-white/[0.08] bg-[#0A0C12]"
+                          className={`${entry.is_video ? 'h-7 w-10' : 'h-7 w-7'} rounded-md object-cover shrink-0 border border-white/[0.08] bg-[#0A0C12]`}
                         />
                       ) : (
                         <EntryIcon entry={entry} />

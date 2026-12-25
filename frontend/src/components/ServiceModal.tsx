@@ -383,6 +383,7 @@ export function ServiceModal({ open, editing, onClose, onSave }: Props) {
                 onChange={(e) => setCategory(e.target.value)}
               >
                 <option value="custom">Custom</option>
+                <option value="tools">Ferramentas</option>
                 <option value="media">Mídia</option>
                 <option value="storage">Arquivos</option>
                 <option value="cinema">Cinema</option>

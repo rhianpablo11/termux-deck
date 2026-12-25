@@ -25,7 +25,8 @@ ssh -o BatchMode=yes "$REMOTE_HOST" '
 cp -f ~/.s9-deck/app/backend/start-deck.sh ~/.s9-deck/bin/start-deck.sh
 cp -f ~/.s9-deck/app/backend/start-jellyfin.sh ~/.s9-deck/bin/start-jellyfin.sh
 cp -f ~/.s9-deck/app/backend/s9-deck-passwd ~/.s9-deck/bin/s9-deck-passwd
-chmod 700 ~/.s9-deck/bin/start-deck.sh ~/.s9-deck/bin/start-jellyfin.sh ~/.s9-deck/bin/s9-deck-passwd
+cp -f ~/.s9-deck/app/backend/serve-webapp.py ~/.s9-deck/bin/serve-webapp.py
+chmod 700 ~/.s9-deck/bin/start-deck.sh ~/.s9-deck/bin/start-jellyfin.sh ~/.s9-deck/bin/s9-deck-passwd ~/.s9-deck/bin/serve-webapp.py
 ln -sf "$HOME/.s9-deck/bin/s9-deck-passwd" "$PREFIX/bin/s9-deck-passwd"
 ln -sf "$HOME/.s9-deck/bin/s9-deck-passwd" "$PREFIX/bin/deck-passwd"
 '

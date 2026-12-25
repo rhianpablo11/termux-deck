@@ -234,6 +234,8 @@ export const api = {
     `/api/files/download?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
   thumbUrl: (path: string, w = 480) =>
     `/api/files/thumb?path=${encodeURIComponent(path)}&w=${w}`,
+  videoPreviewUrl: (path: string) =>
+    `/api/files/video-preview?path=${encodeURIComponent(path)}`,
   compatVideoUrl: (path: string, start = 0) =>
     `/api/files/stream-compat?path=${encodeURIComponent(path)}${start > 0 ? `&start=${start}` : ''}`,
   uploadFileWithProgress: (
@@ -338,6 +340,10 @@ export const api = {
     ),
   vaultOpenDownloadUrl: (path: string, inline = false) =>
     `/api/vault/open/download?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
+  vaultOpenThumbUrl: (path: string, w = 480) =>
+    `/api/vault/open/thumb?path=${encodeURIComponent(path)}&w=${w}`,
+  vaultOpenVideoPreviewUrl: (path: string) =>
+    `/api/vault/open/video-preview?path=${encodeURIComponent(path)}`,
   vaultOpenReadContent: (path: string) =>
     request<FileContentResponse>(
       `/api/vault/open/content?path=${encodeURIComponent(path)}`

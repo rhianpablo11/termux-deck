@@ -29,7 +29,7 @@ interface Props {
   onOpenTab?: (tab: NavTab) => void;
 }
 
-const CATEGORIES = ['all', 'system', 'media', 'storage', 'cinema', 'custom'];
+const CATEGORIES = ['all', 'tools', 'system', 'media', 'storage', 'cinema', 'custom'];
 
 export function ServicesView({
   services,

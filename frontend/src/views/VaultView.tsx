@@ -15,6 +15,8 @@ import {
   FolderPlus,
   Image as ImageIcon,
   KeyRound,
+  LayoutGrid,
+  List,
   Loader2,
   Lock,
   Music,
@@ -31,6 +33,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { formatBytes } from '../lib/format';
+import { VideoHoverThumb } from '../components/VideoHoverThumb';
 import type { FileBookmark, FileEntry, VaultEncryptedEntry, VaultStatus } from '../lib/types';
 
 interface Props {
@@ -99,7 +102,24 @@ export function VaultView({
   const [videoError, setVideoError] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
   const [imgZoom, setImgZoom] = useState(false);
+  const [viewMode, setViewMode] = useState<'list' | 'grid'>(() => {
+    try {
+      return localStorage.getItem('termux_deck_vault_view') === 'grid' ? 'grid' : 'list';
+    } catch {
+      return 'list';
+    }
+  });
+  const [failedThumbs, setFailedThumbs] = useState<Record<string, boolean>>({});
   const vaultVideoRef = useRef<HTMLVideoElement>(null);
+
+  const toggleViewMode = (m: 'list' | 'grid') => {
+    setViewMode(m);
+    try {
+      localStorage.setItem('termux_deck_vault_view', m);
+    } catch {
+      // ignore
+    }
+  };
 
   // Exportar (Cofre -> S9)
   const [exportTarget, setExportTarget] = useState<{
@@ -919,7 +939,29 @@ export function VaultView({
                 cofre://isolado/{openPath}
               </span>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex rounded-xl border border-white/[0.08] bg-white/[0.04] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => toggleViewMode('list')}
+                  className={`rounded-lg p-1.5 transition ${
+                    viewMode === 'list' ? 'bg-emerald-500/20 text-emerald-300' : 'text-zinc-400 hover:text-zinc-100'
+                  }`}
+                  title="Visualização em lista"
+                >
+                  <List className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleViewMode('grid')}
+                  className={`rounded-lg p-1.5 transition ${
+                    viewMode === 'grid' ? 'bg-emerald-500/20 text-emerald-300' : 'text-zinc-400 hover:text-zinc-100'
+                  }`}
+                  title="Visualização em grade (galeria)"
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => setMkdirOpen(true)}
@@ -957,6 +999,143 @@ export function VaultView({
             </div>
           </div>
 
+          {viewMode === 'grid' ? (
+            <div className="p-3 sm:p-4">
+              {openEntries.length === 0 ? (
+                <div className="py-12 text-center text-xs text-zinc-500">
+                  Espaço Isolado vazio. Envie arquivos ou crie pastas acima.
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+                  {openEntries.map((e) => {
+                    const thumbKey = `open:${e.path}`;
+                    const openItem = async () => {
+                      bumpTimer();
+                      if (e.is_dir) loadOpen(e.path);
+                      else if (e.is_image || e.is_video || e.is_audio) setActiveMediaKey(`open:${e.path}`);
+                      else if (e.editable) {
+                        try {
+                          const res = await api.vaultOpenReadContent(e.path);
+                          setEditing({ mode: 'open', id: res.path, name: res.name, content: res.content });
+                        } catch (err) {
+                          handleVaultErr(err);
+                        }
+                      } else {
+                        window.open(api.vaultOpenDownloadUrl(e.path, false), '_blank');
+                      }
+                    };
+                    const iconEl = e.is_dir ? (
+                      <Folder className="h-7 w-7 text-amber-400" />
+                    ) : e.is_image ? (
+                      <ImageIcon className="h-7 w-7 text-sky-400" />
+                    ) : e.is_video ? (
+                      <Film className="h-7 w-7 text-emerald-400" />
+                    ) : e.is_audio ? (
+                      <Music className="h-7 w-7 text-pink-400" />
+                    ) : e.editable ? (
+                      <FileCode className="h-7 w-7 text-zinc-300" />
+                    ) : (
+                      <FileIcon className="h-7 w-7 text-zinc-500" />
+                    );
+                    return (
+                      <div
+                        key={e.path}
+                        className="group relative flex flex-col overflow-hidden rounded-xl border border-white/[0.07] bg-white/[0.03] transition hover:border-emerald-500/35 hover:bg-white/[0.06]"
+                      >
+                        <button
+                          type="button"
+                          onClick={openItem}
+                          className="relative aspect-[4/3] w-full overflow-hidden bg-[#0A0C12] flex items-center justify-center"
+                        >
+                          {!e.is_dir && e.is_video ? (
+                            <VideoHoverThumb
+                              posterUrl={api.vaultOpenThumbUrl(e.path, 480)}
+                              previewUrl={api.vaultOpenVideoPreviewUrl(e.path)}
+                              alt={e.name}
+                              fallback={iconEl}
+                              sizeLabel={formatBytes(e.size)}
+                            />
+                          ) : !e.is_dir && e.is_image && !failedThumbs[thumbKey] ? (
+                            <>
+                              <img
+                                src={api.vaultOpenThumbUrl(e.path, 480)}
+                                alt={e.name}
+                                loading="lazy"
+                                decoding="async"
+                                onError={() => setFailedThumbs((p) => ({ ...p, [thumbKey]: true }))}
+                                className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                              />
+                              <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-zinc-100 backdrop-blur-sm">
+                                {formatBytes(e.size)}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              {iconEl}
+                              {!e.is_dir && (
+                                <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-zinc-100 backdrop-blur-sm">
+                                  {formatBytes(e.size)}
+                                </span>
+                              )}
+                            </>
+                          )}
+                        </button>
+                        <div className="flex items-center justify-between gap-1 px-2 py-1.5">
+                          <button
+                            type="button"
+                            onClick={openItem}
+                            className="min-w-0 flex-1 truncate text-left text-[11px] font-medium text-zinc-200 group-hover:text-emerald-300"
+                            title={e.name}
+                          >
+                            {e.name}
+                          </button>
+                          <div className="flex items-center shrink-0">
+                            {!e.is_dir && (
+                              <button
+                                type="button"
+                                onClick={() => openTransferModal('to_encrypted', e.path, e.name)}
+                                className="rounded p-1 text-amber-300 hover:bg-amber-500/15"
+                                title="Mover ou copiar para AES-256"
+                              >
+                                <ArrowLeftRight className="h-3 w-3" />
+                              </button>
+                            )}
+                            {canFiles && (
+                              <button
+                                type="button"
+                                onClick={() => openExportModal('open', e.path, e.name, e.is_dir)}
+                                className="rounded p-1 text-sky-300 hover:bg-sky-500/15"
+                                title="Retirar para o servidor"
+                              >
+                                <FolderOutput className="h-3 w-3" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!window.confirm(`Excluir '${e.name}' do Cofre?`)) return;
+                                try {
+                                  await api.vaultOpenDelete(e.path);
+                                  bumpTimer();
+                                  loadOpen(openPath);
+                                } catch (err) {
+                                  handleVaultErr(err);
+                                }
+                              }}
+                              className="rounded p-1 text-zinc-400 hover:bg-red-500/15 hover:text-red-300"
+                              title="Excluir"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
           <div className="divide-y divide-white/[0.05]">
             {openEntries.map((e) => (
               <div key={e.path} className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-white/[0.03]">
@@ -979,7 +1158,16 @@ export function VaultView({
                   }}
                   className="flex items-center gap-2.5 min-w-0 flex-1 text-left group"
                 >
-                  {e.is_dir ? (
+                  {!e.is_dir && (e.is_image || e.is_video) && !failedThumbs[`open:${e.path}`] ? (
+                    <img
+                      src={api.vaultOpenThumbUrl(e.path, 240)}
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                      onError={() => setFailedThumbs((p) => ({ ...p, [`open:${e.path}`]: true }))}
+                      className={`${e.is_video ? 'h-7 w-10' : 'h-7 w-7'} rounded-md object-cover shrink-0 border border-white/[0.08] bg-[#0A0C12]`}
+                    />
+                  ) : e.is_dir ? (
                     <Folder className="h-5 w-5 text-amber-400 shrink-0" />
                   ) : e.is_image ? (
                     <ImageIcon className="h-5 w-5 text-sky-400 shrink-0" />
@@ -1067,6 +1255,7 @@ export function VaultView({
               </div>
             )}
           </div>
+          )}
         </div>
       )}
 
@@ -1079,6 +1268,28 @@ export function VaultView({
               cofre://aes-256-gcm/
             </span>
             <div className="flex items-center gap-2">
+              <div className="flex rounded-xl border border-white/[0.08] bg-white/[0.04] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => toggleViewMode('list')}
+                  className={`rounded-lg p-1.5 transition ${
+                    viewMode === 'list' ? 'bg-amber-500/20 text-amber-200' : 'text-zinc-400 hover:text-zinc-100'
+                  }`}
+                  title="Visualização em lista"
+                >
+                  <List className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleViewMode('grid')}
+                  className={`rounded-lg p-1.5 transition ${
+                    viewMode === 'grid' ? 'bg-amber-500/20 text-amber-200' : 'text-zinc-400 hover:text-zinc-100'
+                  }`}
+                  title="Visualização em grade (galeria)"
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                </button>
+              </div>
               {canFiles && (
                 <button
                   type="button"
@@ -1108,6 +1319,120 @@ export function VaultView({
             </div>
           </div>
 
+          {viewMode === 'grid' ? (
+            <div className="p-3 sm:p-4">
+              {encEntries.length === 0 ? (
+                <div className="py-12 text-center text-xs text-zinc-500">
+                  Nenhum arquivo criptografado ainda. Use o botão acima ou mova itens do Espaço Isolado.
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+                  {encEntries.map((e) => {
+                    const thumbKey = `enc:${e.id}`;
+                    const openEncItem = async () => {
+                      bumpTimer();
+                      if (e.is_image || e.is_video || e.is_audio) setActiveMediaKey(`enc:${e.id}`);
+                      else if (e.editable) {
+                        try {
+                          const res = await api.vaultEncReadContent(e.id);
+                          setEditing({ mode: 'encrypted', id: res.id, name: res.name, content: res.content });
+                        } catch (err) {
+                          handleVaultErr(err);
+                        }
+                      } else {
+                        window.open(api.vaultEncFileUrl(e.id, false), '_blank');
+                      }
+                    };
+                    return (
+                      <div
+                        key={e.id}
+                        className="group relative flex flex-col overflow-hidden rounded-xl border border-white/[0.07] bg-white/[0.03] transition hover:border-amber-500/35 hover:bg-white/[0.06]"
+                      >
+                        <button
+                          type="button"
+                          onClick={openEncItem}
+                          className="relative aspect-[4/3] w-full overflow-hidden bg-[#0A0C12] flex items-center justify-center"
+                        >
+                          {e.is_image && !failedThumbs[thumbKey] ? (
+                            <img
+                              src={api.vaultEncFileUrl(e.id, true)}
+                              alt={e.name}
+                              loading="lazy"
+                              decoding="async"
+                              onError={() => setFailedThumbs((p) => ({ ...p, [thumbKey]: true }))}
+                              className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                            />
+                          ) : e.is_video ? (
+                            <Film className="h-8 w-8 text-emerald-400" />
+                          ) : e.is_audio ? (
+                            <Music className="h-8 w-8 text-pink-400" />
+                          ) : e.editable ? (
+                            <FileCode className="h-8 w-8 text-zinc-300" />
+                          ) : (
+                            <FileIcon className="h-8 w-8 text-zinc-500" />
+                          )}
+                          <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-0.5 rounded-md bg-amber-500/20 border border-amber-500/35 px-1.5 py-0.5 text-[9px] font-mono text-amber-200 backdrop-blur-sm">
+                            <ShieldCheck className="h-2.5 w-2.5" />
+                            AES
+                          </span>
+                          <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-zinc-100 backdrop-blur-sm">
+                            {formatBytes(e.size)}
+                          </span>
+                        </button>
+                        <div className="flex items-center justify-between gap-1 px-2 py-1.5">
+                          <button
+                            type="button"
+                            onClick={openEncItem}
+                            className="min-w-0 flex-1 truncate text-left text-[11px] font-medium text-zinc-200 group-hover:text-amber-300"
+                            title={e.name}
+                          >
+                            {e.name}
+                          </button>
+                          <div className="flex items-center shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => openTransferModal('to_open', e.id, e.name)}
+                              className="rounded p-1 text-emerald-300 hover:bg-emerald-500/15"
+                              title="Mover ou copiar para Espaço Isolado"
+                            >
+                              <ArrowLeftRight className="h-3 w-3" />
+                            </button>
+                            {canFiles && (
+                              <button
+                                type="button"
+                                onClick={() => openExportModal('encrypted', e.id, e.name, false)}
+                                className="rounded p-1 text-sky-300 hover:bg-sky-500/15"
+                                title="Retirar para o servidor"
+                              >
+                                <FolderOutput className="h-3 w-3" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!window.confirm(`Excluir permanentemente '${e.name}'?`)) return;
+                                try {
+                                  await api.vaultEncDelete(e.id);
+                                  bumpTimer();
+                                  loadEncrypted();
+                                } catch (err) {
+                                  handleVaultErr(err);
+                                }
+                              }}
+                              className="rounded p-1 text-zinc-400 hover:bg-red-500/15 hover:text-red-300"
+                              title="Excluir"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
           <div className="divide-y divide-white/[0.05]">
             {encEntries.map((e) => (
               <div key={e.id} className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-white/[0.03]">
@@ -1211,6 +1536,7 @@ export function VaultView({
               </div>
             )}
           </div>
+          )}
         </div>
       )}
 

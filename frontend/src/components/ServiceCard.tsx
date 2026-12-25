@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   Square,
   Terminal,
+  Wrench,
 } from 'lucide-react';
 import { categoryLabel, formatDuration, formatMb } from '../lib/format';
 import type { NavTab, ServiceItem } from '../lib/types';
@@ -36,6 +37,8 @@ function ServiceIcon({ category }: { category: string }) {
       return <HardDrive className="h-5 w-5 text-violet-400" />;
     case 'cinema':
       return <Film className="h-5 w-5 text-emerald-400" />;
+    case 'tools':
+      return <Wrench className="h-5 w-5 text-cyan-400" />;
     default:
       return <Server className="h-5 w-5 text-zinc-300" />;
   }
