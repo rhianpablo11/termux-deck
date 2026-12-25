@@ -266,7 +266,7 @@ export function UpscaleModal({
       <form
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
-        className={`glass-card w-full ${isPreviewDone ? 'max-w-4xl' : 'max-w-lg'} p-5 space-y-4 my-auto transition-all`}
+        className={`glass-card w-full ${isPreviewDone ? 'max-w-4xl' : 'max-w-lg'} max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 my-auto transition-all`}
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -517,6 +517,9 @@ export function UpscaleModal({
                     <button
                       type="button"
                       onClick={() => {
+                        setTarget(pv.target);
+                        setProfile(pv.profile);
+                        setCodec(pv.codec);
                         setPreview(pv);
                         setPreviewErr('');
                       }}
