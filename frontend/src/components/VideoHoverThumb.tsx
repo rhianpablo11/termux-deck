@@ -11,7 +11,7 @@ interface Props {
   sizeLabel?: string;
 }
 
-interface PreviewAsset {
+export interface PreviewAsset {
   objectUrl: string;
   frames: number;
   cols: number;
@@ -167,6 +167,68 @@ async function _decodeImage(objectUrl: string): Promise<{ width: number; height:
 function _isTouchDevice(): boolean {
   if (typeof window === 'undefined' || !window.matchMedia) return false;
   return window.matchMedia('(hover: none), (pointer: coarse)').matches;
+}
+
+export function getCachedPreviewAsset(url: string): PreviewAsset | undefined {
+  return _getCachedPreview(url);
+}
+
+export function spriteFrameStyle(objectUrl: string, frameIndex: number, cols: number, rows: number) {
+  return _spriteStyle(objectUrl, frameIndex, cols, rows);
+}
+
+export async function fetchVideoPreviewAsset(
+  url: string,
+  signal?: AbortSignal
+): Promise<PreviewAsset> {
+  const cached = _getCachedPreview(url);
+  if (cached) return cached;
+  if (_failedUrls.has(url)) {
+    throw new Error('preview failed');
+  }
+  let objectUrl: string | null = null;
+  try {
+    const resp = await fetch(url, {
+      credentials: 'same-origin',
+      signal,
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+
+    const hdrFrames = _parseHeaderInt(resp.headers, 'X-Preview-Frames');
+    const hdrCols = _parseHeaderInt(resp.headers, 'X-Preview-Cols');
+    const hdrRows = _parseHeaderInt(resp.headers, 'X-Preview-Rows');
+
+    const blob = await resp.blob();
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    objectUrl = URL.createObjectURL(blob);
+    const dims = await _decodeImage(objectUrl);
+    if (signal?.aborted) {
+      URL.revokeObjectURL(objectUrl);
+      objectUrl = null;
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    const cols = hdrCols > 0 ? hdrCols : Math.max(1, Math.round(dims.width / _TILE_WIDTH));
+    const rows = hdrRows > 0 ? hdrRows : Math.max(1, Math.round(dims.height / _TILE_HEIGHT));
+    const count = hdrFrames > 0 ? Math.min(hdrFrames, cols * rows) : Math.max(1, cols * rows);
+
+    const nextAsset: PreviewAsset = { objectUrl, frames: count, cols, rows };
+    _setCachedPreview(url, nextAsset);
+    objectUrl = null;
+    return nextAsset;
+  } catch (err) {
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+      objectUrl = null;
+    }
+    if (!signal?.aborted) {
+      _failedUrls.add(url);
+    }
+    throw err;
+  }
 }
 
 function _spriteStyle(objectUrl: string, frameIndex: number, cols: number, rows: number) {

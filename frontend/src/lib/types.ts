@@ -305,6 +305,7 @@ export interface TorrentItem {
   downloaded: number;
   uploaded: number;
   download_dir: string;
+  in_vault?: boolean;
   error?: string | null;
   peers_connected: number;
   peers_sending: number;
@@ -327,6 +328,9 @@ export interface TorrentOverview {
   download_dir?: string | null;
   limits: TorrentLimits;
   destinations: DownloadDestination[];
+  can_vault?: boolean;
+  vault_unlocked?: boolean;
+  vault_configured?: boolean;
   torrents: TorrentItem[];
 }
 
@@ -392,4 +396,13 @@ export interface VideoInfo {
   audio_codec: string;
   size: number;
   needs_compat: boolean;
+}
+
+export interface SpeedTestResult {
+  ping_ms: number;
+  download_mbps: number;
+  download_mbs: number;
+  upload_mbps: number;
+  upload_mbs: number;
+  tested_at: number;
 }

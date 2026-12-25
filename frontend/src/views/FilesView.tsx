@@ -39,16 +39,8 @@ import {
 import { api, ApiError } from '../lib/api';
 import { copyToClipboard, formatBytes } from '../lib/format';
 import { VideoHoverThumb } from '../components/VideoHoverThumb';
+import { VideoSeekBar } from '../components/VideoSeekBar';
 import type { FileBookmark, FileEntry, NavTab, VaultStatus, VideoInfo } from '../lib/types';
-
-function formatVideoTime(sec: number): string {
-  const s = Math.max(0, Math.floor(sec));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const rem = s % 60;
-  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
-  return `${m}:${String(rem).padStart(2, '0')}`;
-}
 
 interface Props {
   initialPath?: string | null;
@@ -122,7 +114,8 @@ export function FilesView({
   const [compatMode, setCompatMode] = useState(false);
   const [compatStart, setCompatStart] = useState(0);
   const [compatElapsed, setCompatElapsed] = useState(0);
-  const [compatScrub, setCompatScrub] = useState<number | null>(null);
+  const [directTime, setDirectTime] = useState(0);
+  const [directDuration, setDirectDuration] = useState(0);
   const [videoInfo, setVideoInfo] = useState<VideoInfo | null>(null);
   const [imgLoaded, setImgLoaded] = useState(false);
   const [imgZoom, setImgZoom] = useState(false);
@@ -225,7 +218,8 @@ export function FilesView({
     setCompatMode(false);
     setCompatStart(0);
     setCompatElapsed(0);
-    setCompatScrub(null);
+    setDirectTime(0);
+    setDirectDuration(0);
     setVideoInfo(null);
     setImgLoaded(false);
     setImgZoom(false);
@@ -1522,7 +1516,6 @@ export function FilesView({
                       const cur = !compatMode && videoRef.current ? Math.floor(videoRef.current.currentTime || 0) : 0;
                       setVideoError(false);
                       setCompatElapsed(0);
-                      setCompatScrub(null);
                       setCompatStart(compatMode ? 0 : cur);
                       setCompatMode((m) => !m);
                     }}
@@ -1588,80 +1581,46 @@ export function FilesView({
                     autoPlay
                     playsInline
                     preload="metadata"
+                    onLoadedMetadata={(e) => {
+                      if (!compatMode && Number.isFinite(e.currentTarget.duration)) {
+                        setDirectDuration(e.currentTarget.duration);
+                      }
+                    }}
+                    onDurationChange={(e) => {
+                      if (!compatMode && Number.isFinite(e.currentTarget.duration)) {
+                        setDirectDuration(e.currentTarget.duration);
+                      }
+                    }}
                     onTimeUpdate={(e) => {
                       if (compatMode) {
                         setCompatElapsed(e.currentTarget.currentTime || 0);
+                      } else {
+                        setDirectTime(e.currentTarget.currentTime || 0);
                       }
                     }}
                     onError={() => setVideoError(true)}
-                    className="max-h-[70vh] w-full rounded-xl bg-black outline-none"
+                    className="max-h-[68vh] w-full rounded-xl bg-black outline-none"
                   />
 
-                  {compatMode && videoInfo && videoInfo.duration > 0 && (
-                    <div className="flex flex-col gap-2 rounded-xl border border-white/[0.08] bg-[#0A0C12]/90 px-3 py-2.5 text-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-[11px] text-emerald-300">
-                          {formatVideoTime(compatScrub ?? (compatStart + compatElapsed))} / {formatVideoTime(videoInfo.duration)}
-                        </span>
-                        <div className="flex items-center gap-1">
-                          {[
-                            { label: '-1m', delta: -60 },
-                            { label: '-30s', delta: -30 },
-                            { label: '+30s', delta: 30 },
-                            { label: '+1m', delta: 60 },
-                          ].map(({ label, delta }) => (
-                            <button
-                              key={label}
-                              type="button"
-                              onClick={() => {
-                                const cur = compatStart + compatElapsed;
-                                const next = Math.max(0, Math.min(Math.floor(videoInfo.duration), Math.floor(cur + delta)));
-                                setVideoError(false);
-                                setCompatElapsed(0);
-                                setCompatScrub(null);
-                                setCompatStart(next);
-                              }}
-                              className="rounded-md border border-white/[0.1] bg-white/[0.05] px-2 py-0.5 font-mono text-[10px] text-zinc-200 hover:bg-white/[0.12] active:scale-95"
-                            >
-                              {label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={Math.floor(videoInfo.duration)}
-                        value={Math.min(
-                          Math.floor(videoInfo.duration),
-                          Math.floor(compatScrub ?? (compatStart + compatElapsed))
-                        )}
-                        onChange={(e) => setCompatScrub(Number(e.target.value))}
-                        onMouseUp={(e) => {
-                          const target = Number((e.target as HTMLInputElement).value);
-                          setVideoError(false);
-                          setCompatElapsed(0);
-                          setCompatScrub(null);
-                          setCompatStart(target);
-                        }}
-                        onTouchEnd={(e) => {
-                          const target = Number((e.target as HTMLInputElement).value);
-                          setVideoError(false);
-                          setCompatElapsed(0);
-                          setCompatScrub(null);
-                          setCompatStart(target);
-                        }}
-                        onKeyUp={(e) => {
-                          const target = Number((e.target as HTMLInputElement).value);
-                          setVideoError(false);
-                          setCompatElapsed(0);
-                          setCompatScrub(null);
-                          setCompatStart(target);
-                        }}
-                        className="w-full accent-emerald-400 cursor-pointer"
-                      />
-                    </div>
-                  )}
+                  <VideoSeekBar
+                    duration={
+                      compatMode
+                        ? videoInfo?.duration || 0
+                        : directDuration || videoInfo?.duration || 0
+                    }
+                    currentTime={compatMode ? compatStart + compatElapsed : directTime}
+                    previewUrl={api.videoPreviewUrl(activeMedia.path)}
+                    onSeek={(sec) => {
+                      if (compatMode) {
+                        setVideoError(false);
+                        setCompatElapsed(0);
+                        setCompatStart(sec);
+                      } else if (videoRef.current) {
+                        videoRef.current.currentTime = sec;
+                        setDirectTime(sec);
+                      }
+                    }}
+                  />
                 </div>
               )}
 

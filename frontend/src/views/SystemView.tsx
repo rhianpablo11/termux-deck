@@ -1,9 +1,14 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
+  ChevronRight,
   Copy,
+  CornerLeftUp,
   ExternalLink,
   FolderOpen,
+  Gauge,
   HardDrive,
   Loader2,
   Lock,
@@ -31,10 +36,12 @@ import type { ResolvedTheme, ThemePreference } from '../lib/theme';
 import type {
   AuthStatus,
   CachePrewarmStatus,
+  FileBookmark,
   MediaCacheStats,
   MediaSettings,
   NavTab,
   ServiceItem,
+  SpeedTestResult,
   TelemetryData,
   UserAccount,
   UserPermissions,
@@ -141,10 +148,102 @@ export function SystemView({
   const [prewarmThumbs, setPrewarmThumbs] = useState(true);
   const [prewarmPreviews, setPrewarmPreviews] = useState(true);
   const [prewarmSuggestions, setPrewarmSuggestions] = useState<string[]>([]);
+  const [prewarmFocus, setPrewarmFocus] = useState(false);
+  const [prewarmBookmarks, setPrewarmBookmarks] = useState<FileBookmark[]>([]);
+  const [browseOpen, setBrowseOpen] = useState(false);
+  const [browsePath, setBrowsePath] = useState('');
+  const [browseParent, setBrowseParent] = useState<string | null>(null);
+  const [browseDirs, setBrowseDirs] = useState<{ name: string; path: string }[]>([]);
+  const [browseLoading, setBrowseLoading] = useState(false);
   const [vaultUnlockedForPrewarm, setVaultUnlockedForPrewarm] = useState<boolean | null>(null);
   const [vaultDirs, setVaultDirs] = useState<string[]>(['']);
   const [prewarmStatus, setPrewarmStatus] = useState<CachePrewarmStatus | null>(null);
   const [prewarmStarting, setPrewarmStarting] = useState(false);
+
+  // Teste de velocidade da rede & capacidade de vídeo
+  const [speedRunning, setSpeedRunning] = useState(false);
+  const [speedStep, setSpeedStep] = useState('');
+  const [speedResult, setSpeedResult] = useState<SpeedTestResult | null>(null);
+  const [speedErr, setSpeedErr] = useState('');
+
+  const loadBrowseDir = useCallback(async (target?: string) => {
+    setBrowseLoading(true);
+    try {
+      const res = await api.listFiles(target, false);
+      setBrowsePath(res.path);
+      setBrowseParent(res.parent);
+      setBrowseDirs(res.entries.filter((e) => e.is_dir).map((e) => ({ name: e.name, path: e.path })));
+      setPrewarmPath(res.path);
+    } catch {
+      // ignore
+    } finally {
+      setBrowseLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    api
+      .getBookmarks()
+      .then((bms) => setPrewarmBookmarks(bms))
+      .catch(() => {});
+  }, [isAdmin]);
+
+  const handleRunSpeedTest = async () => {
+    setSpeedRunning(true);
+    setSpeedErr('');
+    try {
+      // 1. Latência (mediana de 3 pings)
+      setSpeedStep('Testando latência...');
+      const pings: number[] = [];
+      for (let i = 0; i < 3; i++) {
+        const t0 = performance.now();
+        await fetch('/api/health', { cache: 'no-store' });
+        pings.push(performance.now() - t0);
+      }
+      pings.sort((a, b) => a - b);
+      const pingMs = Math.round(pings[1] * 10) / 10;
+
+      // 2. Download (16 MB)
+      setSpeedStep('Testando download (16 MB)...');
+      const dlStart = performance.now();
+      const dlResp = await fetch(api.speedtestDownloadUrl(16), {
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      if (!dlResp.ok) throw new Error(`Falha no teste de download (HTTP ${dlResp.status})`);
+      const dlBuf = await dlResp.arrayBuffer();
+      const dlSec = Math.max(0.001, (performance.now() - dlStart) / 1000);
+      const dlMbps = Math.round(((dlBuf.byteLength * 8) / dlSec / 1_000_000) * 10) / 10;
+      const dlMBs = Math.round((dlBuf.byteLength / dlSec / (1024 * 1024)) * 10) / 10;
+
+      // 3. Upload (8 MB)
+      setSpeedStep('Testando upload (8 MB)...');
+      const upBuf = new Uint8Array(8 * 1024 * 1024);
+      for (let i = 0; i < upBuf.length; i += 4096) {
+        upBuf[i] = i & 0xff;
+      }
+      const upStart = performance.now();
+      await api.speedtestUpload(upBuf);
+      const upSec = Math.max(0.001, (performance.now() - upStart) / 1000);
+      const upMbps = Math.round(((upBuf.byteLength * 8) / upSec / 1_000_000) * 10) / 10;
+      const upMBs = Math.round((upBuf.byteLength / upSec / (1024 * 1024)) * 10) / 10;
+
+      setSpeedResult({
+        ping_ms: pingMs,
+        download_mbps: dlMbps,
+        download_mbs: dlMBs,
+        upload_mbps: upMbps,
+        upload_mbs: upMBs,
+        tested_at: Date.now(),
+      });
+    } catch (err) {
+      setSpeedErr(err instanceof Error ? err.message : 'Falha ao medir velocidade da rede.');
+    } finally {
+      setSpeedRunning(false);
+      setSpeedStep('');
+    }
+  };
 
   // Configuração global de prévias & mídia (Admin)
   const [mediaCfg, setMediaCfg] = useState<MediaSettings | null>(null);
@@ -768,36 +867,146 @@ export function SystemView({
             </div>
 
             {prewarmSource === 'server' ? (
-              <div className="space-y-2">
-                <input
-                  type="text"
-                  value={prewarmPath}
-                  onChange={(e) => setPrewarmPath(e.target.value)}
-                  disabled={Boolean(prewarmStatus?.running)}
-                  placeholder="~/Downloads/media"
-                  list="prewarm-dir-suggestions"
-                  className="input-glass w-full font-mono text-xs"
-                />
-                <datalist id="prewarm-dir-suggestions">
-                  {prewarmSuggestions.map((s) => (
-                    <option key={s} value={s} />
-                  ))}
-                </datalist>
-                <div className="flex flex-wrap gap-1.5">
-                  {['~/Downloads/media', '~/Downloads', '/storage/emulated/0/DCIM/Camera'].map(
-                    (preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        disabled={Boolean(prewarmStatus?.running)}
-                        onClick={() => setPrewarmPath(preset)}
-                        className="rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-1 font-mono text-[10px] text-zinc-300 hover:bg-white/[0.08] disabled:opacity-50"
-                      >
-                        {preset}
-                      </button>
-                    )
-                  )}
+              <div className="space-y-2.5">
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="relative flex-1">
+                    <input
+                      type="text"
+                      value={prewarmPath}
+                      onFocus={() => setPrewarmFocus(true)}
+                      onBlur={() => setTimeout(() => setPrewarmFocus(false), 180)}
+                      onChange={(e) => setPrewarmPath(e.target.value)}
+                      disabled={Boolean(prewarmStatus?.running)}
+                      placeholder="~/Downloads/media"
+                      className="input-glass w-full font-mono text-xs"
+                    />
+                    {prewarmFocus && prewarmSuggestions.length > 0 && !prewarmStatus?.running && (
+                      <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-48 overflow-y-auto rounded-xl border border-white/[0.12] bg-[#0F1219] p-1 shadow-2xl">
+                        {prewarmSuggestions.map((s) => (
+                          <button
+                            key={s}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setPrewarmPath(s);
+                              setPrewarmFocus(false);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-[11px] text-zinc-200 hover:bg-emerald-500/15 hover:text-emerald-200"
+                          >
+                            <FolderOpen className="h-3 w-3 shrink-0 text-emerald-400" />
+                            <span className="truncate">{s}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={Boolean(prewarmStatus?.running)}
+                    onClick={() => {
+                      const next = !browseOpen;
+                      setBrowseOpen(next);
+                      if (next) loadBrowseDir(prewarmPath.trim() || undefined);
+                    }}
+                    className="btn-secondary inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs shrink-0 disabled:opacity-50"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5 text-emerald-400" />
+                    <span>{browseOpen ? 'Fechar explorador' : 'Explorar pastas'}</span>
+                  </button>
                 </div>
+
+                {/* Atalhos rápidos */}
+                <div className="flex flex-wrap gap-1.5">
+                  {(prewarmBookmarks.length > 0
+                    ? prewarmBookmarks.map((b) => ({ label: b.label, path: b.path }))
+                    : [
+                        { label: 'Mídia', path: '~/Downloads/media' },
+                        { label: 'Downloads', path: '~/Downloads' },
+                      ]
+                  ).map((bm) => (
+                    <button
+                      key={bm.path}
+                      type="button"
+                      disabled={Boolean(prewarmStatus?.running)}
+                      onClick={() => {
+                        setPrewarmPath(bm.path);
+                        if (browseOpen) loadBrowseDir(bm.path);
+                      }}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] transition disabled:opacity-50 ${
+                        prewarmPath === bm.path
+                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                          : 'border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:bg-white/[0.08]'
+                      }`}
+                    >
+                      {bm.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    disabled={Boolean(prewarmStatus?.running)}
+                    onClick={() => {
+                      setPrewarmPath('/storage/emulated/0/DCIM/Camera');
+                      if (browseOpen) loadBrowseDir('/storage/emulated/0/DCIM/Camera');
+                    }}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] transition disabled:opacity-50 ${
+                      prewarmPath === '/storage/emulated/0/DCIM/Camera'
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    Câmera
+                  </button>
+                </div>
+
+                {/* Navegador visual inline */}
+                {browseOpen && (
+                  <div className="rounded-xl border border-white/[0.08] bg-[#0A0C12]/80 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="truncate font-mono text-zinc-300" title={browsePath}>
+                        {browsePath || 'Carregando...'}
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {browseParent && (
+                          <button
+                            type="button"
+                            onClick={() => loadBrowseDir(browseParent)}
+                            className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-white/[0.1]"
+                          >
+                            <CornerLeftUp className="h-3 w-3" /> Subir
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {browseLoading ? (
+                      <div className="flex items-center gap-2 py-3 text-xs text-zinc-400">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                        Listando pastas...
+                      </div>
+                    ) : browseDirs.length === 0 ? (
+                      <div className="py-2 text-[11px] text-zinc-500">
+                        Nenhuma subpasta aqui — clique em <strong>Pré-gerar pasta</strong> para usar este caminho.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-48 overflow-y-auto">
+                        {browseDirs.map((d) => (
+                          <button
+                            key={d.path}
+                            type="button"
+                            onClick={() => loadBrowseDir(d.path)}
+                            className="flex items-center justify-between gap-1.5 rounded-lg border border-white/[0.06] bg-white/[0.03] px-2.5 py-1.5 text-left text-xs text-zinc-200 hover:border-emerald-500/35 hover:bg-emerald-500/10"
+                          >
+                            <span className="flex items-center gap-1.5 min-w-0">
+                              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                              <span className="truncate">{d.name}</span>
+                            </span>
+                            <ChevronRight className="h-3 w-3 shrink-0 text-zinc-500" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             ) : vaultUnlockedForPrewarm === false ? (
               <div className="flex items-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200">
@@ -807,18 +1016,39 @@ export function SystemView({
                 </span>
               </div>
             ) : (
-              <select
-                value={prewarmVaultPath}
-                onChange={(e) => setPrewarmVaultPath(e.target.value)}
-                disabled={Boolean(prewarmStatus?.running)}
-                className="input-glass w-full font-mono text-xs"
-              >
-                {vaultDirs.map((d) => (
-                  <option key={d || '__root__'} value={d}>
-                    {d ? `/${d}` : '/ (Raiz do Espaço Isolado)'}
-                  </option>
-                ))}
-              </select>
+              <div className="space-y-2">
+                <select
+                  value={prewarmVaultPath}
+                  onChange={(e) => setPrewarmVaultPath(e.target.value)}
+                  disabled={Boolean(prewarmStatus?.running)}
+                  className="input-glass w-full font-mono text-xs"
+                >
+                  {vaultDirs.map((d) => (
+                    <option key={d || '__root__'} value={d}>
+                      {d ? `/${d}` : '/ (Raiz do Espaço Isolado)'}
+                    </option>
+                  ))}
+                </select>
+                {vaultDirs.length > 1 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {vaultDirs.map((d) => (
+                      <button
+                        key={d || '__root_pill__'}
+                        type="button"
+                        disabled={Boolean(prewarmStatus?.running)}
+                        onClick={() => setPrewarmVaultPath(d)}
+                        className={`rounded-lg border px-2.5 py-1 font-mono text-[10px] transition disabled:opacity-50 ${
+                          prewarmVaultPath === d
+                            ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                            : 'border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:bg-white/[0.08]'
+                        }`}
+                      >
+                        {d ? `/${d}` : '/ (Raiz)'}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -851,7 +1081,7 @@ export function SystemView({
                     onChange={(e) => setPrewarmPreviews(e.target.checked)}
                     className="rounded border-white/20 bg-white/5 text-emerald-500"
                   />
-                  <span>Prévias animadas (vídeos)</span>
+                  <span>Prévias animadas & barra de seek (vídeos)</span>
                 </label>
               </div>
 
@@ -943,6 +1173,113 @@ export function SystemView({
             )}
           </div>
         )}
+      </div>
+
+      {/* Velocidade da Rede & Qualidade de Vídeo */}
+      <div className="glass-card p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-500/10 border border-sky-500/20">
+              <Gauge className="h-4 w-4 text-sky-400" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-100">Velocidade da Rede & Qualidade de Vídeo</h3>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Mede a taxa real entre este dispositivo e o servidor (LAN ou Tailscale) para estimar o bitrate de vídeo ideal.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={speedRunning}
+            onClick={handleRunSpeedTest}
+            className="btn-primary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs shrink-0 disabled:opacity-50"
+          >
+            {speedRunning ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Gauge className="h-3.5 w-3.5" />
+            )}
+            <span>{speedRunning ? speedStep || 'Testando...' : 'Testar rede agora'}</span>
+          </button>
+        </div>
+
+        {speedErr && (
+          <div className="rounded-xl border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+            {speedErr}
+          </div>
+        )}
+
+        {speedResult && (() => {
+          const tiers = [
+            { label: '720p HD', req: 5 },
+            { label: '1080p Full HD', req: 12 },
+            { label: '1080p Blu-Ray', req: 25 },
+            { label: '4K Streaming', req: 35 },
+            { label: '4K HDR Remux', req: 70 },
+          ];
+          const maxOk = [...tiers].reverse().find((t) => speedResult.download_mbps >= t.req * 1.25);
+          return (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/70 p-3.5">
+                  <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                    <ArrowDown className="h-3.5 w-3.5 text-emerald-400" /> Download (do servidor)
+                  </div>
+                  <div className="mt-1 font-mono text-xl font-semibold text-emerald-300">
+                    {speedResult.download_mbps.toFixed(1)} <span className="text-xs font-normal text-zinc-400">Mbps</span>
+                  </div>
+                  <div className="font-mono text-[11px] text-zinc-500">
+                    {speedResult.download_mbs.toFixed(1)} MB/s
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/70 p-3.5">
+                  <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                    <ArrowUp className="h-3.5 w-3.5 text-sky-400" /> Upload (para o servidor)
+                  </div>
+                  <div className="mt-1 font-mono text-xl font-semibold text-sky-300">
+                    {speedResult.upload_mbps.toFixed(1)} <span className="text-xs font-normal text-zinc-400">Mbps</span>
+                  </div>
+                  <div className="font-mono text-[11px] text-zinc-500">
+                    {speedResult.upload_mbs.toFixed(1)} MB/s
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/70 p-3.5">
+                  <div className="text-[11px] text-zinc-400">Latência / Máx. ideal</div>
+                  <div className="mt-1 font-mono text-xl font-semibold text-zinc-100">
+                    {speedResult.ping_ms.toFixed(1)} <span className="text-xs font-normal text-zinc-400">ms</span>
+                  </div>
+                  <div className="text-[11px] text-emerald-300 font-medium">
+                    {maxOk ? `Até ${maxOk.label}` : 'Abaixo de 720p estável'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {tiers.map((t) => {
+                  const ok = speedResult.download_mbps >= t.req * 1.25;
+                  const tight = !ok && speedResult.download_mbps >= t.req;
+                  return (
+                    <span
+                      key={t.label}
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-medium ${
+                        ok
+                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                          : tight
+                          ? 'border-amber-500/30 bg-amber-500/10 text-amber-200'
+                          : 'border-red-500/25 bg-red-500/10 text-red-300'
+                      }`}
+                    >
+                      <span>{t.label}</span>
+                      <span className="font-mono text-[10px] opacity-75">~{t.req} Mbps</span>
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Configuração de Prévias & Mídia (somente Admin) */}

@@ -34,6 +34,7 @@ import {
 import { api, ApiError } from '../lib/api';
 import { formatBytes } from '../lib/format';
 import { clearVaultPreviewCache, VideoHoverThumb } from '../components/VideoHoverThumb';
+import { VideoSeekBar } from '../components/VideoSeekBar';
 import type { FileBookmark, FileEntry, VaultEncryptedEntry, VaultStatus } from '../lib/types';
 
 interface Props {
@@ -110,6 +111,8 @@ export function VaultView({
     }
   });
   const [failedThumbs, setFailedThumbs] = useState<Record<string, boolean>>({});
+  const [vaultVideoTime, setVaultVideoTime] = useState(0);
+  const [vaultVideoDuration, setVaultVideoDuration] = useState(0);
   const vaultVideoRef = useRef<HTMLVideoElement>(null);
 
   const toggleViewMode = (m: 'list' | 'grid') => {
@@ -216,6 +219,8 @@ export function VaultView({
   }, []);
 
   useEffect(() => {
+    setVaultVideoTime(0);
+    setVaultVideoDuration(0);
     const v = vaultVideoRef.current;
     return () => {
       if (v) {
@@ -1656,17 +1661,45 @@ export function VaultView({
                 </>
               )}
               {activeMedia.is_video && !videoError && (
-                <video
-                  ref={vaultVideoRef}
-                  key={activeMedia.key}
-                  src={activeMedia.inlineUrl}
-                  controls
-                  autoPlay
-                  playsInline
-                  preload="metadata"
-                  onError={() => setVideoError(true)}
-                  className="max-h-[75vh] w-full max-w-4xl rounded-xl bg-black"
-                />
+                <div className="w-full max-w-4xl space-y-2">
+                  <video
+                    ref={vaultVideoRef}
+                    key={activeMedia.key}
+                    src={activeMedia.inlineUrl}
+                    controls
+                    autoPlay
+                    playsInline
+                    preload="metadata"
+                    onLoadedMetadata={(e) => {
+                      if (Number.isFinite(e.currentTarget.duration)) {
+                        setVaultVideoDuration(e.currentTarget.duration);
+                      }
+                    }}
+                    onDurationChange={(e) => {
+                      if (Number.isFinite(e.currentTarget.duration)) {
+                        setVaultVideoDuration(e.currentTarget.duration);
+                      }
+                    }}
+                    onTimeUpdate={(e) => setVaultVideoTime(e.currentTarget.currentTime || 0)}
+                    onError={() => setVideoError(true)}
+                    className="max-h-[68vh] w-full rounded-xl bg-black"
+                  />
+                  <VideoSeekBar
+                    duration={vaultVideoDuration}
+                    currentTime={vaultVideoTime}
+                    previewUrl={
+                      mode === 'open' && activeMedia.key.startsWith('open:')
+                        ? api.vaultOpenVideoPreviewUrl(activeMedia.key.slice(5))
+                        : null
+                    }
+                    onSeek={(sec) => {
+                      if (vaultVideoRef.current) {
+                        vaultVideoRef.current.currentTime = sec;
+                        setVaultVideoTime(sec);
+                      }
+                    }}
+                  />
+                </div>
               )}
               {activeMedia.is_video && videoError && (
                 <div className="rounded-2xl border border-amber-500/25 bg-amber-500/10 p-6 text-center text-xs text-amber-200 max-w-md space-y-3">

@@ -462,19 +462,32 @@ export const api = {
 
   // Torrents (Transmission RPC)
   getTorrents: () => request<TorrentOverview>('/api/torrents'),
-  addTorrentUrl: (url: string, download_dir?: string) =>
+  addTorrentUrl: (
+    url: string,
+    download_dir?: string,
+    to_vault = false,
+    vault_subpath = ''
+  ) =>
     request<unknown>('/api/torrents/add', {
       method: 'POST',
-      body: JSON.stringify({ url, download_dir }),
+      body: JSON.stringify({ url, download_dir, to_vault, vault_subpath }),
     }),
-  uploadTorrentFile: (file: File, download_dir?: string) =>
-    xhrUpload<unknown>(
-      `/api/torrents/upload${
-        download_dir ? `?download_dir=${encodeURIComponent(download_dir)}` : ''
-      }`,
-      file,
-      () => {}
-    ),
+  uploadTorrentFile: (
+    file: File,
+    download_dir?: string,
+    to_vault = false,
+    vault_subpath = ''
+  ) => {
+    const params = new URLSearchParams();
+    if (to_vault) {
+      params.set('to_vault', '1');
+      if (vault_subpath) params.set('vault_subpath', vault_subpath);
+    } else if (download_dir) {
+      params.set('download_dir', download_dir);
+    }
+    const qs = params.toString();
+    return xhrUpload<unknown>(`/api/torrents/upload${qs ? `?${qs}` : ''}`, file, () => {});
+  },
   torrentAction: (
     id: number,
     action: 'start' | 'stop' | 'remove' | 'remove_data'
@@ -533,4 +546,16 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
+
+  // Teste de velocidade da rede
+  speedtestDownloadUrl: (mb = 16) => `/api/system/speedtest/download?mb=${mb}&t=${Date.now()}`,
+  speedtestUpload: (payload: Uint8Array) =>
+    request<{ bytes: number; seconds: number; mbps: number; mb_per_sec: number }>(
+      '/api/system/speedtest/upload',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: payload as unknown as BodyInit,
+      }
+    ),
 };

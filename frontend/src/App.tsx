@@ -522,12 +522,14 @@ export default function App() {
           {tab === 'torrents' && can('torrents') && (
             <TorrentsView
               isAdmin={auth.role === 'admin'}
+              canVault={can('vault')}
               onAuthRequired={forceRelogin}
               onNotify={notify}
               onOpenFolder={(dir) => {
                 setFilesInitialPath(dir);
                 setTab('files');
               }}
+              onOpenTab={(t) => setTab(t)}
             />
           )}
           {tab === 'files' && can('files') && (

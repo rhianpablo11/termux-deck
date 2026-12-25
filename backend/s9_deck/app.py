@@ -1,3 +1,5 @@
+import os
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -118,6 +120,7 @@ _GZIP_SKIP_PREFIXES = (
     "/api/vault/open/thumb",
     "/api/vault/open/video-preview",
     "/api/vault/enc/download",
+    "/api/system/speedtest",
 )
 
 
@@ -692,23 +695,91 @@ def downloader_update_engine() -> Dict[str, Any]:
 
 # --- Torrents (Transmission RPC com controle de permissão e segurança da porta 9091) ---
 
-@app.get("/api/torrents", dependencies=[Depends(require_permission("torrents"))])
-def api_torrents_overview() -> Dict[str, Any]:
-    return torrents.get_overview()
+def _resolve_torrent_download_dir(
+    user: Dict[str, Any],
+    download_dir: Optional[str],
+    to_vault: bool = False,
+    vault_subpath: str = "",
+) -> Optional[str]:
+    if to_vault:
+        if not has_permission(user, "vault"):
+            raise HTTPException(
+                status_code=403,
+                detail="Você não tem permissão para salvar torrents no Cofre.",
+            )
+        vault.require_unlocked_key(user["username"])
+        target_dir = vault._resolve_open_path(vault_subpath)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(target_dir, 0o700)
+        except OSError:
+            pass
+        return str(target_dir)
+    if download_dir and download_dir.strip():
+        try:
+            cand = Path(download_dir.strip()).expanduser().resolve()
+            vdir = vault.VAULT_DIR.resolve()
+            if cand == vdir or vdir in cand.parents:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Para baixar direto no Cofre, selecione a opção Cofre (Opção A).",
+                )
+        except HTTPException:
+            raise
+        except OSError:
+            pass
+    return download_dir
 
 
-@app.post("/api/torrents/add", dependencies=[Depends(require_permission("torrents"))])
-def api_torrents_add(body: TorrentAddRequest) -> Dict[str, Any]:
-    return torrents.add_torrent_url(body.url, body.download_dir)
+@app.get("/api/torrents")
+def api_torrents_overview(
+    user: Dict[str, Any] = Depends(require_permission("torrents")),
+) -> Dict[str, Any]:
+    can_v = has_permission(user, "vault")
+    if can_v:
+        vs = vault.get_status(user["username"])
+        v_unlocked = bool(vs.get("unlocked"))
+        v_configured = bool(vs.get("configured"))
+    else:
+        v_unlocked = False
+        v_configured = False
+    return torrents.get_overview(
+        can_vault=can_v,
+        vault_unlocked=v_unlocked,
+        vault_configured=v_configured,
+    )
 
 
-@app.post("/api/torrents/upload", dependencies=[Depends(require_permission("torrents"))])
+@app.post("/api/torrents/add")
+def api_torrents_add(
+    body: TorrentAddRequest,
+    user: Dict[str, Any] = Depends(require_permission("torrents")),
+) -> Dict[str, Any]:
+    ddir = _resolve_torrent_download_dir(
+        user,
+        body.download_dir,
+        to_vault=body.to_vault,
+        vault_subpath=body.vault_subpath,
+    )
+    return torrents.add_torrent_url(body.url, ddir)
+
+
+@app.post("/api/torrents/upload")
 async def api_torrents_upload(
     request: Request,
     download_dir: Optional[str] = Query(default=None),
+    to_vault: bool = Query(default=False),
+    vault_subpath: str = Query(default=""),
+    user: Dict[str, Any] = Depends(require_permission("torrents")),
 ) -> Dict[str, Any]:
+    ddir = _resolve_torrent_download_dir(
+        user,
+        download_dir,
+        to_vault=to_vault,
+        vault_subpath=vault_subpath,
+    )
     raw = await request.body()
-    return torrents.add_torrent_bytes(raw, download_dir)
+    return torrents.add_torrent_bytes(raw, ddir)
 
 
 @app.post("/api/torrents/{torrent_id}/action", dependencies=[Depends(require_permission("torrents"))])
@@ -1117,6 +1188,63 @@ def api_system_media_settings_put(
     _admin: Dict[str, Any] = Depends(require_admin),
 ) -> Dict[str, Any]:
     return save_media_settings(body.dict(exclude_none=True))
+
+
+# --- Teste de velocidade da rede (LAN / Tailscale) ---
+
+_SPEEDTEST_CHUNK = bytes(range(256)) * 1024  # 256 KB pré-alocado em RAM
+
+
+@app.get("/api/system/speedtest/download")
+def api_system_speedtest_download(
+    mb: int = Query(default=16, ge=4, le=32),
+    _user: Dict[str, Any] = Depends(require_auth),
+) -> StreamingResponse:
+    total_bytes = int(mb) * 1024 * 1024
+    chunk_len = len(_SPEEDTEST_CHUNK)
+
+    def _gen():
+        remaining = total_bytes
+        while remaining > 0:
+            if remaining >= chunk_len:
+                yield _SPEEDTEST_CHUNK
+                remaining -= chunk_len
+            else:
+                yield _SPEEDTEST_CHUNK[:remaining]
+                remaining = 0
+
+    return StreamingResponse(
+        _gen(),
+        media_type="application/octet-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Length": str(total_bytes),
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/api/system/speedtest/upload")
+async def api_system_speedtest_upload(
+    request: Request,
+    _user: Dict[str, Any] = Depends(require_auth),
+) -> Dict[str, Any]:
+    max_bytes = 32 * 1024 * 1024
+    total = 0
+    t0 = time.monotonic()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(status_code=413, detail="Payload de teste excede 32 MB.")
+    elapsed = max(0.001, time.monotonic() - t0)
+    return {
+        "bytes": total,
+        "seconds": round(elapsed, 4),
+        "mbps": round((total * 8) / elapsed / 1_000_000, 2),
+        "mb_per_sec": round(total / elapsed / (1024 * 1024), 2),
+    }
 
 
 # --- Terminal WebSocket (autenticado + permissão 'terminal') ---

@@ -266,6 +266,8 @@ class VaultExportToServerRequest(BaseModel):
 class TorrentAddRequest(BaseModel):
     url: str = Field(..., min_length=4, max_length=4096)
     download_dir: Optional[str] = Field(default=None, max_length=500)
+    to_vault: bool = Field(default=False)
+    vault_subpath: str = Field(default="", max_length=500)
 
 
 class TorrentActionRequest(BaseModel):

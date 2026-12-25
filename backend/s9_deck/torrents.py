@@ -9,12 +9,13 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
-from .config import SECRETS_FILE, load_json, load_secrets, save_json_atomic
+from .config import DECK_DIR, SECRETS_FILE, load_json, load_secrets, save_json_atomic
 from .downloader import get_destinations
 from .process_manager import process_manager
 
 TRANSMISSION_RPC_URL = "http://127.0.0.1:9091/transmission/rpc"
 TRANSMISSION_SETTINGS = Path.home() / ".config" / "transmission-daemon" / "settings.json"
+VAULT_OPEN_DIR = (DECK_DIR / "vault" / "open").resolve()
 
 _SESSION_LOCK = threading.Lock()
 _CACHED_SID: Optional[str] = None
@@ -110,13 +111,34 @@ def _rpc_call(method: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[s
     raise HTTPException(status_code=502, detail="Falha ao negociar sessão RPC com Transmission.")
 
 
-def get_overview() -> Dict[str, Any]:
+def _is_in_vault_open(path_str: str) -> bool:
+    if not path_str:
+        return False
+    try:
+        rp = Path(path_str).resolve()
+        return rp == VAULT_OPEN_DIR or VAULT_OPEN_DIR in rp.parents
+    except OSError:
+        return False
+
+
+def get_overview(
+    can_vault: bool = False,
+    vault_unlocked: bool = False,
+    vault_configured: bool = False,
+) -> Dict[str, Any]:
     sess = _rpc_call("session-get")
     tor_res = _rpc_call("torrent-get", {"fields": _TORRENT_FIELDS})
     raw_list = tor_res.get("torrents", [])
 
     torrents: List[Dict[str, Any]] = []
     for t in raw_list:
+        raw_dir = t.get("downloadDir", "")
+        in_vault = _is_in_vault_open(raw_dir)
+        visible_dir = (
+            "Cofre Seguro (protegido)"
+            if (in_vault and (not can_vault or not vault_unlocked))
+            else raw_dir
+        )
         torrents.append(
             {
                 "id": t.get("id"),
@@ -130,7 +152,8 @@ def get_overview() -> Dict[str, Any]:
                 "size_when_done": int(t.get("sizeWhenDone", 0)),
                 "downloaded": int(t.get("downloadedEver", 0)),
                 "uploaded": int(t.get("uploadedEver", 0)),
-                "download_dir": t.get("downloadDir", ""),
+                "download_dir": visible_dir,
+                "in_vault": in_vault,
                 "error": t.get("errorString") or None,
                 "peers_connected": int(t.get("peersConnected", 0)),
                 "peers_sending": int(t.get("peersSendingToUs", 0)),
@@ -153,6 +176,9 @@ def get_overview() -> Dict[str, Any]:
             "download_queue_enabled": bool(sess.get("download-queue-enabled", True)),
         },
         "destinations": get_destinations(),
+        "can_vault": can_vault,
+        "vault_unlocked": vault_unlocked,
+        "vault_configured": vault_configured,
         "torrents": torrents,
     }
 

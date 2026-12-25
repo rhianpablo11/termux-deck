@@ -6,6 +6,7 @@ import {
   Gauge,
   Link2,
   Loader2,
+  Lock,
   Pause,
   Play,
   Plus,
@@ -16,6 +17,7 @@ import {
 import { api, ApiError } from '../lib/api';
 import { formatBytes, formatDuration } from '../lib/format';
 import type {
+  NavTab,
   TorrentItem,
   TorrentLimits,
   TorrentOverview,
@@ -24,9 +26,11 @@ import type {
 
 interface Props {
   isAdmin: boolean;
+  canVault?: boolean;
   onAuthRequired: () => void;
   onNotify: (type: 'ok' | 'err', text: string) => void;
   onOpenFolder: (path: string) => void;
+  onOpenTab?: (tab: NavTab) => void;
 }
 
 const STATUS_BADGE: Record<TorrentItem['status'], { label: string; cls: string }> = {
@@ -39,11 +43,21 @@ const STATUS_BADGE: Record<TorrentItem['status'], { label: string; cls: string }
   seed_wait: { label: 'Fila seed', cls: 'bg-emerald-500/10 border-emerald-500/20 text-emerald-200' },
 };
 
-export function TorrentsView({ isAdmin, onAuthRequired, onNotify, onOpenFolder }: Props) {
+export function TorrentsView({
+  isAdmin,
+  canVault = false,
+  onAuthRequired,
+  onNotify,
+  onOpenFolder,
+  onOpenTab,
+}: Props) {
   const [overview, setOverview] = useState<TorrentOverview | null>(null);
   const [offlineMsg, setOfflineMsg] = useState<string | null>(null);
   const [magnet, setMagnet] = useState('');
   const [dest, setDest] = useState('');
+  const [destToVault, setDestToVault] = useState(false);
+  const [vaultSubpath, setVaultSubpath] = useState('');
+  const [vaultDirs, setVaultDirs] = useState<string[]>(['']);
   const [adding, setAdding] = useState(false);
 
   // Limites
@@ -106,14 +120,39 @@ export function TorrentsView({ isAdmin, onAuthRequired, onNotify, onOpenFolder }
     return () => clearInterval(timer);
   }, [refresh, isAdmin]);
 
+  useEffect(() => {
+    if (!destToVault || !overview?.vault_unlocked) return;
+    let active = true;
+    api
+      .vaultOpenDirs()
+      .then((dirs) => {
+        if (active) setVaultDirs(dirs.length > 0 ? dirs : ['']);
+      })
+      .catch(() => {
+        if (active) setVaultDirs(['']);
+      });
+    return () => {
+      active = false;
+    };
+  }, [destToVault, overview?.vault_unlocked]);
+
   const handleAdd = async (e: FormEvent) => {
     e.preventDefault();
     if (!magnet.trim()) return;
+    if (destToVault && !overview?.vault_unlocked) {
+      onNotify('err', 'Destranque o Cofre antes de baixar torrents direto nele.');
+      return;
+    }
     setAdding(true);
     try {
-      await api.addTorrentUrl(magnet.trim(), dest || undefined);
+      await api.addTorrentUrl(
+        magnet.trim(),
+        destToVault ? undefined : dest || undefined,
+        destToVault,
+        vaultSubpath
+      );
       setMagnet('');
-      onNotify('ok', 'Torrent adicionado!');
+      onNotify('ok', destToVault ? 'Torrent adicionado direto no Cofre (Opção A)!' : 'Torrent adicionado!');
       await refresh();
     } catch (err) {
       handleErr(err);
@@ -123,10 +162,25 @@ export function TorrentsView({ isAdmin, onAuthRequired, onNotify, onOpenFolder }
   };
 
   const handleUploadTorrent = async (file: File) => {
+    if (destToVault && !overview?.vault_unlocked) {
+      onNotify('err', 'Destranque o Cofre antes de baixar torrents direto nele.');
+      if (torrentFileRef.current) torrentFileRef.current.value = '';
+      return;
+    }
     setAdding(true);
     try {
-      await api.uploadTorrentFile(file, dest || undefined);
-      onNotify('ok', `Arquivo .torrent adicionado: ${file.name}`);
+      await api.uploadTorrentFile(
+        file,
+        destToVault ? undefined : dest || undefined,
+        destToVault,
+        vaultSubpath
+      );
+      onNotify(
+        'ok',
+        destToVault
+          ? `Arquivo .torrent adicionado direto no Cofre: ${file.name}`
+          : `Arquivo .torrent adicionado: ${file.name}`
+      );
       await refresh();
     } catch (err) {
       handleErr(err);
@@ -226,7 +280,7 @@ export function TorrentsView({ isAdmin, onAuthRequired, onNotify, onOpenFolder }
             />
           </div>
           <div className="flex gap-2">
-            <button type="submit" disabled={adding || !magnet.trim()} className="btn-primary px-4">
+            <button type="submit" disabled={adding || !magnet.trim() || (destToVault && !overview?.vault_unlocked)} className="btn-primary px-4">
               {adding ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
               Adicionar
             </button>
@@ -250,23 +304,78 @@ export function TorrentsView({ isAdmin, onAuthRequired, onNotify, onOpenFolder }
           </div>
         </form>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] text-zinc-500 mr-1">Destino:</span>
-          {(overview?.destinations || []).map((d) => (
-            <button
-              key={d.id}
-              type="button"
-              onClick={() => setDest(d.path)}
-              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-xs transition ${
-                dest === d.path
-                  ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
-                  : 'bg-white/[0.04] border-white/[0.07] text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <FolderOpen className="h-3 w-3" />
-              {d.label}
-            </button>
-          ))}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-zinc-500 mr-1">Destino:</span>
+            {(overview?.destinations || []).map((d) => (
+              <button
+                key={d.id}
+                type="button"
+                onClick={() => {
+                  setDestToVault(false);
+                  setDest(d.path);
+                }}
+                className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-xs transition ${
+                  !destToVault && dest === d.path
+                    ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                    : 'bg-white/[0.04] border-white/[0.07] text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <FolderOpen className="h-3 w-3" />
+                {d.label}
+              </button>
+            ))}
+            {(canVault || overview?.can_vault) && (
+              <button
+                type="button"
+                onClick={() => setDestToVault(true)}
+                className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-xs transition ${
+                  destToVault
+                    ? 'bg-amber-500/20 border-amber-500/40 text-amber-200'
+                    : 'bg-white/[0.04] border-white/[0.07] text-amber-300/80 hover:bg-amber-500/10'
+                }`}
+              >
+                <Lock className="h-3 w-3" />
+                Cofre (Opção A)
+              </button>
+            )}
+          </div>
+
+          {destToVault && (
+            overview?.vault_unlocked ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-xs">
+                <Lock className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                <span className="text-amber-200/90 shrink-0">Subpasta no Cofre:</span>
+                <select
+                  value={vaultSubpath}
+                  onChange={(e) => setVaultSubpath(e.target.value)}
+                  className="input-glass py-1 text-xs font-mono flex-1 min-w-[160px]"
+                >
+                  {vaultDirs.map((d) => (
+                    <option key={d || '__root__'} value={d}>
+                      {d ? `/${d}` : '/ (Raiz do Espaço Isolado)'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                <span className="inline-flex items-center gap-1.5">
+                  <Lock className="h-3.5 w-3.5 text-amber-400" />
+                  Cofre trancado. Destranque para baixar torrents direto nele.
+                </span>
+                {onOpenTab && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenTab('vault')}
+                    className="rounded-lg border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-500/30"
+                  >
+                    Ir ao Cofre destrancar
+                  </button>
+                )}
+              </div>
+            )
+          )}
         </div>
       </div>
 
@@ -289,6 +398,12 @@ export function TorrentsView({ isAdmin, onAuthRequired, onNotify, onOpenFolder }
                     >
                       {badge.label}
                     </span>
+                    {t.in_vault && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-200">
+                        <Lock className="h-2.5 w-2.5" />
+                        Cofre
+                      </span>
+                    )}
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] text-zinc-400">
                     <span>{t.percent.toFixed(1)}%</span>
@@ -315,11 +430,14 @@ export function TorrentsView({ isAdmin, onAuthRequired, onNotify, onOpenFolder }
                   </button>
                   <button
                     type="button"
-                    onClick={() => onOpenFolder(t.download_dir)}
+                    onClick={() => {
+                      if (t.in_vault && onOpenTab) onOpenTab('vault');
+                      else onOpenFolder(t.download_dir);
+                    }}
                     className="btn-secondary py-1.5 px-2.5 text-xs"
-                    title="Abrir pasta"
+                    title={t.in_vault ? 'Abrir no Cofre' : 'Abrir pasta'}
                   >
-                    <FolderOpen className="h-3.5 w-3.5" />
+                    {t.in_vault ? <Lock className="h-3.5 w-3.5 text-amber-300" /> : <FolderOpen className="h-3.5 w-3.5" />}
                   </button>
                   <button
                     type="button"
