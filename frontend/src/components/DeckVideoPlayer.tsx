@@ -8,6 +8,7 @@ import {
   useState,
 } from 'react';
 import {
+  Check,
   Loader2,
   Maximize,
   Minimize,
@@ -16,10 +17,14 @@ import {
   Play,
   RotateCcw,
   RotateCw,
+  Search,
+  Sparkles,
+  Subtitles,
   Volume2,
   VolumeX,
   ZoomIn,
 } from 'lucide-react';
+import type { OnlineSubtitleCandidate, SubtitleTrack } from '../lib/types';
 import {
   fetchVideoPreviewAsset,
   getCachedPreviewAsset,
@@ -37,11 +42,72 @@ interface Props {
   onCompatSeek?: (seconds: number) => void;
   onError?: () => void;
   onTimeChange?: (seconds: number) => void;
+  subtitles?: SubtitleTrack[];
+  getSubtitleVttUrl?: (track: SubtitleTrack, offsetMs: number) => string;
+  onSearchOnlineSubtitles?: (lang: string) => Promise<OnlineSubtitleCandidate[]>;
+  onDownloadOnlineSubtitle?: (candidate: OnlineSubtitleCandidate) => Promise<void>;
 }
 
+type MenuKind = null | 'speed' | 'zoom' | 'subtitles' | 'enhance';
+type EnhancePreset = 'off' | 'soft' | 'strong' | 'vivid';
+type SubSize = 'sm' | 'md' | 'lg';
+
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const ZOOM_PRESETS: { label: string; fit: 'contain' | 'cover'; zoom: number }[] = [
+  { label: 'Ajustar (Fit)', fit: 'contain', zoom: 1 },
+  { label: 'Preencher (Fill)', fit: 'cover', zoom: 1 },
+  { label: 'Cinema 1.25×', fit: 'cover', zoom: 1.25 },
+  { label: 'Cinema 1.35×', fit: 'cover', zoom: 1.35 },
+  { label: 'Zoom 1.5×', fit: 'cover', zoom: 1.5 },
+  { label: 'Zoom 1.75×', fit: 'cover', zoom: 1.75 },
+  { label: 'Zoom 2.0×', fit: 'cover', zoom: 2.0 },
+  { label: 'Zoom 2.5×', fit: 'cover', zoom: 2.5 },
+];
+const ENHANCE_PRESETS: { id: EnhancePreset; label: string; desc: string; filter?: string }[] = [
+  { id: 'off', label: 'Original', desc: 'Sem filtros' },
+  {
+    id: 'soft',
+    label: 'Nitidez Suave',
+    desc: 'Realça detalhes sem ruído',
+    filter: 'url(#deck-sharp-soft) contrast(1.04)',
+  },
+  {
+    id: 'strong',
+    label: 'Cinema HD+',
+    desc: 'Nitidez + contraste p/ zoom',
+    filter: 'url(#deck-sharp-strong) contrast(1.08) saturate(1.08)',
+  },
+  {
+    id: 'vivid',
+    label: 'Vívido HDR',
+    desc: 'Cores e brilho aprimorados',
+    filter: 'contrast(1.12) saturate(1.22) brightness(1.03)',
+  },
+];
 const VOL_KEY = 'termux_deck_player_vol';
 const MUTE_KEY = 'termux_deck_player_muted';
+const ENHANCE_KEY = 'termux_deck_player_enhance';
+const SUB_SIZE_KEY = 'termux_deck_player_subsize';
+
+function loadSavedEnhance(): EnhancePreset {
+  try {
+    const raw = localStorage.getItem(ENHANCE_KEY);
+    if (raw === 'off' || raw === 'soft' || raw === 'strong' || raw === 'vivid') return raw;
+  } catch {
+    // ignore
+  }
+  return 'off';
+}
+
+function loadSavedSubSize(): SubSize {
+  try {
+    const raw = localStorage.getItem(SUB_SIZE_KEY);
+    if (raw === 'sm' || raw === 'md' || raw === 'lg') return raw;
+  } catch {
+    // ignore
+  }
+  return 'md';
+}
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return '0:00';
@@ -81,6 +147,10 @@ export function DeckVideoPlayer({
   onCompatSeek,
   onError,
   onTimeChange,
+  subtitles = [],
+  getSubtitleVttUrl,
+  onSearchOnlineSubtitles,
+  onDownloadOnlineSubtitle,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -100,11 +170,12 @@ export function DeckVideoPlayer({
   const playAttemptedSrcRef = useRef<string | null>(null);
   const playingRef = useRef(false);
   const draggingRef = useRef(false);
-  const speedOpenRef = useRef(false);
+  const menuOpenRef = useRef(false);
   const bufferingRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const loadingRef = useRef(false);
   const mountedRef = useRef(true);
+  const autoSelectedSubForRef = useRef<string | null>(null);
 
   const [playing, setPlaying] = useState(false);
   const [buffering, setBuffering] = useState(false);
@@ -115,7 +186,7 @@ export function DeckVideoPlayer({
   const [muted, setMuted] = useState<boolean>(() => loadSavedMuted());
   const [autoplayMutedNotice, setAutoplayMutedNotice] = useState(false);
   const [speed, setSpeed] = useState(1);
-  const [speedOpen, setSpeedOpen] = useState(false);
+  const [openMenu, setOpenMenu] = useState<MenuKind>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [skipFlash, setSkipFlash] = useState<{ label: string; side: 'left' | 'right' } | null>(null);
@@ -123,6 +194,17 @@ export function DeckVideoPlayer({
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [zoomFlash, setZoomFlash] = useState<string | null>(null);
+  const [enhance, setEnhance] = useState<EnhancePreset>(() => loadSavedEnhance());
+
+  // Legendas
+  const [activeSubId, setActiveSubId] = useState<string | null>(null);
+  const [subOffsetMs, setSubOffsetMs] = useState(0);
+  const [subSize, setSubSize] = useState<SubSize>(() => loadSavedSubSize());
+  const [onlineLang, setOnlineLang] = useState<'pob' | 'eng'>('pob');
+  const [onlineSearching, setOnlineSearching] = useState(false);
+  const [onlineResults, setOnlineResults] = useState<OnlineSubtitleCandidate[] | null>(null);
+  const [onlineDownloadingId, setOnlineDownloadingId] = useState<string | null>(null);
+  const [onlineErr, setOnlineErr] = useState('');
 
   // Sprite preview state
   const [asset, setAsset] = useState<PreviewAsset | null>(() =>
@@ -148,8 +230,61 @@ export function DeckVideoPlayer({
     draggingRef.current = dragging;
   }, [dragging]);
   useEffect(() => {
-    speedOpenRef.current = speedOpen;
-  }, [speedOpen]);
+    menuOpenRef.current = openMenu !== null;
+  }, [openMenu]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ENHANCE_KEY, enhance);
+    } catch {
+      // ignore
+    }
+  }, [enhance]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SUB_SIZE_KEY, subSize);
+    } catch {
+      // ignore
+    }
+  }, [subSize]);
+
+  // Auto-seleciona a melhor legenda padrão ao carregar a lista pela primeira vez para este vídeo
+  useEffect(() => {
+    if (subtitles.length === 0) return;
+    if (autoSelectedSubForRef.current === (title || src)) {
+      // Mantém seleção atual se ainda existir
+      if (activeSubId && !subtitles.some((s) => s.id === activeSubId)) {
+        const def = subtitles.find((s) => s.default) || subtitles[0];
+        setActiveSubId(def.id);
+      }
+      return;
+    }
+    autoSelectedSubForRef.current = title || src;
+    const def = subtitles.find((s) => s.default);
+    setActiveSubId(def ? def.id : null);
+  }, [subtitles, title, src, activeSubId]);
+
+  const activeSubTrack = activeSubId ? subtitles.find((s) => s.id === activeSubId) || null : null;
+  const activeSubVttUrl =
+    activeSubTrack && getSubtitleVttUrl ? getSubtitleVttUrl(activeSubTrack, subOffsetMs) : null;
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || !activeSubVttUrl) return;
+    const forceShow = () => {
+      try {
+        for (let i = 0; i < v.textTracks.length; i++) {
+          v.textTracks[i].mode = 'showing';
+        }
+      } catch {
+        // ignore
+      }
+    };
+    forceShow();
+    const t = setTimeout(forceShow, 250);
+    return () => clearTimeout(t);
+  }, [activeSubVttUrl]);
   useEffect(() => {
     bufferingRef.current = buffering;
   }, [buffering]);
@@ -217,10 +352,10 @@ export function DeckVideoPlayer({
     (autoHide = true) => {
       setHudVisible(true);
       clearHideTimer();
-      if (autoHide && playingRef.current && !draggingRef.current && !speedOpenRef.current && !bufferingRef.current) {
+      if (autoHide && playingRef.current && !draggingRef.current && !menuOpenRef.current && !bufferingRef.current) {
         const delay = isTouchDeviceRef.current ? 4500 : 2800;
         hideTimerRef.current = setTimeout(() => {
-          if (playingRef.current && !draggingRef.current && !speedOpenRef.current && !bufferingRef.current) {
+          if (playingRef.current && !draggingRef.current && !menuOpenRef.current && !bufferingRef.current) {
             setHudVisible(false);
           }
         }, delay);
@@ -230,19 +365,19 @@ export function DeckVideoPlayer({
   );
 
   useEffect(() => {
-    if (!playing || dragging || buffering || speedOpen) {
+    if (!playing || dragging || buffering || openMenu !== null) {
       clearHideTimer();
       setHudVisible(true);
       return;
     }
     const delay = isTouchDeviceRef.current ? 4500 : 2800;
     hideTimerRef.current = setTimeout(() => {
-      if (playingRef.current && !draggingRef.current && !speedOpenRef.current && !bufferingRef.current) {
+      if (playingRef.current && !draggingRef.current && !menuOpenRef.current && !bufferingRef.current) {
         setHudVisible(false);
       }
     }, delay);
     return clearHideTimer;
-  }, [playing, dragging, buffering, speedOpen, clearHideTimer]);
+  }, [playing, dragging, buffering, openMenu, clearHideTimer]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -276,7 +411,10 @@ export function DeckVideoPlayer({
     if (!compatMode) setLocalDuration(0);
     setBufferedPct(0);
     setBuffering(true);
-    setSpeedOpen(false);
+    setOpenMenu(null);
+    setOnlineResults(null);
+    setOnlineErr('');
+    setSubOffsetMs(0);
     setAutoplayMutedNotice(false);
     setZoom(1);
     setPan({ x: 0, y: 0 });
@@ -693,15 +831,15 @@ export function DeckVideoPlayer({
         const next = !vis;
         clearHideTimer();
         if (next) {
-          if (playingRef.current && !draggingRef.current && !speedOpenRef.current && !bufferingRef.current) {
+          if (playingRef.current && !draggingRef.current && !menuOpenRef.current && !bufferingRef.current) {
             hideTimerRef.current = setTimeout(() => {
-              if (playingRef.current && !draggingRef.current && !speedOpenRef.current && !bufferingRef.current) {
+              if (playingRef.current && !draggingRef.current && !menuOpenRef.current && !bufferingRef.current) {
                 setHudVisible(false);
               }
             }, 4500);
           }
         } else {
-          setSpeedOpen(false);
+          setOpenMenu(null);
         }
         return next;
       });
@@ -792,7 +930,7 @@ export function DeckVideoPlayer({
       }}
       onMouseLeave={() => {
         if (isRecentTouch()) return;
-        if (playingRef.current && !draggingRef.current && !speedOpenRef.current) {
+        if (playingRef.current && !draggingRef.current && !menuOpenRef.current) {
           setHudVisible(false);
         }
       }}
@@ -809,6 +947,26 @@ export function DeckVideoPlayer({
         isFullscreen ? 'h-full w-full flex items-center justify-center rounded-none' : 'max-w-4xl rounded-xl border border-white/[0.08]'
       } ${!hudVisible && playing ? 'cursor-none' : ''}`}
     >
+      {/* Filtros SVG de nitidez (executados via GPU no navegador — 0% CPU no servidor) */}
+      <svg width="0" height="0" className="absolute pointer-events-none" aria-hidden="true">
+        <defs>
+          <filter id="deck-sharp-soft">
+            <feConvolveMatrix
+              order="3"
+              preserveAlpha="true"
+              kernelMatrix="0 -0.35 0 -0.35 2.4 -0.35 0 -0.35 0"
+            />
+          </filter>
+          <filter id="deck-sharp-strong">
+            <feConvolveMatrix
+              order="3"
+              preserveAlpha="true"
+              kernelMatrix="0 -0.6 0 -0.6 3.4 -0.6 0 -0.6 0"
+            />
+          </filter>
+        </defs>
+      </svg>
+
       <video
         ref={videoRef}
         src={src}
@@ -826,8 +984,9 @@ export function DeckVideoPlayer({
               : undefined,
           transformOrigin: 'center center',
           willChange: zoom > 1.005 ? 'transform' : undefined,
+          filter: ENHANCE_PRESETS.find((p) => p.id === enhance)?.filter,
         }}
-        className={`w-full bg-black outline-none ${
+        className={`w-full bg-black outline-none sub-size-${subSize} ${
           fitMode === 'cover' ? 'object-cover' : 'object-contain'
         } ${isFullscreen ? 'h-full' : 'max-h-[72vh]'}`}
         onPlay={() => setPlaying(true)}
@@ -873,7 +1032,18 @@ export function DeckVideoPlayer({
           setBuffering(false);
           onError?.();
         }}
-      />
+      >
+        {activeSubVttUrl && activeSubTrack && (
+          <track
+            key={activeSubVttUrl}
+            kind="subtitles"
+            src={activeSubVttUrl}
+            srcLang={activeSubTrack.lang || 'pt-BR'}
+            label={activeSubTrack.label}
+            default
+          />
+        )}
+      </video>
 
       {/* Barra superior (título em tela cheia / modo compatível) */}
       {(title || compatMode) && (
@@ -1124,44 +1294,331 @@ export function DeckVideoPlayer({
             </span>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
-            {/* Ajuste / Zoom (Fill / 18:9 / 20:9) */}
-            {(zoom > 1.05 || fitMode === 'cover') && (
+          <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+            {/* Realce de Imagem / Nitidez HD+ */}
+            <div className="relative">
               <button
                 type="button"
-                onClick={resetZoom}
-                title="Voltar ao ajuste original (1×)"
-                className="rounded-lg px-1.5 py-1 font-mono text-[10px] font-medium text-emerald-300 hover:bg-white/15 active:scale-95"
+                onClick={() => setOpenMenu((m) => (m === 'enhance' ? null : 'enhance'))}
+                title="Realce de imagem / Nitidez HD+"
+                aria-label="Realce de imagem"
+                className={`rounded-lg p-1.5 hover:bg-white/15 active:scale-95 ${
+                  enhance !== 'off' ? 'text-emerald-300' : 'text-white'
+                }`}
               >
-                1×
+                <Sparkles className="h-4 w-4" />
               </button>
+              {openMenu === 'enhance' && (
+                <div className="absolute bottom-9 right-0 z-30 w-52 rounded-xl border border-white/15 bg-[#0C0F16]/95 p-1.5 shadow-2xl backdrop-blur-md space-y-0.5">
+                  <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-zinc-400">
+                    Realce HD+ (GPU)
+                  </div>
+                  {ENHANCE_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        setEnhance(p.id);
+                        setOpenMenu(null);
+                        flashZoom(p.label);
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                        enhance === p.id
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'text-zinc-200 hover:bg-white/10'
+                      }`}
+                    >
+                      <span className="min-w-0">
+                        <span className="block text-xs font-medium">{p.label}</span>
+                        <span className="block text-[10px] text-zinc-400">{p.desc}</span>
+                      </span>
+                      {enhance === p.id && <Check className="h-3.5 w-3.5 shrink-0" />}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Legendas (CC) + Sincronização + Busca Online */}
+            {(subtitles.length > 0 || onSearchOnlineSubtitles) && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setOpenMenu((m) => (m === 'subtitles' ? null : 'subtitles'))}
+                  title="Legendas (CC)"
+                  aria-label="Legendas"
+                  className={`rounded-lg p-1.5 hover:bg-white/15 active:scale-95 ${
+                    activeSubTrack ? 'text-emerald-300' : 'text-white'
+                  }`}
+                >
+                  <Subtitles className="h-4 w-4" />
+                </button>
+                {openMenu === 'subtitles' && (
+                  <div className="absolute bottom-9 right-0 z-30 w-72 max-h-[60vh] overflow-y-auto rounded-xl border border-white/15 bg-[#0C0F16]/95 p-2 shadow-2xl backdrop-blur-md space-y-2.5">
+                    <div className="flex items-center justify-between px-1">
+                      <span className="text-[10px] font-medium uppercase tracking-wider text-zinc-400">
+                        Legendas
+                      </span>
+                      <div className="flex items-center gap-0.5 rounded-lg bg-white/[0.06] p-0.5">
+                        {(['sm', 'md', 'lg'] as SubSize[]).map((sz) => (
+                          <button
+                            key={sz}
+                            type="button"
+                            onClick={() => setSubSize(sz)}
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                              subSize === sz
+                                ? 'bg-emerald-500/25 text-emerald-300'
+                                : 'text-zinc-400 hover:text-white'
+                            }`}
+                          >
+                            {sz === 'sm' ? 'P' : sz === 'md' ? 'M' : 'G'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setActiveSubId(null)}
+                        className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                          !activeSubTrack
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'text-zinc-200 hover:bg-white/10'
+                        }`}
+                      >
+                        <span>Desativada</span>
+                        {!activeSubTrack && <Check className="h-3.5 w-3.5" />}
+                      </button>
+                      {subtitles.map((tr) => (
+                        <button
+                          key={tr.id}
+                          type="button"
+                          onClick={() => setActiveSubId(tr.id)}
+                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                            activeSubId === tr.id
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'text-zinc-200 hover:bg-white/10'
+                          }`}
+                        >
+                          <span className="truncate">{tr.label}</span>
+                          {activeSubId === tr.id && <Check className="h-3.5 w-3.5 shrink-0" />}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Ajuste fino de sincronização */}
+                    {activeSubTrack && (
+                      <div className="border-t border-white/10 pt-2 space-y-1.5">
+                        <div className="flex items-center justify-between px-1 text-[10px] text-zinc-400">
+                          <span>Sincronização</span>
+                          <span className="font-mono text-zinc-200">
+                            {subOffsetMs === 0
+                              ? '0.00s'
+                              : `${subOffsetMs > 0 ? '+' : ''}${(subOffsetMs / 1000).toFixed(2)}s`}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-5 gap-1">
+                          {[-500, -250, 0, 250, 500].map((delta) => (
+                            <button
+                              key={delta}
+                              type="button"
+                              onClick={() =>
+                                setSubOffsetMs((cur) => (delta === 0 ? 0 : cur + delta))
+                              }
+                              className="rounded-md border border-white/10 bg-white/[0.05] py-1 font-mono text-[10px] text-zinc-200 hover:bg-white/15"
+                            >
+                              {delta === 0 ? '0' : `${delta > 0 ? '+' : ''}${delta / 1000}s`}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Busca online (OpenSubtitles) */}
+                    {onSearchOnlineSubtitles && (
+                      <div className="border-t border-white/10 pt-2 space-y-2">
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={onlineLang}
+                            onChange={(e) => setOnlineLang(e.target.value as 'pob' | 'eng')}
+                            className="rounded-lg border border-white/15 bg-black/60 px-2 py-1 text-[11px] text-zinc-200"
+                          >
+                            <option value="pob">PT-BR</option>
+                            <option value="eng">EN</option>
+                          </select>
+                          <button
+                            type="button"
+                            disabled={onlineSearching}
+                            onClick={async () => {
+                              setOnlineSearching(true);
+                              setOnlineErr('');
+                              try {
+                                const list = await onSearchOnlineSubtitles(onlineLang);
+                                setOnlineResults(list);
+                              } catch (err) {
+                                setOnlineErr(
+                                  err instanceof Error ? err.message : 'Erro ao buscar legendas.'
+                                );
+                              } finally {
+                                setOnlineSearching(false);
+                              }
+                            }}
+                            className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
+                          >
+                            {onlineSearching ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Search className="h-3 w-3" />
+                            )}
+                            <span>Buscar online</span>
+                          </button>
+                        </div>
+
+                        {onlineErr && (
+                          <div className="text-[10px] text-red-300 px-1">{onlineErr}</div>
+                        )}
+
+                        {onlineResults && (
+                          <div className="max-h-36 overflow-y-auto space-y-1">
+                            {onlineResults.length === 0 ? (
+                              <div className="px-1 py-2 text-center text-[10px] text-zinc-400">
+                                Nenhuma legenda encontrada para este idioma.
+                              </div>
+                            ) : (
+                              onlineResults.map((cand) => (
+                                <button
+                                  key={cand.id}
+                                  type="button"
+                                  disabled={!onDownloadOnlineSubtitle || onlineDownloadingId === cand.id}
+                                  onClick={async () => {
+                                    if (!onDownloadOnlineSubtitle) return;
+                                    setOnlineDownloadingId(cand.id);
+                                    setOnlineErr('');
+                                    try {
+                                      await onDownloadOnlineSubtitle(cand);
+                                      setOnlineResults(null);
+                                      autoSelectedSubForRef.current = null;
+                                    } catch (err) {
+                                      setOnlineErr(
+                                        err instanceof Error ? err.message : 'Falha ao baixar legenda.'
+                                      );
+                                    } finally {
+                                      setOnlineDownloadingId(null);
+                                    }
+                                  }}
+                                  className="flex w-full items-start justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.04] p-1.5 text-left hover:bg-white/10 disabled:opacity-50"
+                                >
+                                  <span className="min-w-0 flex-1">
+                                    <span className="block truncate text-[11px] text-zinc-100">
+                                      {cand.release || cand.filename}
+                                    </span>
+                                    <span className="flex items-center gap-1.5 text-[9px] text-zinc-400">
+                                      <span
+                                        className={
+                                          cand.sync_quality === 'exact'
+                                            ? 'text-emerald-300 font-medium'
+                                            : cand.sync_quality === 'high'
+                                            ? 'text-sky-300 font-medium'
+                                            : 'text-zinc-400'
+                                        }
+                                      >
+                                        {cand.sync_quality === 'exact'
+                                          ? 'Hash exato'
+                                          : cand.sync_quality === 'high'
+                                          ? 'Release alta'
+                                          : 'Padrão'}
+                                      </span>
+                                      <span>· {cand.downloads} dls</span>
+                                    </span>
+                                  </span>
+                                  {onlineDownloadingId === cand.id && (
+                                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-300 mt-0.5" />
+                                  )}
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
-            <button
-              type="button"
-              onClick={cycleFitZoom}
-              aria-label="Ajuste de tela e zoom"
-              title="Ajustar / Preencher tela / Zoom (Z)"
-              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium hover:bg-white/15 active:scale-95 ${
-                fitMode === 'cover' || zoom > 1.05 ? 'text-emerald-300' : 'text-white'
-              }`}
-            >
-              <ZoomIn className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline font-mono text-[10px]">
-                {zoom > 1.05 ? `${zoom.toFixed(1)}×` : fitMode === 'cover' ? 'Fill' : 'Fit'}
-              </span>
-            </button>
+
+            {/* Ajuste / Zoom (Popover estilo Velocidade) */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setOpenMenu((m) => (m === 'zoom' ? null : 'zoom'))}
+                aria-label="Ajuste de tela e zoom"
+                title="Ajustar / Preencher tela / Zoom (Z)"
+                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium hover:bg-white/15 active:scale-95 ${
+                  fitMode === 'cover' || zoom > 1.05 ? 'text-emerald-300' : 'text-white'
+                }`}
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline font-mono text-[10px]">
+                  {zoom > 1.05 ? `${zoom.toFixed(2)}×` : fitMode === 'cover' ? 'Fill' : 'Fit'}
+                </span>
+              </button>
+              {openMenu === 'zoom' && (
+                <div className="absolute bottom-9 right-0 z-30 w-44 rounded-xl border border-white/15 bg-[#0C0F16]/95 p-1 shadow-2xl backdrop-blur-md">
+                  <div className="px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-zinc-400">
+                    Tela & Zoom
+                  </div>
+                  {ZOOM_PRESETS.map((p) => {
+                    const active = fitMode === p.fit && Math.abs(zoom - p.zoom) < 0.04;
+                    return (
+                      <button
+                        key={p.label}
+                        type="button"
+                        onClick={() => {
+                          setFitMode(p.fit);
+                          setZoom(p.zoom);
+                          setPan({ x: 0, y: 0 });
+                          setOpenMenu(null);
+                          flashZoom(p.label);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                          active
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'text-zinc-200 hover:bg-white/10'
+                        }`}
+                      >
+                        <span>{p.label}</span>
+                        {active && <Check className="h-3 w-3" />}
+                      </button>
+                    );
+                  })}
+                  {zoom > 1.05 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetZoom();
+                        setOpenMenu(null);
+                      }}
+                      className="mt-1 w-full rounded-lg border-t border-white/10 px-2.5 py-1.5 text-left font-mono text-[11px] text-amber-300 hover:bg-white/10"
+                    >
+                      Resetar ({zoom.toFixed(2)}× → 1×)
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
 
             {/* Velocidade */}
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setSpeedOpen((o) => !o)}
+                onClick={() => setOpenMenu((m) => (m === 'speed' ? null : 'speed'))}
                 title="Velocidade de reprodução"
                 className="rounded-lg px-2 py-1 font-mono text-[11px] font-medium hover:bg-white/15 active:scale-95"
               >
                 {speed}×
               </button>
-              {speedOpen && (
+              {openMenu === 'speed' && (
                 <div className="absolute bottom-9 right-0 z-30 flex flex-col rounded-xl border border-white/15 bg-[#0C0F16]/95 p-1 shadow-2xl backdrop-blur-md">
                   {SPEEDS.map((sp) => (
                     <button
@@ -1169,7 +1626,7 @@ export function DeckVideoPlayer({
                       type="button"
                       onClick={() => {
                         setSpeed(sp);
-                        setSpeedOpen(false);
+                        setOpenMenu(null);
                       }}
                       className={`rounded-lg px-3 py-1 text-left font-mono text-xs transition ${
                         speed === sp

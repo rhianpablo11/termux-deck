@@ -134,7 +134,7 @@ fi
 info "Atualizando índices e instalando pacotes base do Termux..."
 if command -v pkg >/dev/null 2>&1; then
   pkg update -y || true
-  PKGS=(python openssh openssl curl python-cryptography python-pillow nodejs termux-api procps)
+  PKGS=(python openssh openssl curl python-cryptography python-pillow nodejs termux-api procps unzip tar 7zip unrar)
   if [ "$WITH_DOWNLOADER" -eq 1 ]; then
     PKGS+=(ffmpeg libc++)
   fi

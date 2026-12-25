@@ -1637,6 +1637,44 @@ export function SystemView({
             </label>
           </div>
 
+          {/* Legendas automáticas (Filmes & Séries) */}
+          <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 p-4 space-y-2.5">
+            <div>
+              <div className="text-xs font-medium text-zinc-200">Legendas automáticas (Filmes &amp; Séries)</div>
+              <p className="text-[11px] text-zinc-500 mt-0.5">
+                Quando ativado, verifica periódicamente vídeos sem legenda em <code className="font-mono text-zinc-300">~/Downloads/media</code> e baixa via OpenSubtitles salvando <code className="font-mono text-zinc-300">.srt</code> UTF-8 ao lado do arquivo (funciona no player do Deck e no Jellyfin).
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <label className="flex items-start gap-2.5 text-xs text-zinc-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(mediaCfg.auto_subtitles)}
+                  onChange={(e) =>
+                    setMediaCfg({ ...mediaCfg, auto_subtitles: e.target.checked })
+                  }
+                  className="mt-0.5 h-3.5 w-3.5 rounded border-white/20 bg-white/5 accent-emerald-500 shrink-0"
+                />
+                <span>
+                  <strong>Buscar legendas faltantes automaticamente</strong> em segundo plano
+                </span>
+              </label>
+              <select
+                value={mediaCfg.auto_subtitles_lang || 'pob'}
+                disabled={!mediaCfg.auto_subtitles}
+                onChange={(e) =>
+                  setMediaCfg({ ...mediaCfg, auto_subtitles_lang: e.target.value })
+                }
+                className="input-dark text-xs py-1.5 sm:w-44 disabled:opacity-40"
+              >
+                <option value="pob">Português (BR)</option>
+                <option value="por">Português (PT)</option>
+                <option value="eng">Inglês (EN)</option>
+                <option value="spa">Espanhol (ES)</option>
+              </select>
+            </div>
+          </div>
+
           {mediaCfgMsg && (
             <p className={`text-xs ${mediaCfgMsg.type === 'ok' ? 'text-emerald-400' : 'text-red-400'}`}>
               {mediaCfgMsg.text}

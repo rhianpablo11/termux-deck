@@ -193,6 +193,7 @@ export interface FileEntry {
   is_image: boolean;
   is_video: boolean;
   is_audio: boolean;
+  is_archive?: boolean;
   protected: boolean;
 }
 
@@ -393,6 +394,38 @@ export interface MediaSettings {
   cache_max_mb: number;
   auto_cache_on_open?: boolean;
   auto_cache_new_files?: boolean;
+  auto_subtitles?: boolean;
+  auto_subtitles_lang?: string;
+}
+
+export interface ArchiveExtractResult {
+  ok: boolean;
+  destination: string;
+  extracted_files: number;
+  extracted_bytes: number;
+  skipped: number;
+}
+
+export interface SubtitleTrack {
+  id: string;
+  source: 'sidecar' | 'embedded';
+  ref: string;
+  label: string;
+  lang: string;
+  forced: boolean;
+  default: boolean;
+}
+
+export interface OnlineSubtitleCandidate {
+  id: string;
+  filename: string;
+  release: string;
+  language: string;
+  lang_code: string;
+  matched_by: string;
+  sync_quality: 'exact' | 'high' | 'normal';
+  downloads: number;
+  download_url: string;
 }
 
 export interface VideoInfo {

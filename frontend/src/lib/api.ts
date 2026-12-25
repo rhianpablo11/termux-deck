@@ -1,4 +1,5 @@
 import type {
+  ArchiveExtractResult,
   AuthStatus,
   CachePrewarmStatus,
   ClearMediaCacheResult,
@@ -11,9 +12,11 @@ import type {
   LogSource,
   MediaCacheStats,
   MediaSettings,
+  OnlineSubtitleCandidate,
   ServiceDiscoveryResult,
   ServiceFormPayload,
   ServiceItem,
+  SubtitleTrack,
   TelemetryData,
   TorrentLimits,
   TorrentOverview,
@@ -259,6 +262,33 @@ export const api = {
       file,
       onProgress
     ),
+  extractFileArchive: (path: string, mode: 'subfolder' | 'here', password?: string) =>
+    request<ArchiveExtractResult>('/api/files/extract', {
+      method: 'POST',
+      body: JSON.stringify({ path, mode, password: password || undefined }),
+    }),
+  listFileSubtitles: (path: string) =>
+    request<SubtitleTrack[]>(`/api/files/subtitles?path=${encodeURIComponent(path)}`),
+  fileSubtitleVttUrl: (path: string, source: string, ref: string, offsetMs = 0) =>
+    `/api/files/subtitle-vtt?path=${encodeURIComponent(path)}&source=${encodeURIComponent(
+      source
+    )}&ref=${encodeURIComponent(ref)}&offset_ms=${Math.round(offsetMs)}`,
+  searchOnlineSubtitles: (path: string, lang = 'pob') =>
+    request<{ parsed: Record<string, unknown>; hash: string | null; candidates: OnlineSubtitleCandidate[] }>(
+      '/api/files/subtitles/search',
+      {
+        method: 'POST',
+        body: JSON.stringify({ path, lang }),
+      }
+    ),
+  downloadOnlineSubtitle: (path: string, download_url: string, lang_tag = 'pt-BR') =>
+    request<{ ok: boolean; filename: string; path: string; lang: string }>(
+      '/api/files/subtitles/download',
+      {
+        method: 'POST',
+        body: JSON.stringify({ path, download_url, lang_tag }),
+      }
+    ),
 
   // Downloader / MeTube / Scraper
   getDownloaderStatus: () => request<DownloaderStatus>('/api/downloader/status'),
@@ -373,6 +403,17 @@ export const api = {
       `/api/vault/open/delete?path=${encodeURIComponent(path)}`,
       { method: 'DELETE' }
     ),
+  vaultOpenExtractArchive: (path: string, mode: 'subfolder' | 'here', password?: string) =>
+    request<ArchiveExtractResult>('/api/vault/open/extract', {
+      method: 'POST',
+      body: JSON.stringify({ path, mode, password: password || undefined }),
+    }),
+  listVaultOpenSubtitles: (path: string) =>
+    request<SubtitleTrack[]>(`/api/vault/open/subtitles?path=${encodeURIComponent(path)}`),
+  vaultOpenSubtitleVttUrl: (path: string, source: string, ref: string, offsetMs = 0) =>
+    `/api/vault/open/subtitle-vtt?path=${encodeURIComponent(path)}&source=${encodeURIComponent(
+      source
+    )}&ref=${encodeURIComponent(ref)}&offset_ms=${Math.round(offsetMs)}`,
 
   vaultEncList: () => request<VaultEncryptedEntry[]>('/api/vault/encrypted/list'),
   vaultEncUpload: (file: File, onProgress: (pct: number) => void) =>

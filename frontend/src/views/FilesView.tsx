@@ -1,5 +1,6 @@
 import { DragEvent, FormEvent, TouchEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
   ArrowUp,
   Check,
   ChevronLeft,
@@ -40,7 +41,7 @@ import { api, ApiError } from '../lib/api';
 import { copyToClipboard, formatBytes } from '../lib/format';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
 import { VideoHoverThumb } from '../components/VideoHoverThumb';
-import type { FileBookmark, FileEntry, NavTab, VaultStatus, VideoInfo } from '../lib/types';
+import type { FileBookmark, FileEntry, NavTab, SubtitleTrack, VaultStatus, VideoInfo } from '../lib/types';
 
 interface Props {
   initialPath?: string | null;
@@ -58,6 +59,7 @@ function EntryIcon({ entry }: { entry: FileEntry }) {
   if (entry.is_image) return <ImageIcon className="h-5 w-5 text-sky-400 shrink-0" />;
   if (entry.is_video || VIDEO_EXTS.test(entry.name)) return <Film className="h-5 w-5 text-emerald-400 shrink-0" />;
   if (entry.is_audio) return <Music className="h-5 w-5 text-pink-400 shrink-0" />;
+  if (entry.is_archive) return <Archive className="h-5 w-5 text-orange-400 shrink-0" />;
   if (SUB_EXTS.test(entry.name)) return <FileText className="h-5 w-5 text-violet-400 shrink-0" />;
   if (entry.editable) return <FileCode className="h-5 w-5 text-zinc-300 shrink-0" />;
   return <FileIcon className="h-5 w-5 text-zinc-500 shrink-0" />;
@@ -116,8 +118,13 @@ export function FilesView({
   const [compatStart, setCompatStart] = useState(0);
   const [playerTime, setPlayerTime] = useState(0);
   const [videoInfo, setVideoInfo] = useState<VideoInfo | null>(null);
+  const [videoSubs, setVideoSubs] = useState<SubtitleTrack[]>([]);
   const [imgLoaded, setImgLoaded] = useState(false);
   const [imgZoom, setImgZoom] = useState(false);
+  const [extractTarget, setExtractTarget] = useState<FileEntry | null>(null);
+  const [extractMode, setExtractMode] = useState<'subfolder' | 'here'>('subfolder');
+  const [extractPass, setExtractPass] = useState('');
+  const [extracting, setExtracting] = useState(false);
   const [viewMode, setViewMode] = useState<'list' | 'grid'>(() => {
     try {
       return localStorage.getItem('termux_deck_files_view') === 'grid' ? 'grid' : 'list';
@@ -218,6 +225,7 @@ export function FilesView({
     setCompatStart(0);
     setPlayerTime(0);
     setVideoInfo(null);
+    setVideoSubs([]);
     setImgLoaded(false);
     setImgZoom(false);
   }, [activeMediaPath]);
@@ -231,6 +239,14 @@ export function FilesView({
         if (alive) setVideoInfo(info);
       })
       .catch(() => {});
+    api
+      .listFileSubtitles(activeMedia.path)
+      .then((tracks) => {
+        if (alive) setVideoSubs(tracks);
+      })
+      .catch(() => {
+        if (alive) setVideoSubs([]);
+      });
     return () => {
       alive = false;
     };
@@ -447,6 +463,12 @@ export function FilesView({
       setActiveMediaPath(entry.path);
       return;
     }
+    if (entry.is_archive && !entry.protected) {
+      setExtractTarget(entry);
+      setExtractMode('subfolder');
+      setExtractPass('');
+      return;
+    }
     if (entry.editable) {
       try {
         const res = await api.readFileContent(entry.path);
@@ -500,6 +522,30 @@ export function FilesView({
       loadDir(currentPath);
     } catch (err) {
       handleError(err);
+    }
+  };
+
+  const handleExtract = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!extractTarget) return;
+    setExtracting(true);
+    try {
+      const res = await api.extractFileArchive(
+        extractTarget.path,
+        extractMode,
+        extractPass.trim() || undefined
+      );
+      onNotify(
+        'ok',
+        `Extraído (${res.extracted_files} arq.${res.skipped > 0 ? `, ${res.skipped} ignorados` : ''}) em ${res.destination}`
+      );
+      setExtractTarget(null);
+      setExtractPass('');
+      loadDir(currentPath);
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setExtracting(false);
     }
   };
 
@@ -949,6 +995,21 @@ export function FilesView({
                           )}
                           {!entry.protected ? (
                             <>
+                              {!entry.is_dir && entry.is_archive && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setExtractTarget(entry);
+                                    setExtractMode('subfolder');
+                                    setExtractPass('');
+                                  }}
+                                  className="rounded-md p-1 text-orange-300 hover:bg-orange-500/15"
+                                  title="Extrair arquivo compactado"
+                                >
+                                  <Archive className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                               {canVault && (
                                 <button
                                   type="button"
@@ -1056,6 +1117,20 @@ export function FilesView({
                       )}
                       {!entry.protected && (
                         <>
+                          {!entry.is_dir && entry.is_archive && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExtractTarget(entry);
+                                setExtractMode('subfolder');
+                                setExtractPass('');
+                              }}
+                              className="rounded-lg p-1.5 text-orange-300 hover:bg-orange-500/15"
+                              title="Extrair arquivo compactado"
+                            >
+                              <Archive className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                           {canVault && (
                             <button
                               type="button"
@@ -1209,6 +1284,96 @@ export function FilesView({
               </button>
               <button type="submit" className="btn-primary text-xs">
                 Confirmar
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Extrair Arquivo Compactado */}
+      {extractTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+          onClick={() => !extracting && setExtractTarget(null)}
+        >
+          <form
+            onSubmit={handleExtract}
+            onClick={(e) => e.stopPropagation()}
+            className="glass-card w-full max-w-md p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Archive className="h-4 w-4 text-orange-400 shrink-0" />
+                <h3 className="text-sm font-semibold text-zinc-100 truncate">
+                  Extrair: {extractTarget.name}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={extracting}
+                onClick={() => setExtractTarget(null)}
+                className="text-zinc-400 hover:text-zinc-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setExtractMode('subfolder')}
+                className={`rounded-xl border px-3 py-2 font-medium transition ${
+                  extractMode === 'subfolder'
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                    : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                Nova subpasta
+              </button>
+              <button
+                type="button"
+                onClick={() => setExtractMode('here')}
+                className={`rounded-xl border px-3 py-2 font-medium transition ${
+                  extractMode === 'here'
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                    : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                Pasta atual
+              </button>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-zinc-400">
+                Senha (opcional, caso o arquivo esteja protegido)
+              </label>
+              <input
+                type="password"
+                className="input-dark text-xs"
+                placeholder="Deixe vazio se não tiver senha"
+                value={extractPass}
+                onChange={(e) => setExtractPass(e.target.value)}
+              />
+            </div>
+            <p className="text-[11px] text-zinc-500">
+              Protegido contra Zip Slip, symlinks maliciosos e arquivos-bomba. Suporta .zip, .rar, .7z e .tar.*.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={extracting}
+                onClick={() => setExtractTarget(null)}
+                className="btn-secondary text-xs"
+              >
+                Cancelar
+              </button>
+              <button type="submit" disabled={extracting} className="btn-primary text-xs">
+                {extracting ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Extraindo...
+                  </>
+                ) : (
+                  'Extrair agora'
+                )}
               </button>
             </div>
           </form>
@@ -1601,6 +1766,23 @@ export function FilesView({
                   compatMode={compatMode}
                   compatStart={compatStart}
                   externalDuration={videoInfo?.duration || 0}
+                  subtitles={videoSubs}
+                  getSubtitleVttUrl={(tr, off) =>
+                    api.fileSubtitleVttUrl(activeMedia.path, tr.source, tr.ref, off)
+                  }
+                  onSearchOnlineSubtitles={(lang) =>
+                    api.searchOnlineSubtitles(activeMedia.path, lang).then((r) => r.candidates)
+                  }
+                  onDownloadOnlineSubtitle={async (cand) => {
+                    const saved = await api.downloadOnlineSubtitle(
+                      activeMedia.path,
+                      cand.download_url,
+                      cand.lang_code
+                    );
+                    const refreshed = await api.listFileSubtitles(activeMedia.path);
+                    setVideoSubs(refreshed);
+                    onNotify('ok', `Legenda salva: ${saved.filename}`);
+                  }}
                   onCompatSeek={(sec) => {
                     setVideoError(false);
                     setCompatStart(sec);

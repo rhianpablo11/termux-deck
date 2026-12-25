@@ -114,7 +114,8 @@ const TAB_TOUR_MAP: Record<NavTab, Omit<TourStep, 'id' | 'tab'>> = {
     tips: [
       'Deslize na barra de tempo para ver a prévia estilo YouTube (inclusive em tela cheia).',
       'No celular, dê duplo toque nas laterais para voltar/avançar 10s e toque simples para abrir/fechar controles.',
-      'No Modo Grade, cada card tem ações completas: Download, Cofre, Renomear/Mover e Excluir.',
+      'No Modo Grade, cada card tem ações completas: Download, Cofre, Extrair (.zip/.rar/.7z/.tar.*), Renomear/Mover e Excluir.',
+      'O player traz menus de Zoom/Tela, Realce HD+ (nitidez GPU) e Legendas (local, embutida e busca OpenSubtitles).',
     ],
   },
   vault: {
@@ -230,6 +231,10 @@ export function WelcomeGuideModal({
           {
             heading: 'Formatos e Modo Compatível automático',
             text: 'MP4, M4V, WebM, MOV e OGV reproduzem direto por hardware. Para MKV, AVI, HEVC ou áudio AC3/DTS, o player ativa automaticamente o Modo Compatível (ffmpeg ao vivo). Áudios MP3, WAV, OGG, FLAC, M4A, AAC e OPUS também funcionam direto no navegador.',
+          },
+          {
+            heading: 'Zoom, Realce HD+ e Legendas sincronizadas',
+            text: 'Use o menu Zoom para alternar entre Fit, Fill e zooms (1.25× a 2.5×) ou faça pinça livre com 2 dedos. O menu Realce aplica filtros de nitidez/contraste na GPU do seu dispositivo (0% CPU no servidor). No menu CC, escolha legendas locais (.srt/.vtt/.ass) ou embutidas do MKV, ajuste atraso/adianto (±500 ms) e tamanho, ou busque online no OpenSubtitles.',
           },
         ],
       },

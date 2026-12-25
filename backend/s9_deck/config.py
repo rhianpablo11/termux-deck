@@ -25,6 +25,8 @@ DEFAULT_MEDIA_SETTINGS: Dict[str, Any] = {
     "cache_max_mb": 100,          # 20..500
     "auto_cache_on_open": False,
     "auto_cache_new_files": False,
+    "auto_subtitles": False,
+    "auto_subtitles_lang": "pob",
 }
 
 _MEDIA_SETTINGS_LOCK = threading.Lock()
@@ -122,6 +124,10 @@ def normalize_media_settings(raw: Any) -> Dict[str, Any]:
     cache_mb = _clamp_int(src.get("cache_max_mb"), DEFAULT_MEDIA_SETTINGS["cache_max_mb"], 20, 500)
     auto_open = bool(src.get("auto_cache_on_open", DEFAULT_MEDIA_SETTINGS["auto_cache_on_open"]))
     auto_new = bool(src.get("auto_cache_new_files", DEFAULT_MEDIA_SETTINGS["auto_cache_new_files"]))
+    auto_subs = bool(src.get("auto_subtitles", DEFAULT_MEDIA_SETTINGS["auto_subtitles"]))
+    sub_lang = str(src.get("auto_subtitles_lang", DEFAULT_MEDIA_SETTINGS["auto_subtitles_lang"])).lower()
+    if sub_lang not in ("pob", "por", "eng", "spa"):
+        sub_lang = "pob"
     return {
         "frames_mode": mode,
         "min_frames": min_f,
@@ -133,6 +139,8 @@ def normalize_media_settings(raw: Any) -> Dict[str, Any]:
         "cache_max_mb": cache_mb,
         "auto_cache_on_open": auto_open,
         "auto_cache_new_files": auto_new,
+        "auto_subtitles": auto_subs,
+        "auto_subtitles_lang": sub_lang,
     }
 
 

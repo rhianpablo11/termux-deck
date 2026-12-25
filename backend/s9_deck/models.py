@@ -319,3 +319,27 @@ class MediaSettingsUpdate(BaseModel):
     cache_max_mb: Optional[int] = Field(default=None, ge=20, le=500)
     auto_cache_on_open: Optional[bool] = None
     auto_cache_new_files: Optional[bool] = None
+    auto_subtitles: Optional[bool] = None
+    auto_subtitles_lang: Optional[str] = None
+
+
+class ArchiveExtractRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1000)
+    mode: str = Field(default="subfolder")
+    password: Optional[str] = Field(default=None, max_length=256)
+
+    @validator("mode")
+    def validate_mode(cls, v: str) -> str:
+        val = (v or "subfolder").strip().lower()
+        return val if val in ("subfolder", "here") else "subfolder"
+
+
+class SubtitleSearchRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1000)
+    lang: str = Field(default="pob")
+
+
+class SubtitleDownloadRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1000)
+    download_url: str = Field(..., min_length=10, max_length=1024)
+    lang_tag: str = Field(default="pt-BR", max_length=16)

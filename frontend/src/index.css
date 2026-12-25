@@ -338,3 +338,23 @@
     color: #991b1b;
   }
 }
+
+/* Estilos de legenda WebVTT no player de vídeo */
+video::cue {
+  background-color: rgba(0, 0, 0, 0.72);
+  color: #ffffff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  line-height: 1.35;
+}
+video.sub-size-sm::cue {
+  font-size: 0.85rem;
+}
+video.sub-size-md::cue {
+  font-size: 1.05rem;
+}
+video.sub-size-lg::cue {
+  font-size: 1.32rem;
+}

@@ -1,5 +1,6 @@
 import { FormEvent, TouchEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
   ArrowLeftRight,
   ArrowUp,
   ChevronLeft,
@@ -35,7 +36,7 @@ import { api, ApiError } from '../lib/api';
 import { formatBytes } from '../lib/format';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
 import { clearVaultPreviewCache, VideoHoverThumb } from '../components/VideoHoverThumb';
-import type { FileBookmark, FileEntry, VaultEncryptedEntry, VaultStatus } from '../lib/types';
+import type { FileBookmark, FileEntry, SubtitleTrack, VaultEncryptedEntry, VaultStatus } from '../lib/types';
 
 interface Props {
   canFiles?: boolean;
@@ -101,8 +102,13 @@ export function VaultView({
   const [transferBusy, setTransferBusy] = useState(false);
   const [activeMediaKey, setActiveMediaKey] = useState<string | null>(null);
   const [videoError, setVideoError] = useState(false);
+  const [videoSubs, setVideoSubs] = useState<SubtitleTrack[]>([]);
   const [imgLoaded, setImgLoaded] = useState(false);
   const [imgZoom, setImgZoom] = useState(false);
+  const [extractTarget, setExtractTarget] = useState<FileEntry | null>(null);
+  const [extractMode, setExtractMode] = useState<'subfolder' | 'here'>('subfolder');
+  const [extractPass, setExtractPass] = useState('');
+  const [extracting, setExtracting] = useState(false);
   const [viewMode, setViewMode] = useState<'list' | 'grid'>(() => {
     try {
       return localStorage.getItem('termux_deck_vault_view') === 'grid' ? 'grid' : 'list';
@@ -556,6 +562,31 @@ export function VaultView({
     }
   };
 
+  const handleExtractOpen = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!extractTarget) return;
+    setExtracting(true);
+    try {
+      const res = await api.vaultOpenExtractArchive(
+        extractTarget.path,
+        extractMode,
+        extractPass.trim() || undefined
+      );
+      onNotify(
+        'ok',
+        `Extraído (${res.extracted_files} arq.${res.skipped > 0 ? `, ${res.skipped} ignorados` : ''}) em ${res.destination}`
+      );
+      setExtractTarget(null);
+      setExtractPass('');
+      bumpTimer();
+      loadOpen(openPath);
+    } catch (err) {
+      handleVaultErr(err);
+    } finally {
+      setExtracting(false);
+    }
+  };
+
   const handleSaveEdit = async () => {
     if (!editing) return;
     setSavingEdit(true);
@@ -633,9 +664,29 @@ export function VaultView({
 
   useEffect(() => {
     setVideoError(false);
+    setVideoSubs([]);
     setImgLoaded(false);
     setImgZoom(false);
   }, [activeMediaKey]);
+
+  useEffect(() => {
+    if (mode !== 'open' || !activeMedia || !activeMedia.is_video || !activeMedia.key.startsWith('open:')) {
+      return;
+    }
+    let alive = true;
+    const relPath = activeMedia.key.slice(5);
+    api
+      .listVaultOpenSubtitles(relPath)
+      .then((tracks) => {
+        if (alive) setVideoSubs(tracks);
+      })
+      .catch(() => {
+        if (alive) setVideoSubs([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [mode, activeMedia]);
 
   const goPrev = useCallback(() => {
     if (mediaItems.length < 2 || activeIdx < 0) return;
@@ -1048,6 +1099,8 @@ export function VaultView({
                       <Film className="h-7 w-7 text-emerald-400" />
                     ) : e.is_audio ? (
                       <Music className="h-7 w-7 text-pink-400" />
+                    ) : e.is_archive ? (
+                      <Archive className="h-7 w-7 text-orange-400" />
                     ) : e.editable ? (
                       <FileCode className="h-7 w-7 text-zinc-300" />
                     ) : (
@@ -1108,6 +1161,21 @@ export function VaultView({
                           <div className="flex items-center justify-end gap-0.5 border-t border-white/[0.05] px-1.5 py-1">
                             {!e.is_dir && (
                               <>
+                                {e.is_archive && (
+                                  <button
+                                    type="button"
+                                    onClick={(ev) => {
+                                      ev.stopPropagation();
+                                      setExtractTarget(e);
+                                      setExtractMode('subfolder');
+                                      setExtractPass('');
+                                    }}
+                                    className="rounded-md p-1 text-orange-300 hover:bg-orange-500/15"
+                                    title="Extrair dentro do Cofre (Opção A)"
+                                  >
+                                    <Archive className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={(ev) => {
@@ -1220,6 +1288,8 @@ export function VaultView({
                     <Film className="h-5 w-5 text-emerald-400 shrink-0" />
                   ) : e.is_audio ? (
                     <Music className="h-5 w-5 text-pink-400 shrink-0" />
+                  ) : e.is_archive ? (
+                    <Archive className="h-5 w-5 text-orange-400 shrink-0" />
                   ) : e.editable ? (
                     <FileCode className="h-5 w-5 text-zinc-300 shrink-0" />
                   ) : (
@@ -1235,6 +1305,20 @@ export function VaultView({
                 <div className="flex items-center gap-1 shrink-0">
                   {!e.is_dir && (
                     <>
+                      {e.is_archive && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExtractTarget(e);
+                            setExtractMode('subfolder');
+                            setExtractPass('');
+                          }}
+                          className="rounded-lg p-1.5 text-orange-300 hover:bg-orange-500/15"
+                          title="Extrair dentro do Cofre (Opção A)"
+                        >
+                          <Archive className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => openTransferModal('to_encrypted', e.path, e.name)}
@@ -1708,6 +1792,18 @@ export function VaultView({
                       ? api.vaultOpenVideoPreviewUrl(activeMedia.key.slice(5))
                       : null
                   }
+                  subtitles={mode === 'open' ? videoSubs : undefined}
+                  getSubtitleVttUrl={
+                    mode === 'open' && activeMedia.key.startsWith('open:')
+                      ? (tr, off) =>
+                          api.vaultOpenSubtitleVttUrl(
+                            activeMedia.key.slice(5),
+                            tr.source,
+                            tr.ref,
+                            off
+                          )
+                      : undefined
+                  }
                   onError={() => setVideoError(true)}
                 />
               )}
@@ -1784,6 +1880,92 @@ export function VaultView({
       )}
 
       {/* Modal Mover / Copiar entre Espaço Isolado (A) e AES-256 (B) */}
+      {extractTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          onClick={() => !extracting && setExtractTarget(null)}
+        >
+          <form
+            onSubmit={handleExtractOpen}
+            onClick={(e) => e.stopPropagation()}
+            className="glass-card w-full max-w-md p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Archive className="h-4 w-4 text-orange-400 shrink-0" />
+                <h3 className="text-sm font-semibold text-zinc-100 truncate">
+                  Extrair no Cofre: {extractTarget.name}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={extracting}
+                onClick={() => setExtractTarget(null)}
+                className="text-zinc-400 hover:text-zinc-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setExtractMode('subfolder')}
+                className={`rounded-xl border px-3 py-2 font-medium transition ${
+                  extractMode === 'subfolder'
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                    : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                Nova subpasta
+              </button>
+              <button
+                type="button"
+                onClick={() => setExtractMode('here')}
+                className={`rounded-xl border px-3 py-2 font-medium transition ${
+                  extractMode === 'here'
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                    : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                Pasta atual
+              </button>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-zinc-400">
+                Senha (opcional)
+              </label>
+              <input
+                type="password"
+                className="input-dark text-xs"
+                placeholder="Deixe vazio se não tiver senha"
+                value={extractPass}
+                onChange={(e) => setExtractPass(e.target.value)}
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={extracting}
+                onClick={() => setExtractTarget(null)}
+                className="btn-secondary text-xs"
+              >
+                Cancelar
+              </button>
+              <button type="submit" disabled={extracting} className="btn-primary text-xs">
+                {extracting ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Extraindo...
+                  </>
+                ) : (
+                  'Extrair agora'
+                )}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {transferTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
           <form onSubmit={handleConfirmTransfer} className="glass-card w-full max-w-md p-5 space-y-4">

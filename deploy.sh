@@ -51,6 +51,10 @@ if ! python -c "import PIL" >/dev/null 2>&1; then
   echo "Instalando python-pillow para miniaturas rápidas..."
   command -v pkg >/dev/null 2>&1 && pkg install -y python-pillow || true
 fi
+if ! command -v unrar >/dev/null 2>&1 || (! command -v 7zz >/dev/null 2>&1 && ! command -v 7z >/dev/null 2>&1); then
+  echo "Instalando 7zip e unrar para extração de arquivos compactados..."
+  command -v pkg >/dev/null 2>&1 && pkg install -y 7zip unrar || true
+fi
 '
 
 echo "==> [5/5] Configurando supervisão (runsv), reiniciando S9 Deck e validando health check..."

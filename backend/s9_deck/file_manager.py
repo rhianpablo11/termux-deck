@@ -20,6 +20,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from .config import AUTH_FILE, DECK_DIR, SECRETS_FILE, load_media_settings
+from .archives import is_archive_name
 
 HOME_DIR = Path.home().resolve()
 MEDIA_ROOT = (HOME_DIR / "Downloads" / "media").resolve()
@@ -316,6 +317,7 @@ def build_entry_dict(full_path: Path, name: str, st: os.stat_result, is_symlink:
         "is_image": is_image,
         "is_video": is_video,
         "is_audio": is_audio,
+        "is_archive": (not is_dir) and is_archive_name(name),
         "protected": _is_protected_root(full_path),
     }
 

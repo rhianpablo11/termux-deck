@@ -72,6 +72,7 @@ from .file_manager import (
 )
 from .log_manager import append_log_line, clear_log, read_tail, stream_log_sse
 from .models import (
+    ArchiveExtractRequest,
     AuthStatusResponse,
     AutostartPatch,
     CachePrewarmRequest,
@@ -87,6 +88,8 @@ from .models import (
     ServiceRuntime,
     ServiceUpdate,
     SetupRequest,
+    SubtitleDownloadRequest,
+    SubtitleSearchRequest,
     TorrentActionRequest,
     TorrentAddRequest,
     TorrentLimitsRequest,
@@ -106,7 +109,7 @@ from .models import (
 from .process_manager import process_manager
 from .telemetry import collect_telemetry
 from .terminal import terminal_websocket
-from . import torrents, vault
+from . import archives, subtitles, torrents, vault
 
 ensure_dirs()
 
@@ -214,6 +217,11 @@ def _auto_encrypt_worker() -> None:
         if tick % 4 == 0:
             try:
                 scan_recent_media_for_auto_cache()
+            except Exception:
+                pass
+        if tick % 20 == 0:
+            try:
+                subtitles.auto_fetch_missing_subtitles_for_media()
             except Exception:
                 pass
 
@@ -672,6 +680,74 @@ def files_delete(
     return delete_entry(path, scope=scope, custom_root=root)
 
 
+@app.post("/api/files/extract")
+def files_extract(
+    body: ArchiveExtractRequest,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    target = resolve_download_path(body.path, scope=scope, custom_root=root)
+    return archives.extract_archive(
+        target,
+        mode=body.mode,
+        password=body.password,
+        dir_mode=0o755,
+        file_mode=0o644,
+    )
+
+
+@app.get("/api/files/subtitles")
+def files_subtitles_list(
+    path: str = Query(...),
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> List[Dict[str, Any]]:
+    scope, root = _user_files_access(user)
+    target = resolve_download_path(path, scope=scope, custom_root=root)
+    return subtitles.list_video_subtitles(target)
+
+
+@app.get("/api/files/subtitle-vtt")
+def files_subtitle_vtt(
+    path: str = Query(...),
+    source: str = Query(...),
+    ref: str = Query(...),
+    offset_ms: int = Query(default=0, ge=-300000, le=300000),
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Response:
+    scope, root = _user_files_access(user)
+    target = resolve_download_path(path, scope=scope, custom_root=root)
+    vtt = subtitles.render_subtitle_vtt(
+        target, source=source, ref=ref, offset_ms=offset_ms, cache_dir=THUMB_CACHE_DIR
+    )
+    return Response(
+        content=vtt,
+        media_type="text/vtt; charset=utf-8",
+        headers={"Cache-Control": "private, no-cache"},
+    )
+
+
+@app.post("/api/files/subtitles/search")
+def files_subtitles_search(
+    body: SubtitleSearchRequest,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    target = resolve_download_path(body.path, scope=scope, custom_root=root)
+    return subtitles.search_online_subtitles(target, lang=body.lang)
+
+
+@app.post("/api/files/subtitles/download")
+def files_subtitles_download(
+    body: SubtitleDownloadRequest,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    target = resolve_download_path(body.path, scope=scope, custom_root=root)
+    return subtitles.download_online_subtitle(
+        target, body.download_url, lang_tag=body.lang_tag, file_mode=0o644
+    )
+
+
 # --- Downloader / MeTube / Scraper ---
 
 @app.get("/api/downloader/status")
@@ -1112,6 +1188,60 @@ def api_vault_open_delete(
 ) -> Dict[str, Any]:
     vault.require_unlocked_key(user["username"], _vault_sid(request))
     return vault.open_delete(path)
+
+
+@app.post("/api/vault/open/extract")
+def api_vault_open_extract(
+    body: ArchiveExtractRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    target = vault.open_resolve_download(body.path)
+    res = archives.extract_archive(
+        target,
+        mode=body.mode,
+        password=body.password,
+        dir_mode=0o700,
+        file_mode=0o600,
+    )
+    try:
+        res["destination"] = vault._to_rel(Path(res["destination"]))
+    except Exception:
+        pass
+    return res
+
+
+@app.get("/api/vault/open/subtitles")
+def api_vault_open_subtitles(
+    request: Request,
+    path: str = Query(...),
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> List[Dict[str, Any]]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    target = vault.open_resolve_download(path)
+    return subtitles.list_video_subtitles(target)
+
+
+@app.get("/api/vault/open/subtitle-vtt")
+def api_vault_open_subtitle_vtt(
+    request: Request,
+    path: str = Query(...),
+    source: str = Query(...),
+    ref: str = Query(...),
+    offset_ms: int = Query(default=0, ge=-300000, le=300000),
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Response:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    target = vault.open_resolve_download(path)
+    vtt = subtitles.render_subtitle_vtt(
+        target, source=source, ref=ref, offset_ms=offset_ms, cache_dir=vault.VAULT_CACHE_DIR
+    )
+    return Response(
+        content=vtt,
+        media_type="text/vtt; charset=utf-8",
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 # Vault Option B (Criptografado AES-256-GCM)
