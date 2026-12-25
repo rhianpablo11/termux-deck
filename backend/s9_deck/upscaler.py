@@ -143,8 +143,8 @@ DEFAULT_UPSCALE_CONFIG: Dict[str, Any] = {
 }
 
 _MAX_JOBS_KEPT = 60
-_MAX_PREVIEWS_KEPT = 5
-_PREVIEW_TTL_SEC = 20 * 60
+_MAX_PREVIEWS_KEPT = 10
+_PREVIEW_TTL_SEC = 2 * 3600
 _LOCK = threading.RLock()
 _WAKE_EVENT = threading.Event()
 _WORKER_STARTED = False
@@ -919,6 +919,9 @@ def clear_vault_previews() -> None:
 def _public_preview_task(t: Dict[str, Any]) -> Dict[str, Any]:
     out: Dict[str, Any] = {
         "preview_id": t["preview_id"],
+        "source_name": str(t.get("source_name") or Path(str(t.get("source_path") or "")).name),
+        "vault": bool(t.get("vault", False)),
+        "created_at": t.get("created_at", 0),
         "status": t["status"],
         "progress_pct": round(float(t.get("progress_pct") or 0.0), 1),
         "fps": round(float(t.get("fps") or 0.0), 1),
@@ -1164,6 +1167,42 @@ def _run_preview_task(
         est_output_bytes = int(clip_up_bytes * ratio)
         est_total_seconds = int(elapsed * ratio)
 
+        # Generate a visually lossless H.264 mirror for HEVC previews so every browser
+        # (desktop & mobile) plays the comparison cleanly without silent decode fallback.
+        if codec == "hevc":
+            up_view = pdir / "up_view.mp4"
+            try:
+                subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-i",
+                        str(up_out),
+                        "-map",
+                        "0:v:0",
+                        "-an",
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "ultrafast",
+                        "-crf",
+                        "16",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-movflags",
+                        "+faststart",
+                        str(up_view),
+                    ],
+                    timeout=45.0,
+                    check=False,
+                    preexec_fn=_lower_prio,
+                )
+            except Exception:
+                pass
+
         with _LOCK:
             task = _PREVIEW_TASKS.get(preview_id)
             if task:
@@ -1180,6 +1219,11 @@ def _run_preview_task(
                         "error": None,
                     }
                 )
+                persisted = {
+                    **_public_preview_task(task),
+                    "source_path": task["source_path"],
+                }
+                save_json_atomic(pdir / "meta.json", persisted, mode=0o600)
     except Exception as exc:
         _finish_error(f"Erro ao gerar prévia: {exc}")
 
@@ -1225,18 +1269,22 @@ def start_preview(
     preview_id = uuid.uuid4().hex[:12]
     pdir = UPSCALE_PREVIEW_DIR / preview_id
     pdir.mkdir(parents=True, exist_ok=True)
+    created_at = time.time()
     meta = {
         "preview_id": preview_id,
         "source_path": str(src),
+        "source_name": src.name,
         "vault": bool(is_vault),
-        "created_at": time.time(),
+        "created_at": created_at,
     }
     save_json_atomic(pdir / "meta.json", meta, mode=0o600)
 
     task: Dict[str, Any] = {
         "preview_id": preview_id,
         "source_path": str(src),
+        "source_name": src.name,
         "vault": bool(is_vault),
+        "created_at": created_at,
         "status": "running",
         "progress_pct": 0.0,
         "fps": 0.0,
@@ -1287,9 +1335,89 @@ def get_preview_status(preview_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="Prévia inválida.")
     with _LOCK:
         task = _PREVIEW_TASKS.get(preview_id)
-        if not task:
-            raise HTTPException(status_code=404, detail="Prévia expirada ou não encontrada.")
-        return _public_preview_task(task)
+        if task:
+            return _public_preview_task(task)
+    # Disk fallback so saved previews survive backend restarts
+    pdir = (UPSCALE_PREVIEW_DIR / preview_id).resolve()
+    try:
+        pdir.relative_to(UPSCALE_PREVIEW_DIR)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="Acesso bloqueado.")
+    meta_file = pdir / "meta.json"
+    if meta_file.is_file() and (pdir / "orig.mp4").is_file() and (pdir / "up.mp4").is_file():
+        meta = load_json(meta_file, {})
+        if meta.get("status") == "done":
+            return {k: v for k, v in meta.items() if k != "source_path"}
+    raise HTTPException(status_code=404, detail="Prévia expirada ou não encontrada.")
+
+
+def list_previews(
+    include_vault: bool = False,
+    only_vault: bool = False,
+    source_path: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    _cleanup_old_previews()
+    items_by_id: Dict[str, Dict[str, Any]] = {}
+    with _LOCK:
+        for pid, task in _PREVIEW_TASKS.items():
+            if task.get("status") not in ("running", "done"):
+                continue
+            items_by_id[pid] = {
+                **_public_preview_task(task),
+                "_source_path": str(task.get("source_path") or ""),
+            }
+    if UPSCALE_PREVIEW_DIR.is_dir():
+        for d in UPSCALE_PREVIEW_DIR.iterdir():
+            if not d.is_dir() or d.name in items_by_id:
+                continue
+            mf = d / "meta.json"
+            if not mf.is_file() or not (d / "orig.mp4").is_file() or not (d / "up.mp4").is_file():
+                continue
+            meta = load_json(mf, {})
+            if meta.get("status") != "done":
+                continue
+            sp = str(meta.get("source_path") or "")
+            pub = {k: v for k, v in meta.items() if k != "source_path"}
+            pub["_source_path"] = sp
+            items_by_id[d.name] = pub
+
+    result: List[Dict[str, Any]] = []
+    norm_src = str(Path(source_path).resolve()) if source_path else None
+    for it in items_by_id.values():
+        is_v = bool(it.get("vault", False))
+        if only_vault and not is_v:
+            continue
+        if is_v and not include_vault:
+            continue
+        if norm_src and it.get("_source_path") != norm_src:
+            continue
+        clean = {k: v for k, v in it.items() if k != "_source_path"}
+        result.append(clean)
+    result.sort(key=lambda x: float(x.get("created_at") or 0), reverse=True)
+    return result
+
+
+def delete_preview(preview_id: str) -> Dict[str, Any]:
+    if not _SAFE_PREVIEW_ID_RE.match(preview_id or ""):
+        raise HTTPException(status_code=400, detail="Prévia inválida.")
+    proc: Optional[subprocess.Popen] = None
+    with _LOCK:
+        task = _PREVIEW_TASKS.pop(preview_id, None)
+        if task:
+            task["cancel_requested"] = True
+            proc = _PREVIEW_PROCS.pop(preview_id, None)
+    if proc is not None:
+        try:
+            proc.send_signal(signal.SIGTERM)
+        except Exception:
+            pass
+    pdir = (UPSCALE_PREVIEW_DIR / preview_id).resolve()
+    try:
+        pdir.relative_to(UPSCALE_PREVIEW_DIR)
+        shutil.rmtree(pdir, ignore_errors=True)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="Acesso bloqueado.")
+    return {"deleted": True, "preview_id": preview_id}
 
 
 def cancel_preview(preview_id: str) -> Dict[str, Any]:
@@ -1323,6 +1451,8 @@ def get_preview_meta_and_file(preview_id: str, side: str) -> Tuple[Dict[str, Any
         raise HTTPException(status_code=403, detail="Acesso bloqueado.")
     meta_file = pdir / "meta.json"
     vid_file = pdir / f"{side}.mp4"
+    if side == "up" and (pdir / "up_view.mp4").is_file():
+        vid_file = pdir / "up_view.mp4"
     if not meta_file.is_file() or not vid_file.is_file():
         raise HTTPException(status_code=404, detail="Prévia expirada ou não encontrada.")
     meta = load_json(meta_file, {})

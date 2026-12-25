@@ -1870,9 +1870,13 @@ export function SystemView({
               </span>
             </label>
             <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-zinc-400 shrink-0">
-              {upscaleStatus?.ai_available && (
+              {upscaleStatus?.ai_available ? (
                 <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-sans text-emerald-300">
-                  IA GPU: {upscaleStatus.ai_device || 'OK'}
+                  Módulo IA ativo: {upscaleStatus.ai_device || 'OK'}
+                </span>
+              ) : (
+                <span className="rounded-full border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-[10px] font-sans text-zinc-400" title="Instale opcionalmente com: bash scripts/install-ai-upscaler.sh">
+                  IA opcional não instalada
                 </span>
               )}
               <span className="inline-flex items-center gap-1.5">

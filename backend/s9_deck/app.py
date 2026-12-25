@@ -1657,6 +1657,40 @@ def api_upscaler_preview_cancel(
     return upscaler.cancel_preview(preview_id)
 
 
+@app.get("/api/upscaler/previews")
+def api_upscaler_previews_list(
+    request: Request,
+    path: Optional[str] = Query(default=None),
+    vault_only: bool = Query(default=False, alias="vault"),
+    user: Dict[str, Any] = Depends(require_auth),
+) -> List[Dict[str, Any]]:
+    if vault_only:
+        if not has_permission(user, "vault"):
+            raise HTTPException(status_code=403, detail="Sem permissão para acessar o Cofre.")
+        vault.require_unlocked_key(user["username"], _vault_sid(request))
+        resolved_str = str(vault._resolve_open_path(path)) if path else None
+        return upscaler.list_previews(include_vault=True, only_vault=True, source_path=resolved_str)
+    can_adv = has_permission(user, "advanced_settings")
+    if not can_adv and not has_permission(user, "files"):
+        raise HTTPException(status_code=403, detail="Sem permissão para acessar Arquivos.")
+    resolved_str = None
+    if path:
+        scope, root_str = _user_files_access(user)
+        resolved_str = str(_resolve_path(path, scope=scope, custom_root=root_str))
+    return upscaler.list_previews(include_vault=False, only_vault=False, source_path=resolved_str)
+
+
+@app.delete("/api/upscaler/preview/{preview_id}")
+def api_upscaler_preview_delete(
+    preview_id: str,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_auth),
+) -> Dict[str, Any]:
+    meta = upscaler.get_preview_meta(preview_id)
+    _assert_preview_access(meta, request, user)
+    return upscaler.delete_preview(preview_id)
+
+
 @app.get("/api/upscaler/preview/{preview_id}/{side}")
 def api_upscaler_preview_file(
     preview_id: str,

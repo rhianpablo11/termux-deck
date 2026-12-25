@@ -1,7 +1,8 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Clock, Eye, Loader2, Lock, Wand2, X } from 'lucide-react';
+import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { Clock, Eye, History, Loader2, Lock, Trash2, Wand2, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatBytes } from '../lib/format';
+import { UpscalePreviewCompare } from './UpscalePreviewCompare';
 import type {
   UpscaleCodec,
   UpscaleEstimateResult,
@@ -69,12 +70,18 @@ export function UpscaleModal({
   const [estErr, setEstErr] = useState('');
 
   const [preview, setPreview] = useState<UpscalePreviewStatus | null>(null);
+  const [savedPreviews, setSavedPreviews] = useState<UpscalePreviewStatus[]>([]);
   const [previewErr, setPreviewErr] = useState('');
-  const [previewMode, setPreviewMode] = useState<'split' | 'side'>('split');
-  const [splitPct, setSplitPct] = useState(50);
-  const [previewPlaying, setPreviewPlaying] = useState(false);
-  const origVidRef = useRef<HTMLVideoElement>(null);
-  const upVidRef = useRef<HTMLVideoElement>(null);
+
+  const refreshSavedPreviews = useCallback(async () => {
+    if (!filePath) return;
+    try {
+      const list = await api.listUpscalePreviews(filePath, source === 'vault');
+      setSavedPreviews(list);
+    } catch {
+      // ignore
+    }
+  }, [filePath, source]);
 
   useEffect(() => {
     if (!open || !filePath) return;
@@ -84,11 +91,10 @@ export function UpscaleModal({
     setOutputMode('alongside');
     setPreview(null);
     setPreviewErr('');
-    setPreviewPlaying(false);
-    setSplitPct(50);
     setEstimate(null);
     setEstErr('');
     setEstLoading(true);
+    refreshSavedPreviews();
     let alive = true;
     const req =
       source === 'vault'
@@ -123,6 +129,9 @@ export function UpscaleModal({
       try {
         const st = await api.getUpscalePreviewStatus(id);
         setPreview(st);
+        if (st.status === 'done') {
+          refreshSavedPreviews();
+        }
         if (st.status === 'error' && st.error) {
           setPreviewErr(st.error);
         }
@@ -149,17 +158,13 @@ export function UpscaleModal({
   }, [currentTargetEst, profile]);
 
   const resetPreview = () => {
-    if (preview && preview.status === 'running') {
-      api.cancelUpscalePreview(preview.preview_id).catch(() => {});
-    }
+    // Keep saved previews on disk so the user can reopen them anytime within 2h!
     setPreview(null);
     setPreviewErr('');
-    setPreviewPlaying(false);
   };
 
   const handleStartPreview = async () => {
     setPreviewErr('');
-    setPreviewPlaying(false);
     try {
       const started =
         source === 'vault'
@@ -176,7 +181,7 @@ export function UpscaleModal({
               codec,
             });
       setPreview(started);
-      setSplitPct(50);
+      refreshSavedPreviews();
     } catch (err) {
       setPreviewErr(err instanceof Error ? err.message : 'Erro ao iniciar prévia.');
     }
@@ -190,22 +195,16 @@ export function UpscaleModal({
       // ignore
     }
     setPreview(null);
-    setPreviewPlaying(false);
+    refreshSavedPreviews();
   };
 
-  const togglePlay = () => {
-    const a = origVidRef.current;
-    const b = upVidRef.current;
-    if (!a || !b) return;
-    if (previewPlaying) {
-      a.pause();
-      b.pause();
-      setPreviewPlaying(false);
-    } else {
-      b.currentTime = a.currentTime;
-      a.play().catch(() => {});
-      b.play().catch(() => {});
-      setPreviewPlaying(true);
+  const handleDeleteSavedPreview = async (id: string) => {
+    try {
+      await api.deleteUpscalePreview(id);
+      if (preview?.preview_id === id) setPreview(null);
+      refreshSavedPreviews();
+    } catch (err) {
+      onError(err);
     }
   };
 
@@ -267,7 +266,7 @@ export function UpscaleModal({
       <form
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
-        className={`glass-card w-full ${isPreviewDone ? 'max-w-3xl' : 'max-w-lg'} p-5 space-y-4 my-auto transition-all`}
+        className={`glass-card w-full ${isPreviewDone ? 'max-w-4xl' : 'max-w-lg'} p-5 space-y-4 my-auto transition-all`}
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -403,7 +402,7 @@ export function UpscaleModal({
         </div>
 
         <div className="space-y-1.5">
-          <label className="text-xs text-zinc-400">Perfil de qualidade (tempo estimado no S9)</label>
+          <label className="text-xs text-zinc-400">Perfil de qualidade (tempo estimado neste aparelho)</label>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-xs">
             {profileItems.map((opt) => {
               const pEst = currentTargetEst?.profiles?.[opt.id];
@@ -496,6 +495,58 @@ export function UpscaleModal({
           </div>
         </div>
 
+        {/* Prévias salvas (expiram em 2h) */}
+        {savedPreviews.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+              <History className="h-3.5 w-3.5" />
+              <span>Prévias salvas deste vídeo (expiram em 2h)</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {savedPreviews.map((pv) => {
+                const active = preview?.preview_id === pv.preview_id;
+                return (
+                  <div
+                    key={pv.preview_id}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
+                      active
+                        ? 'border-violet-400/50 bg-violet-500/20 text-violet-100'
+                        : 'border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:bg-white/[0.07]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreview(pv);
+                        setPreviewErr('');
+                      }}
+                      className="inline-flex items-center gap-1.5 font-mono"
+                    >
+                      {pv.status === 'running' && (
+                        <Loader2 className="h-3 w-3 animate-spin text-violet-300" />
+                      )}
+                      <span>{pv.dst_res}</span>
+                      <span className="text-zinc-400">{pv.profile}</span>
+                      <span className="text-emerald-300">{pv.codec.toUpperCase()}</span>
+                      {pv.status === 'running' && (
+                        <span className="text-violet-200">{Math.round(pv.progress_pct)}%</span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSavedPreview(pv.preview_id)}
+                      className="ml-0.5 text-zinc-500 hover:text-red-300"
+                      title="Remover prévia salva"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Erro / Progresso / Resultado da Prévia */}
         {previewErr && (
           <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
@@ -535,141 +586,7 @@ export function UpscaleModal({
         )}
 
         {isPreviewDone && preview && preview.orig_url && preview.up_url && (
-          <div className="rounded-2xl border border-white/[0.1] bg-[#07090E] p-3.5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs">
-                <button
-                  type="button"
-                  onClick={togglePlay}
-                  className="btn-secondary py-1 px-2.5 text-xs"
-                >
-                  {previewPlaying ? 'Pausar' : 'Reproduzir'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewMode('split')}
-                  className={`rounded-lg px-2 py-1 text-[11px] border ${
-                    previewMode === 'split'
-                      ? 'border-violet-500/40 bg-violet-500/15 text-violet-200'
-                      : 'border-white/[0.08] text-zinc-400'
-                  }`}
-                >
-                  Cortina
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewMode('side')}
-                  className={`rounded-lg px-2 py-1 text-[11px] border ${
-                    previewMode === 'side'
-                      ? 'border-violet-500/40 bg-violet-500/15 text-violet-200'
-                      : 'border-white/[0.08] text-zinc-400'
-                  }`}
-                >
-                  Lado a lado
-                </button>
-              </div>
-              <span className="text-[10px] font-mono text-zinc-400">
-                Trecho {preview.clip_seconds}s · gerado em {preview.elapsed_seconds}s
-              </span>
-            </div>
-
-            {previewMode === 'split' ? (
-              <div className="space-y-2">
-                <div className="relative overflow-hidden rounded-xl bg-black aspect-video max-h-[300px] w-full flex items-center justify-center">
-                  <video
-                    ref={origVidRef}
-                    src={preview.orig_url}
-                    muted
-                    loop
-                    playsInline
-                    className="absolute inset-0 h-full w-full object-contain"
-                  />
-                  <video
-                    ref={upVidRef}
-                    src={preview.up_url}
-                    muted
-                    loop
-                    playsInline
-                    className="absolute inset-0 h-full w-full object-contain"
-                    style={{ clipPath: `inset(0 0 0 ${splitPct}%)` }}
-                  />
-                  <div
-                    className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-white/90 shadow"
-                    style={{ left: `${splitPct}%` }}
-                  />
-                  <span className="pointer-events-none absolute top-2 left-2 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-zinc-200">
-                    Original ({preview.orig_res})
-                  </span>
-                  <span className="pointer-events-none absolute top-2 right-2 rounded bg-violet-600/80 px-1.5 py-0.5 text-[10px] font-medium text-white">
-                    Novo ({preview.dst_res})
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={splitPct}
-                  onChange={(e) => setSplitPct(Number(e.target.value))}
-                  className="w-full accent-violet-400"
-                />
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <div className="relative rounded-xl bg-black overflow-hidden">
-                  <video
-                    ref={origVidRef}
-                    src={preview.orig_url}
-                    muted
-                    loop
-                    playsInline
-                    className="w-full max-h-[240px] object-contain"
-                  />
-                  <span className="absolute top-2 left-2 rounded bg-black/70 px-1.5 py-0.5 text-[10px] text-zinc-200">
-                    Original ({preview.orig_res})
-                  </span>
-                </div>
-                <div className="relative rounded-xl bg-black overflow-hidden">
-                  <video
-                    ref={upVidRef}
-                    src={preview.up_url}
-                    muted
-                    loop
-                    playsInline
-                    className="w-full max-h-[240px] object-contain"
-                  />
-                  <span className="absolute top-2 left-2 rounded bg-violet-600/80 px-1.5 py-0.5 text-[10px] text-white">
-                    Novo ({preview.dst_res})
-                  </span>
-                </div>
-              </div>
-            )}
-
-            <div className="grid grid-cols-3 gap-2 text-[11px]">
-              <div className="rounded-lg bg-white/[0.04] px-2.5 py-1.5">
-                <div className="text-zinc-500 text-[10px]">Resolução</div>
-                <div className="font-mono text-zinc-200 truncate">
-                  {preview.orig_res} → {preview.dst_res}
-                </div>
-              </div>
-              <div className="rounded-lg bg-white/[0.04] px-2.5 py-1.5">
-                <div className="text-zinc-500 text-[10px]">Tamanho estimado</div>
-                <div className="font-mono text-emerald-300 truncate">
-                  {formatBytes(preview.est_output_bytes || 0)}{' '}
-                  <span className="text-zinc-400">
-                    ({preview.src_size_bytes > 0
-                      ? `${((preview.est_output_bytes || 0) / preview.src_size_bytes).toFixed(1)}×`
-                      : '—'})
-                  </span>
-                </div>
-              </div>
-              <div className="rounded-lg bg-white/[0.04] px-2.5 py-1.5">
-                <div className="text-zinc-500 text-[10px]">Tempo real medido</div>
-                <div className="font-mono text-violet-200 truncate">
-                  {formatUpscaleEta(preview.est_total_seconds)}
-                </div>
-              </div>
-            </div>
-          </div>
+          <UpscalePreviewCompare preview={preview} />
         )}
 
         <p className="text-[11px] text-zinc-500 leading-relaxed">

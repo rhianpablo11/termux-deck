@@ -11,6 +11,7 @@ WITH_DOWNLOADER=1
 WITH_TRANSMISSION=1
 WITH_FTP=0
 WITH_JELLYFIN=0
+WITH_AI_UPSCALER=0
 SETUP_BOOT=1
 FORCE_REBUILD=0
 
@@ -43,6 +44,7 @@ Opções:
   --with-jellyfin         Instala Jellyfin sob demanda via proot-distro (Debian)
   --with-transmission     Instala e registra transmission-daemon (padrão no -y)
   --with-ftp              Instala e registra servidor FTP (pyftpdlib, porta 2121)
+  --with-ai-upscaler      Instala módulo opcional de IA Neural 2× (NCNN/Vulkan GPU)
   --no-downloader         Pula instalação do yt-dlp e ffmpeg
   --no-boot               Não altera ~/.bashrc nem ~/.termux/boot/start-services.sh
   --rebuild               Força recompilação do frontend mesmo se dist/ existir
@@ -56,6 +58,7 @@ while [ $# -gt 0 ]; do
     --with-jellyfin)      WITH_JELLYFIN=1 ;;
     --with-transmission)  WITH_TRANSMISSION=1 ;;
     --with-ftp)           WITH_FTP=1 ;;
+    --with-ai-upscaler)   WITH_AI_UPSCALER=1 ;;
     --no-downloader)      WITH_DOWNLOADER=0 ;;
     --no-boot)            SETUP_BOOT=0 ;;
     --rebuild)            FORCE_REBUILD=1 ;;
@@ -427,6 +430,12 @@ fi
 EOF
   chmod 700 "$BOOT_FILE"
   ok "Auto-start configurado em ~/.bashrc e ~/.termux/boot/start-services.sh."
+fi
+
+# 8b. Módulo opcional de IA Neural 2× (NCNN + Vulkan GPU)
+if [ "$WITH_AI_UPSCALER" -eq 1 ] && [ -f "$ROOT_DIR/scripts/install-ai-upscaler.sh" ]; then
+  info "Instalando módulo opcional de IA Neural 2×..."
+  S9_DECK_DIR="$DECK_DIR" bash "$ROOT_DIR/scripts/install-ai-upscaler.sh" || warn "Falha ao instalar módulo IA (opcional)."
 fi
 
 # 9. Inicia o painel e valida saúde

@@ -653,6 +653,18 @@ export const api = {
       `/api/upscaler/preview/${encodeURIComponent(previewId)}/cancel`,
       { method: 'POST' }
     ),
+  listUpscalePreviews: (path?: string, vault = false) => {
+    const params = new URLSearchParams();
+    if (path) params.set('path', path);
+    if (vault) params.set('vault', '1');
+    const qs = params.toString();
+    return request<UpscalePreviewStatus[]>(`/api/upscaler/previews${qs ? `?${qs}` : ''}`);
+  },
+  deleteUpscalePreview: (previewId: string) =>
+    request<{ deleted: boolean; preview_id: string }>(
+      `/api/upscaler/preview/${encodeURIComponent(previewId)}`,
+      { method: 'DELETE' }
+    ),
   vaultOpenEstimateUpscale: (path: string) =>
     request<UpscaleEstimateResult>('/api/vault/open/upscaler/estimate', {
       method: 'POST',

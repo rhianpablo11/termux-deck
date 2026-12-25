@@ -60,6 +60,9 @@ bash install.sh -y --with-jellyfin --with-ftp
 
 # Em outra porta e forçando rebuild do frontend
 bash install.sh -y --port 8080 --rebuild
+
+# Módulo opcional de IA Neural 2× (NCNN + Vulkan GPU) em qualquer Android
+bash scripts/install-ai-upscaler.sh
 ```
 
 | Flag | Descrição |
@@ -69,6 +72,7 @@ bash install.sh -y --port 8080 --rebuild
 | `--with-jellyfin` | Instala `proot-distro` + Debian + Jellyfin com limite de RAM automático |
 | `--with-transmission` | Instala e cadastra o `transmission-daemon` |
 | `--with-ftp` | Instala `pyftpdlib` na porta `2121` com usuário atual e senha aleatória em `secrets.json` |
+| `--with-ai-upscaler` | Instala o módulo opcional de **IA Neural 2×** (`vulkan-loader-android` + `libncnn` + modelo Real-ESRGAN leve) |
 | `--no-downloader` | Não instala `yt-dlp` nem `ffmpeg` |
 | `--no-boot` | Não modifica `~/.bashrc` nem `~/.termux/boot/start-services.sh` |
 | `--rebuild` | Recompila `frontend/dist/` mesmo se já existir |
