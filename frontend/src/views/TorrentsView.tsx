@@ -64,7 +64,6 @@ export function TorrentsView({
   const [destToVault, setDestToVault] = useState(false);
   const [vaultSubpath, setVaultSubpath] = useState('');
   const [autoEncrypt, setAutoEncrypt] = useState(false);
-  const [showListUnlock, setShowListUnlock] = useState(false);
   const [showSecAdvanced, setShowSecAdvanced] = useState(false);
   const [vaultDirs, setVaultDirs] = useState<string[]>(['']);
   const [adding, setAdding] = useState(false);
@@ -147,7 +146,6 @@ export function TorrentsView({
 
   const handleVaultUnlocked = useCallback(
     async (st: VaultStatus) => {
-      setShowListUnlock(false);
       onVaultUnlocked?.(st);
       onNotify('ok', 'Cofre destrancado!');
       api
@@ -418,34 +416,6 @@ export function TorrentsView({
       </div>
 
       {/* Lista de Torrents */}
-      {canVault && overview?.can_vault && overview?.vault_configured && !overview?.vault_unlocked && (
-        <div className="space-y-2">
-          {!showListUnlock ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/20 bg-amber-500/5 px-3.5 py-2 text-xs text-amber-200/90">
-              <span className="inline-flex items-center gap-1.5">
-                <Lock className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-                <span>Cofre trancado — torrents salvos no Cofre ficam ocultos.</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowListUnlock(true)}
-                className="rounded-lg border border-amber-400/35 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-500/25"
-              >
-                Destrancar aqui
-              </button>
-            </div>
-          ) : (
-            <InlineVaultUnlock
-              compact
-              configured={Boolean(overview?.vault_configured)}
-              onUnlocked={handleVaultUnlocked}
-              onOpenVaultTab={onOpenTab ? () => onOpenTab('vault') : undefined}
-              message="Digite a senha do Cofre para exibir torrents protegidos:"
-            />
-          )}
-        </div>
-      )}
-
       <div className="space-y-2.5">
         {(overview?.torrents || []).map((t) => {
           const badge = STATUS_BADGE[t.status] || STATUS_BADGE.stopped;

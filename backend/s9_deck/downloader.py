@@ -1207,13 +1207,27 @@ class DownloadManager:
                 if job_id in self._canceled:
                     j["status"] = "canceled"
                     j["error"] = "Cancelado pelo usuário"
-                elif rc == 0:
+                if rc == 0:
                     j["status"] = "done"
                     j["progress"] = 100.0
                     j["speed"] = None
                     j["eta"] = None
                     if in_vault:
                         j["filepath"] = None
+                    if downloaded_files and in_vault != "encrypted":
+                        try:
+                            from .file_manager import THUMB_CACHE_DIR, enqueue_auto_cache_file
+
+                            if in_vault == "open":
+                                from . import vault as vault_mod
+
+                                cdir, fmode = vault_mod.VAULT_CACHE_DIR, 0o600
+                            else:
+                                cdir, fmode = THUMB_CACHE_DIR, 0o600
+                            for dfp in downloaded_files:
+                                enqueue_auto_cache_file(dfp, cache_dir=cdir, file_mode=fmode)
+                        except Exception:
+                            pass
                 else:
                     j["status"] = "error"
                     j["error"] = (" | ".join(last_err_lines) or f"yt-dlp saiu com código {rc}")[-300:]
@@ -1418,6 +1432,19 @@ class DownloadManager:
                         j["title"] = final_path.name
                         j["finished_at"] = int(time.time())
                         self._save_locked()
+                if in_vault != "encrypted":
+                    try:
+                        from .file_manager import THUMB_CACHE_DIR, enqueue_auto_cache_file
+
+                        if in_vault == "open":
+                            from . import vault as vault_mod
+
+                            cdir, fmode = vault_mod.VAULT_CACHE_DIR, 0o600
+                        else:
+                            cdir, fmode = THUMB_CACHE_DIR, 0o600
+                        enqueue_auto_cache_file(final_path, cache_dir=cdir, file_mode=fmode)
+                    except Exception:
+                        pass
         except Exception as exc:
             if tmp_name and os.path.exists(tmp_name):
                 try:

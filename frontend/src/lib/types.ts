@@ -25,6 +25,7 @@ export interface UserPermissions {
   logs: boolean;
   vault: boolean;
   system: boolean;
+  advanced_settings?: boolean;
 }
 
 export interface UserAccount {
@@ -390,6 +391,8 @@ export interface MediaSettings {
   quality_preset: 'fast' | 'balanced' | 'high';
   crossfade: boolean;
   cache_max_mb: number;
+  auto_cache_on_open?: boolean;
+  auto_cache_new_files?: boolean;
 }
 
 export interface VideoInfo {

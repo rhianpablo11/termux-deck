@@ -34,6 +34,7 @@ ALL_ADMIN_PERMISSIONS: Dict[str, Any] = {
     "logs": True,
     "vault": True,
     "system": True,
+    "advanced_settings": True,
 }
 
 DEFAULT_USER_PERMISSIONS: Dict[str, Any] = {
@@ -49,6 +50,7 @@ DEFAULT_USER_PERMISSIONS: Dict[str, Any] = {
     "logs": False,
     "vault": False,
     "system": False,
+    "advanced_settings": False,
 }
 
 _PERM_BOOL_KEYS = (
@@ -62,6 +64,7 @@ _PERM_BOOL_KEYS = (
     "logs",
     "vault",
     "system",
+    "advanced_settings",
 )
 
 

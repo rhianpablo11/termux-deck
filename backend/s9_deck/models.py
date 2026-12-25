@@ -137,6 +137,7 @@ class UserPermissionsModel(BaseModel):
     logs: bool = False
     vault: bool = False
     system: bool = False
+    advanced_settings: bool = False
 
     @validator("files_scope")
     def validate_scope(cls, v: str) -> str:
@@ -316,3 +317,5 @@ class MediaSettingsUpdate(BaseModel):
     quality_preset: Optional[str] = None
     crossfade: Optional[bool] = None
     cache_max_mb: Optional[int] = Field(default=None, ge=20, le=500)
+    auto_cache_on_open: Optional[bool] = None
+    auto_cache_new_files: Optional[bool] = None

@@ -61,6 +61,7 @@ from .file_manager import (
     move_entry,
     read_file_content,
     resolve_download_path,
+    scan_recent_media_for_auto_cache,
     start_media_cache_prewarm,
     stream_compat_video,
     stream_upload,
@@ -186,13 +187,20 @@ def _user_vault_unlocked(user: Dict[str, Any]) -> bool:
 
 
 def _auto_encrypt_worker() -> None:
+    tick = 0
     while True:
         time.sleep(15)
+        tick += 1
         try:
             if torrents.has_pending_auto_encrypt():
                 torrents.process_auto_encrypt_queue()
         except Exception:
             pass
+        if tick % 4 == 0:
+            try:
+                scan_recent_media_for_auto_cache()
+            except Exception:
+                pass
 
 
 @app.on_event("startup")
@@ -1183,11 +1191,11 @@ def api_vault_export_to_server(
     )
 
 
-# --- Cache de miniaturas e prévias ---
+# --- Cache de miniaturas e prévias (recurso permissionado: advanced_settings) ---
 
 @app.get("/api/system/cache")
 def api_system_cache_stats(
-    user: Dict[str, Any] = Depends(require_permission("system")),
+    user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
 ) -> Dict[str, Any]:
     include_vault = bool(user.get("permissions", {}).get("vault"))
     return get_media_cache_stats(include_vault=include_vault)
@@ -1195,7 +1203,7 @@ def api_system_cache_stats(
 
 @app.post("/api/system/cache/clear")
 def api_system_cache_clear(
-    user: Dict[str, Any] = Depends(require_permission("system")),
+    user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
 ) -> Dict[str, Any]:
     include_vault = bool(user.get("permissions", {}).get("vault"))
     return clear_media_cache(include_vault=include_vault)
@@ -1203,7 +1211,7 @@ def api_system_cache_clear(
 
 @app.get("/api/system/cache/prewarm")
 def api_system_cache_prewarm_status(
-    _admin: Dict[str, Any] = Depends(require_admin),
+    _user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
 ) -> Dict[str, Any]:
     return get_media_cache_prewarm_status()
 
@@ -1211,15 +1219,18 @@ def api_system_cache_prewarm_status(
 @app.post("/api/system/cache/prewarm")
 def api_system_cache_prewarm_start(
     body: CachePrewarmRequest,
-    admin: Dict[str, Any] = Depends(require_admin),
+    user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
 ) -> Dict[str, Any]:
     if body.source == "vault":
-        vault.require_unlocked_key(admin["username"])
+        if not has_permission(user, "vault"):
+            raise HTTPException(status_code=403, detail="Você não tem permissão para acessar o Cofre.")
+        vault.require_unlocked_key(user["username"])
         root_dir = vault._resolve_open_path(body.path)
         cache_dir = vault.VAULT_CACHE_DIR
         display_path = body.path or "/"
     elif body.source == "server":
-        root_dir = _resolve_path(body.path, scope="full")
+        scope, root_str = _user_files_access(user)
+        root_dir = _resolve_path(body.path, scope=scope, custom_root=root_str)
         cache_dir = THUMB_CACHE_DIR
         display_path = str(root_dir)
     else:
@@ -1237,7 +1248,7 @@ def api_system_cache_prewarm_start(
 
 @app.post("/api/system/cache/prewarm/cancel")
 def api_system_cache_prewarm_cancel(
-    _admin: Dict[str, Any] = Depends(require_admin),
+    _user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
 ) -> Dict[str, Any]:
     return cancel_media_cache_prewarm()
 
@@ -1252,7 +1263,7 @@ def api_system_media_settings_get(
 @app.put("/api/system/media-settings")
 def api_system_media_settings_put(
     body: MediaSettingsUpdate,
-    _admin: Dict[str, Any] = Depends(require_admin),
+    _user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
 ) -> Dict[str, Any]:
     return save_media_settings(body.dict(exclude_none=True))
 

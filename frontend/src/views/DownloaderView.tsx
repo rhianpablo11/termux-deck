@@ -92,7 +92,6 @@ export function DownloaderView({
   const [vaultMode, setVaultMode] = useState<'none' | 'open' | 'encrypted'>('none');
   const [vaultSubpath, setVaultSubpath] = useState('');
   const [vaultAutoEncrypt, setVaultAutoEncrypt] = useState(false);
-  const [showHistoryUnlock, setShowHistoryUnlock] = useState(false);
   const [vaultDirs, setVaultDirs] = useState<string[]>([]);
   const [allowPlaylist, setAllowPlaylist] = useState(false);
   const [subtitles, setSubtitles] = useState(false);
@@ -199,7 +198,6 @@ export function DownloaderView({
           ? { ...prev, vault_unlocked: st.unlocked, vault_configured: st.configured }
           : prev
       );
-      setShowHistoryUnlock(false);
       api
         .vaultOpenDirs()
         .then(setVaultDirs)
@@ -729,34 +727,6 @@ export function DownloaderView({
             </button>
           )}
         </div>
-
-        {status?.can_vault && status?.vault_configured && !status?.vault_unlocked && (
-          <div className="space-y-2">
-            {!showHistoryUnlock ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/20 bg-amber-500/5 px-3.5 py-2 text-xs text-amber-200/90">
-                <span className="inline-flex items-center gap-1.5">
-                  <Lock className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-                  <span>Cofre trancado — downloads salvos no Cofre ficam ocultos até destrancar.</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowHistoryUnlock(true)}
-                  className="rounded-lg border border-amber-400/35 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-500/25"
-                >
-                  Destrancar aqui
-                </button>
-              </div>
-            ) : (
-              <InlineVaultUnlock
-                compact
-                configured={Boolean(status?.vault_configured)}
-                onUnlocked={handleVaultUnlocked}
-                onOpenVaultTab={onOpenTab ? () => onOpenTab('vault') : undefined}
-                message="Digite a senha do Cofre para exibir downloads protegidos:"
-              />
-            )}
-          </div>
-        )}
 
         <div className="space-y-2.5">
           {jobs.map((job) => {

@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -357,6 +358,7 @@ def list_directory(
         raise HTTPException(status_code=403, detail="Sem permissão para listar esta pasta.")
 
     entries.sort(key=lambda e: (0 if e["is_dir"] else 1, e["name"].lower()))
+    enqueue_auto_cache_folder(target, cache_dir=THUMB_CACHE_DIR, file_mode=0o600)
     parent: Optional[str] = None
     if target != target.parent:
         if root is not None:
@@ -385,6 +387,16 @@ def build_etag(path: Path) -> str:
     return f'"{st.st_mtime_ns}-{st.st_size}"'
 
 
+def _touch_cache_file(fp: Path) -> None:
+    """Atualiza atime/mtime para LRU confiável mesmo em mounts Android com noatime (throttle 60s)."""
+    try:
+        st = fp.stat()
+        if (time.time() - max(st.st_atime, st.st_mtime)) > 60.0:
+            os.utime(fp, None)
+    except OSError:
+        pass
+
+
 def _prune_thumb_cache(cache_dir: Path = THUMB_CACHE_DIR, max_bytes: Optional[int] = None) -> None:
     if max_bytes is None:
         max_bytes = _get_cache_max_bytes()
@@ -398,21 +410,22 @@ def _prune_thumb_cache(cache_dir: Path = THUMB_CACHE_DIR, max_bytes: Optional[in
                 try:
                     st = item.stat()
                     total += st.st_size
-                    files.append((st.st_atime, st.st_size, Path(item.path)))
+                    lru_ts = max(st.st_atime, st.st_mtime)
+                    files.append((lru_ts, st.st_size, Path(item.path)))
                 except OSError:
                     continue
         if total <= max_bytes:
             return
         files.sort(key=lambda x: x[0])
         removed_paths = set()
-        for _atime, sz, fp in files:
+        for _lru_ts, sz, fp in files:
             try:
                 fp.unlink()
                 removed_paths.add(fp)
                 total -= sz
             except OSError:
                 continue
-            if total <= int(max_bytes * 0.75):
+            if total <= int(max_bytes * 0.85):
                 break
         if removed_paths:
             with _PREVIEW_INDEX_LOCK:
@@ -678,10 +691,7 @@ def generate_thumbnail_for_path(
     cache_dir.mkdir(parents=True, exist_ok=True)
     cache_path = cache_dir / f"{key}.jpg"
     if cache_path.is_file() and cache_path.stat().st_size > 0:
-        try:
-            os.utime(cache_path, (os.stat(cache_path).st_atime, st.st_mtime))
-        except OSError:
-            pass
+        _touch_cache_file(cache_path)
         return cache_path
 
     if is_img:
@@ -802,6 +812,7 @@ def _lookup_preview_cache(cache_dir: Path, key: str) -> Optional[PreviewSprite]:
     if cached is not None:
         try:
             if cached.path.is_file() and cached.path.stat().st_size > 0:
+                _touch_cache_file(cached.path)
                 return cached
         except OSError:
             pass
@@ -817,6 +828,7 @@ def _lookup_preview_cache(cache_dir: Path, key: str) -> Optional[PreviewSprite]:
                 continue
             try:
                 if sprite.path.is_file() and sprite.path.stat().st_size > 0:
+                    _touch_cache_file(sprite.path)
                     with _PREVIEW_INDEX_LOCK:
                         _PREVIEW_CACHE_INDEX[index_key] = sprite
                     return sprite
@@ -1380,19 +1392,12 @@ def start_media_cache_prewarm(
                 _PREWARM_STATE["total"] = len(files)
                 _PREWARM_STATE["current_file"] = None
 
-            max_bytes = _get_cache_max_bytes()
-            cap_stop = int(max_bytes * 0.95)
             for fp in files:
                 with _PREWARM_LOCK:
                     if _PREWARM_STATE["cancel_requested"]:
                         _PREWARM_STATE["last_error"] = "Cancelado pelo administrador."
                         break
                     _PREWARM_STATE["current_file"] = fp.name
-
-                if _scan_cache_dir(cache_dir)[3] >= cap_stop:
-                    with _PREWARM_LOCK:
-                        _PREWARM_STATE["last_error"] = f"Limite do cache ({max_bytes // (1024 * 1024)} MB) atingido."
-                    break
 
                 ext = fp.suffix.lower()
                 is_vid = ext in _VIDEO_EXTS
@@ -1952,6 +1957,7 @@ async def stream_upload(
             os.fsync(fh.fileno())
         os.chmod(tmp_name, 0o644)
         os.replace(tmp_name, dest)
+        enqueue_auto_cache_file(dest, cache_dir=THUMB_CACHE_DIR, file_mode=0o600)
     except PermissionError:
         if os.path.exists(tmp_name):
             os.unlink(tmp_name)
@@ -1961,3 +1967,188 @@ async def stream_upload(
             os.unlink(tmp_name)
         raise HTTPException(status_code=500, detail=f"Erro no upload: {exc}")
     return {"ok": True, "path": str(dest), "name": clean_name, "size": total}
+
+
+# --- Fila de cache automático em segundo plano (LRU) ---
+
+_AUTO_CACHE_LOCK = threading.Lock()
+_AUTO_CACHE_EVENT = threading.Event()
+_AUTO_CACHE_DEQUE: "deque[Tuple[Path, Path, int]]" = deque()
+_AUTO_CACHE_PENDING: set = set()
+_AUTO_CACHE_STARTED = False
+_AUTO_CACHE_MAX_QUEUE = 60
+
+
+def _ensure_auto_cache_worker() -> None:
+    global _AUTO_CACHE_STARTED
+    with _AUTO_CACHE_LOCK:
+        if _AUTO_CACHE_STARTED:
+            return
+        _AUTO_CACHE_STARTED = True
+        t = threading.Thread(target=_auto_cache_worker_loop, daemon=True, name="auto-cache-lru")
+        t.start()
+
+
+def _auto_cache_worker_loop() -> None:
+    while True:
+        _AUTO_CACHE_EVENT.wait()
+        while True:
+            with _PREWARM_LOCK:
+                prewarm_busy = bool(_PREWARM_STATE["running"])
+            if prewarm_busy:
+                time.sleep(2.0)
+                continue
+            with _AUTO_CACHE_LOCK:
+                if not _AUTO_CACHE_DEQUE:
+                    _AUTO_CACHE_EVENT.clear()
+                    break
+                fp, cache_dir, file_mode = _AUTO_CACHE_DEQUE.popleft()
+                item_key = f"{cache_dir}:{fp}"
+                _AUTO_CACHE_PENDING.discard(item_key)
+            try:
+                if not fp.is_file() or fp.is_symlink():
+                    continue
+                ext = fp.suffix.lower()
+                if ext not in (_IMAGE_EXTS | _VIDEO_EXTS):
+                    continue
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                if not has_cached_thumbnail(fp, width=480, cache_dir=cache_dir):
+                    generate_thumbnail_for_path(fp, width=480, cache_dir=cache_dir, file_mode=file_mode)
+                if ext in _VIDEO_EXTS and not has_cached_video_preview(fp, cache_dir=cache_dir):
+                    generate_video_preview_for_path(fp, cache_dir=cache_dir)
+                _prune_thumb_cache(cache_dir=cache_dir)
+            except Exception:
+                pass
+            time.sleep(0.25)
+
+
+def _enqueue_auto_cache_raw(fp: Path, cache_dir: Path, file_mode: int) -> bool:
+    ext = fp.suffix.lower()
+    if ext not in (_IMAGE_EXTS | _VIDEO_EXTS):
+        return False
+    if fp.name.startswith(".") or fp.name.endswith(".part"):
+        return False
+    item_key = f"{cache_dir}:{fp}"
+    with _AUTO_CACHE_LOCK:
+        if item_key in _AUTO_CACHE_PENDING or len(_AUTO_CACHE_DEQUE) >= _AUTO_CACHE_MAX_QUEUE:
+            return False
+        _AUTO_CACHE_PENDING.add(item_key)
+        _AUTO_CACHE_DEQUE.append((fp, cache_dir, file_mode))
+    _ensure_auto_cache_worker()
+    _AUTO_CACHE_EVENT.set()
+    return True
+
+
+def enqueue_auto_cache_file(
+    fp: Path,
+    cache_dir: Path = THUMB_CACHE_DIR,
+    file_mode: int = 0o600,
+    force: bool = False,
+) -> bool:
+    if not force and not load_media_settings().get("auto_cache_new_files"):
+        return False
+    try:
+        if not fp.is_file() or fp.is_symlink():
+            return False
+        if cache_dir == THUMB_CACHE_DIR and _is_forbidden(fp):
+            return False
+    except OSError:
+        return False
+    return _enqueue_auto_cache_raw(fp, cache_dir, file_mode)
+
+
+def enqueue_auto_cache_folder(
+    folder: Path,
+    cache_dir: Path = THUMB_CACHE_DIR,
+    file_mode: int = 0o600,
+    limit: int = 24,
+) -> int:
+    if not load_media_settings().get("auto_cache_on_open"):
+        return 0
+    if not folder.is_dir():
+        return 0
+    candidates: List[Tuple[float, Path]] = []
+    valid_exts = _IMAGE_EXTS | _VIDEO_EXTS
+    try:
+        with os.scandir(folder) as it:
+            for item in it:
+                name = item.name
+                if name.startswith(".") or name.endswith(".part"):
+                    continue
+                fp = folder / name
+                if fp.suffix.lower() not in valid_exts:
+                    continue
+                try:
+                    if item.is_symlink() or not item.is_file(follow_symlinks=False):
+                        continue
+                    if cache_dir == THUMB_CACHE_DIR and _is_forbidden(fp):
+                        continue
+                    st = item.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                candidates.append((st.st_mtime, fp))
+    except OSError:
+        return 0
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    queued = 0
+    for _mtime, fp in candidates:
+        if queued >= limit:
+            break
+        ext = fp.suffix.lower()
+        need_thumb = not has_cached_thumbnail(fp, width=480, cache_dir=cache_dir)
+        need_prev = ext in _VIDEO_EXTS and not has_cached_video_preview(fp, cache_dir=cache_dir)
+        if not need_thumb and not need_prev:
+            continue
+        if _enqueue_auto_cache_raw(fp, cache_dir, file_mode):
+            queued += 1
+    return queued
+
+
+def scan_recent_media_for_auto_cache(max_age_sec: int = 600, max_enqueue: int = 12) -> int:
+    """Detecta mídias novas (FTP/PocketMount/Transmission) quando auto_cache_new_files está ativo."""
+    if not load_media_settings().get("auto_cache_new_files"):
+        return 0
+    dl_root = (HOME_DIR / "Downloads").resolve()
+    if not dl_root.is_dir():
+        return 0
+    now = time.time()
+    valid_exts = _IMAGE_EXTS | _VIDEO_EXTS
+    queued = 0
+    base_depth = len(dl_root.parts)
+    try:
+        for dirpath, dirnames, filenames in os.walk(dl_root, followlinks=False):
+            dp = Path(dirpath)
+            if len(dp.parts) - base_depth >= 3:
+                dirnames[:] = []
+            else:
+                dirnames[:] = [d for d in dirnames if not d.startswith(".") and not _is_forbidden(dp / d)]
+            for fname in filenames:
+                if queued >= max_enqueue:
+                    return queued
+                if fname.startswith(".") or fname.endswith(".part"):
+                    continue
+                fp = dp / fname
+                if fp.suffix.lower() not in valid_exts:
+                    continue
+                try:
+                    if fp.is_symlink() or not fp.is_file():
+                        continue
+                    st = fp.stat()
+                    age = now - st.st_mtime
+                    if age > max_age_sec or age < 3.0:
+                        continue
+                except OSError:
+                    continue
+                if _is_forbidden(fp):
+                    continue
+                ext = fp.suffix.lower()
+                need_thumb = not has_cached_thumbnail(fp, width=480, cache_dir=THUMB_CACHE_DIR)
+                need_prev = ext in _VIDEO_EXTS and not has_cached_video_preview(fp, cache_dir=THUMB_CACHE_DIR)
+                if not need_thumb and not need_prev:
+                    continue
+                if _enqueue_auto_cache_raw(fp, THUMB_CACHE_DIR, 0o600):
+                    queued += 1
+    except OSError:
+        pass
+    return queued

@@ -221,7 +221,7 @@ export function WelcomeGuideModal({
         items: [
           {
             heading: 'Controles no celular e PC',
-            text: 'No celular: toque simples mostra/oculta os controles por 4,5s, duplo toque nas laterais volta/avança 10s e duplo toque no centro alterna tela cheia. No PC: Espaço/K pausa, M silencia, F tela cheia e J/L ou setas avançam/voltam 10s.',
+            text: 'No celular: toque simples mostra/oculta os controles por 4,5s, duplo toque nas laterais volta/avança 10s, duplo toque no centro alterna tela cheia e gesto de pinça (2 dedos) aplica zoom livre com arraste. Use o botão Fit/Fill (ou tecla Z) para preencher telas 18:9/20:9. No PC: Espaço/K pausa, M silencia, F tela cheia e J/L ou setas avançam/voltam 10s.',
           },
           {
             heading: 'Prévia na barra de tempo',
@@ -327,7 +327,7 @@ export function WelcomeGuideModal({
           },
           {
             heading: 'Configurações Avançadas',
-            text: 'Para evitar alterações acidentais, cache em disco, pré-geração em lote, ajustes de decodificação, gestão de usuários e segurança da porta 9091 ficam recolhidos dentro de "Configurações Avançadas".',
+            text: 'A área de Configurações Avançadas é controlada por permissão própria (Admin ou Config. Avançadas) e reúne cache em disco, geração automática LRU, pré-geração em lote, ajustes de decodificação, gestão de usuários e segurança da porta 9091.',
           },
         ],
       });

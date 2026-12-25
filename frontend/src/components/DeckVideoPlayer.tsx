@@ -18,6 +18,7 @@ import {
   RotateCw,
   Volume2,
   VolumeX,
+  ZoomIn,
 } from 'lucide-react';
 import {
   fetchVideoPreviewAsset,
@@ -86,10 +87,15 @@ export function DeckVideoPlayer({
   const trackRef = useRef<HTMLDivElement>(null);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const skipFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const zoomFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTapRef = useRef<{ time: number; side: 'left' | 'center' | 'right' } | null>(null);
   const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTouchTimeRef = useRef<number>(0);
   const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
+  const pinchRef = useRef<{ startDist: number; startZoom: number } | null>(null);
+  const panDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
+  const wasPinchingRef = useRef(false);
+  const zoomRef = useRef(1);
   const isTouchDeviceRef = useRef(false);
   const playAttemptedSrcRef = useRef<string | null>(null);
   const playingRef = useRef(false);
@@ -113,6 +119,10 @@ export function DeckVideoPlayer({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [skipFlash, setSkipFlash] = useState<{ label: string; side: 'left' | 'right' } | null>(null);
+  const [fitMode, setFitMode] = useState<'contain' | 'cover'>('contain');
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [zoomFlash, setZoomFlash] = useState<string | null>(null);
 
   // Sprite preview state
   const [asset, setAsset] = useState<PreviewAsset | null>(() =>
@@ -143,6 +153,58 @@ export function DeckVideoPlayer({
   useEffect(() => {
     bufferingRef.current = buffering;
   }, [buffering]);
+  useEffect(() => {
+    zoomRef.current = zoom;
+  }, [zoom]);
+
+  const flashZoom = useCallback((label: string) => {
+    setZoomFlash(label);
+    if (zoomFlashTimerRef.current) clearTimeout(zoomFlashTimerRef.current);
+    zoomFlashTimerRef.current = setTimeout(() => setZoomFlash(null), 1200);
+  }, []);
+
+  const clampPan = useCallback((px: number, py: number, z: number) => {
+    if (z <= 1.02) return { x: 0, y: 0 };
+    const rect = containerRef.current?.getBoundingClientRect();
+    const maxX = rect ? ((z - 1) / 2) * rect.width : 200;
+    const maxY = rect ? ((z - 1) / 2) * rect.height : 150;
+    return {
+      x: Math.max(-maxX, Math.min(maxX, px)),
+      y: Math.max(-maxY, Math.min(maxY, py)),
+    };
+  }, []);
+
+  const cycleFitZoom = useCallback(() => {
+    if (fitMode === 'contain' && zoom <= 1.05) {
+      setFitMode('cover');
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+      flashZoom('Preencher');
+    } else if (fitMode === 'cover' && zoom < 1.2) {
+      setFitMode('cover');
+      setZoom(1.35);
+      setPan({ x: 0, y: 0 });
+      flashZoom('Zoom 1.35×');
+    } else if (fitMode === 'cover' && zoom < 1.6) {
+      setFitMode('cover');
+      setZoom(1.75);
+      setPan({ x: 0, y: 0 });
+      flashZoom('Zoom 1.75×');
+    } else {
+      setFitMode('contain');
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+      flashZoom('Ajustar');
+    }
+    revealHud(true);
+  }, [fitMode, zoom, flashZoom]);
+
+  const resetZoom = useCallback(() => {
+    setFitMode('contain');
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    flashZoom('Ajustar');
+  }, [flashZoom]);
 
   const clearHideTimer = useCallback(() => {
     if (hideTimerRef.current) {
@@ -188,6 +250,7 @@ export function DeckVideoPlayer({
       mountedRef.current = false;
       clearHideTimer();
       if (skipFlashTimerRef.current) clearTimeout(skipFlashTimerRef.current);
+      if (zoomFlashTimerRef.current) clearTimeout(zoomFlashTimerRef.current);
       if (tapTimerRef.current) clearTimeout(tapTimerRef.current);
       if (abortRef.current) {
         abortRef.current.abort();
@@ -215,6 +278,8 @@ export function DeckVideoPlayer({
     setBuffering(true);
     setSpeedOpen(false);
     setAutoplayMutedNotice(false);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
     setHudVisible(true);
   }, [src, compatMode]);
 
@@ -471,6 +536,9 @@ export function DeckVideoPlayer({
       } else if (k === 'f') {
         e.preventDefault();
         toggleFullscreen();
+      } else if (k === 'z') {
+        e.preventDefault();
+        cycleFitZoom();
       } else if (k === 'j' || (e.key === 'ArrowLeft' && !e.shiftKey)) {
         e.preventDefault();
         skipBy(-10);
@@ -490,7 +558,7 @@ export function DeckVideoPlayer({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [togglePlay, toggleMute, handleVolumeChange, volume, toggleFullscreen, skipBy, seekTo, duration]);
+  }, [togglePlay, toggleMute, handleVolumeChange, volume, toggleFullscreen, cycleFitZoom, skipBy, seekTo, duration]);
 
   const handleVideoClick = (e: ReactMouseEvent<HTMLVideoElement>) => {
     // Ignora cliques sintéticos gerados após toque em navegadores mobile
@@ -506,13 +574,82 @@ export function DeckVideoPlayer({
   const handleVideoTouchStart = (e: ReactTouchEvent<HTMLVideoElement>) => {
     isTouchDeviceRef.current = true;
     lastTouchTimeRef.current = Date.now();
+    if (e.touches.length === 2) {
+      if (tapTimerRef.current) {
+        clearTimeout(tapTimerRef.current);
+        tapTimerRef.current = null;
+      }
+      lastTapRef.current = null;
+      wasPinchingRef.current = true;
+      panDragRef.current = null;
+      const t1 = e.touches[0];
+      const t2 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+      pinchRef.current = { startDist: Math.max(10, dist), startZoom: zoomRef.current };
+      return;
+    }
     const touch = e.touches[0];
     touchStartPosRef.current = touch ? { x: touch.clientX, y: touch.clientY } : null;
+    if (touch && zoomRef.current > 1.02) {
+      panDragRef.current = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        origX: pan.x,
+        origY: pan.y,
+        moved: false,
+      };
+    } else {
+      panDragRef.current = null;
+    }
+  };
+
+  const handleVideoTouchMove = (e: ReactTouchEvent<HTMLVideoElement>) => {
+    lastTouchTimeRef.current = Date.now();
+    if (e.touches.length === 2 && pinchRef.current) {
+      const t1 = e.touches[0];
+      const t2 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+      const raw = pinchRef.current.startZoom * (dist / pinchRef.current.startDist);
+      const nextZoom = Math.max(1, Math.min(3, raw));
+      if (nextZoom < 1.04) {
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+        flashZoom('1.0×');
+      } else {
+        setZoom(nextZoom);
+        setPan((prev) => clampPan(prev.x, prev.y, nextZoom));
+        flashZoom(`${nextZoom.toFixed(2)}×`);
+      }
+      return;
+    }
+    if (e.touches.length === 1 && panDragRef.current && zoomRef.current > 1.02) {
+      const touch = e.touches[0];
+      const dx = touch.clientX - panDragRef.current.startX;
+      const dy = touch.clientY - panDragRef.current.startY;
+      if (Math.hypot(dx, dy) > 4) {
+        panDragRef.current.moved = true;
+        setPan(clampPan(panDragRef.current.origX + dx, panDragRef.current.origY + dy, zoomRef.current));
+      }
+    }
   };
 
   const handleVideoTouchEnd = (e: ReactTouchEvent<HTMLVideoElement>) => {
     e.stopPropagation();
     lastTouchTimeRef.current = Date.now();
+    if (wasPinchingRef.current) {
+      if (e.touches.length === 0) {
+        pinchRef.current = null;
+        wasPinchingRef.current = false;
+      }
+      touchStartPosRef.current = null;
+      return;
+    }
+    if (panDragRef.current?.moved) {
+      panDragRef.current = null;
+      touchStartPosRef.current = null;
+      return;
+    }
+    panDragRef.current = null;
     const targetEl = e.target as HTMLElement | null;
     if (targetEl?.closest('[data-hud="true"], button, input')) {
       touchStartPosRef.current = null;
@@ -669,7 +806,7 @@ export function DeckVideoPlayer({
         e.stopPropagation();
       }}
       className={`relative w-full overflow-hidden bg-black select-none ${
-        isFullscreen ? 'h-screen w-screen flex items-center justify-center rounded-none' : 'max-w-4xl rounded-xl border border-white/[0.08]'
+        isFullscreen ? 'h-full w-full flex items-center justify-center rounded-none' : 'max-w-4xl rounded-xl border border-white/[0.08]'
       } ${!hudVisible && playing ? 'cursor-none' : ''}`}
     >
       <video
@@ -680,7 +817,19 @@ export function DeckVideoPlayer({
         onClick={handleVideoClick}
         onDoubleClick={handleVideoDoubleClick}
         onTouchStart={handleVideoTouchStart}
+        onTouchMove={handleVideoTouchMove}
         onTouchEnd={handleVideoTouchEnd}
+        style={{
+          transform:
+            zoom > 1.005
+              ? `translate3d(${pan.x.toFixed(1)}px, ${pan.y.toFixed(1)}px, 0) scale(${zoom.toFixed(3)})`
+              : undefined,
+          transformOrigin: 'center center',
+          willChange: zoom > 1.005 ? 'transform' : undefined,
+        }}
+        className={`w-full bg-black outline-none ${
+          fitMode === 'cover' ? 'object-cover' : 'object-contain'
+        } ${isFullscreen ? 'h-full' : 'max-h-[72vh]'}`}
         onPlay={() => setPlaying(true)}
         onPause={() => {
           setPlaying(false);
@@ -724,9 +873,6 @@ export function DeckVideoPlayer({
           setBuffering(false);
           onError?.();
         }}
-        className={`w-full bg-black object-contain outline-none ${
-          isFullscreen ? 'h-full max-h-screen' : 'max-h-[72vh]'
-        }`}
       />
 
       {/* Barra superior (título em tela cheia / modo compatível) */}
@@ -747,6 +893,13 @@ export function DeckVideoPlayer({
               </span>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Aviso rápido de ajuste / zoom */}
+      {zoomFlash && (
+        <div className="pointer-events-none absolute left-1/2 top-12 z-20 -translate-x-1/2 rounded-full border border-white/20 bg-black/75 px-3 py-1 font-mono text-xs font-medium text-white backdrop-blur-sm shadow-lg">
+          {zoomFlash}
         </div>
       )}
 
@@ -972,6 +1125,32 @@ export function DeckVideoPlayer({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {/* Ajuste / Zoom (Fill / 18:9 / 20:9) */}
+            {(zoom > 1.05 || fitMode === 'cover') && (
+              <button
+                type="button"
+                onClick={resetZoom}
+                title="Voltar ao ajuste original (1×)"
+                className="rounded-lg px-1.5 py-1 font-mono text-[10px] font-medium text-emerald-300 hover:bg-white/15 active:scale-95"
+              >
+                1×
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={cycleFitZoom}
+              aria-label="Ajuste de tela e zoom"
+              title="Ajustar / Preencher tela / Zoom (Z)"
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium hover:bg-white/15 active:scale-95 ${
+                fitMode === 'cover' || zoom > 1.05 ? 'text-emerald-300' : 'text-white'
+              }`}
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline font-mono text-[10px]">
+                {zoom > 1.05 ? `${zoom.toFixed(1)}×` : fitMode === 'cover' ? 'Fill' : 'Fit'}
+              </span>
+            </button>
+
             {/* Velocidade */}
             <div className="relative">
               <button

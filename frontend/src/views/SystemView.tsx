@@ -79,6 +79,7 @@ const ADMIN_PERMS: UserPermissions = {
   logs: true,
   vault: true,
   system: true,
+  advanced_settings: true,
 };
 
 const CINEMA_PRESET: UserPermissions = {
@@ -94,6 +95,7 @@ const CINEMA_PRESET: UserPermissions = {
   logs: false,
   vault: false,
   system: false,
+  advanced_settings: false,
 };
 
 const FAMILY_PRESET: UserPermissions = {
@@ -109,6 +111,7 @@ const FAMILY_PRESET: UserPermissions = {
   logs: false,
   vault: false,
   system: false,
+  advanced_settings: false,
 };
 
 const PERM_LABELS: { key: keyof Omit<UserPermissions, 'files_scope' | 'files_root'>; label: string }[] = [
@@ -122,6 +125,7 @@ const PERM_LABELS: { key: keyof Omit<UserPermissions, 'files_scope' | 'files_roo
   { key: 'terminal', label: 'Terminal' },
   { key: 'logs', label: 'Logs' },
   { key: 'system', label: 'Sistema' },
+  { key: 'advanced_settings', label: 'Config. Avançadas' },
 ];
 
 export function SystemView({
@@ -139,6 +143,8 @@ export function SystemView({
   onOpenGuide,
 }: Props) {
   const isAdmin = auth.role === 'admin';
+  const canAdvanced = isAdmin || Boolean(auth.permissions?.advanced_settings);
+  const canVaultPerm = isAdmin || Boolean(auth.permissions?.vault);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [copiedIp, setCopiedIp] = useState<string | null>(null);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -195,12 +201,12 @@ export function SystemView({
   }, []);
 
   useEffect(() => {
-    if (!isAdmin) return;
+    if (!canAdvanced) return;
     api
       .getBookmarks()
       .then((bms) => setPrewarmBookmarks(bms))
       .catch(() => {});
-  }, [isAdmin]);
+  }, [canAdvanced]);
 
   const handleRunSpeedTest = async () => {
     setSpeedRunning(true);
@@ -264,7 +270,7 @@ export function SystemView({
   const [mediaCfgMsg, setMediaCfgMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const loadMediaCfg = useCallback(async () => {
-    if (!isAdmin) return;
+    if (!canAdvanced) return;
     try {
       const cfg = await api.getMediaSettings();
       setMediaCfg(cfg);
@@ -272,7 +278,7 @@ export function SystemView({
     } catch {
       // ignore
     }
-  }, [isAdmin]);
+  }, [canAdvanced]);
 
   const handleSaveMediaCfg = async (e: FormEvent) => {
     e.preventDefault();
@@ -299,23 +305,24 @@ export function SystemView({
   };
 
   const loadCacheStats = useCallback(async () => {
+    if (!canAdvanced) return;
     try {
       const stats = await api.getMediaCacheStats();
       setCacheStats(stats);
     } catch {
       // ignore
     }
-  }, []);
+  }, [canAdvanced]);
 
   const loadPrewarmStatus = useCallback(async () => {
-    if (!isAdmin) return;
+    if (!canAdvanced) return;
     try {
       const st = await api.getCachePrewarmStatus();
       setPrewarmStatus(st);
     } catch {
       // ignore
     }
-  }, [isAdmin]);
+  }, [canAdvanced]);
 
   useEffect(() => {
     loadCacheStats();
@@ -324,7 +331,7 @@ export function SystemView({
   }, [loadCacheStats, loadPrewarmStatus, loadMediaCfg]);
 
   useEffect(() => {
-    if (!isAdmin || !prewarmStatus?.running) return;
+    if (!canAdvanced || !prewarmStatus?.running) return;
     const t = setInterval(async () => {
       try {
         const st = await api.getCachePrewarmStatus();
@@ -337,10 +344,10 @@ export function SystemView({
       }
     }, 1500);
     return () => clearInterval(t);
-  }, [isAdmin, prewarmStatus?.running, loadCacheStats]);
+  }, [canAdvanced, prewarmStatus?.running, loadCacheStats]);
 
   useEffect(() => {
-    if (!isAdmin || prewarmSource !== 'server') {
+    if (!canAdvanced || prewarmSource !== 'server') {
       setPrewarmSuggestions([]);
       return;
     }
@@ -351,10 +358,10 @@ export function SystemView({
         .catch(() => setPrewarmSuggestions([]));
     }, 220);
     return () => clearTimeout(t);
-  }, [isAdmin, prewarmSource, prewarmPath]);
+  }, [canAdvanced, prewarmSource, prewarmPath]);
 
   useEffect(() => {
-    if (!isAdmin || prewarmSource !== 'vault') return;
+    if (!canAdvanced || !canVaultPerm || prewarmSource !== 'vault') return;
     let active = true;
     api
       .vaultStatus()
@@ -378,7 +385,7 @@ export function SystemView({
     return () => {
       active = false;
     };
-  }, [isAdmin, prewarmSource]);
+  }, [canAdvanced, canVaultPerm, prewarmSource]);
 
   const handleStartPrewarm = async () => {
     setPrewarmStarting(true);
@@ -966,7 +973,8 @@ export function SystemView({
         })()}
       </div>
 
-      {/* Configurações Avançadas (recolhido por padrão para evitar alterações acidentais) */}
+      {/* Configurações Avançadas (permissionado: admin ou advanced_settings) */}
+      {canAdvanced && (
       <div className="glass-card overflow-hidden">
         <button
           type="button"
@@ -1057,7 +1065,7 @@ export function SystemView({
         </div>
 
         {/* Pré-gerar pasta (somente Admin) */}
-        {isAdmin && (
+        {canAdvanced && (
           <div className="pt-4 border-t border-white/[0.06] space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -1405,8 +1413,8 @@ export function SystemView({
         )}
       </div>
 
-      {/* Configuração de Prévias & Mídia (somente Admin) */}
-      {isAdmin && mediaCfg && (
+      {/* Configuração de Prévias & Mídia (admin ou advanced_settings) */}
+      {canAdvanced && mediaCfg && (
         <form onSubmit={handleSaveMediaCfg} className="glass-card p-6 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-2.5">
@@ -1593,6 +1601,42 @@ export function SystemView({
             </label>
           </div>
 
+          {/* Cache automático inteligente (LRU) */}
+          <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 p-4 space-y-2.5">
+            <div>
+              <div className="text-xs font-medium text-zinc-200">Cache automático inteligente (LRU)</div>
+              <p className="text-[11px] text-zinc-500 mt-0.5">
+                Quando o cache atinge o limite máximo ({mediaCfg.cache_max_mb} MB), os itens mais antigos sem uso são sobrescritos automaticamente.
+              </p>
+            </div>
+            <label className="flex items-start gap-2.5 text-xs text-zinc-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(mediaCfg.auto_cache_on_open)}
+                onChange={(e) =>
+                  setMediaCfg({ ...mediaCfg, auto_cache_on_open: e.target.checked })
+                }
+                className="mt-0.5 h-3.5 w-3.5 rounded border-white/20 bg-white/5 accent-emerald-500 shrink-0"
+              />
+              <span>
+                <strong>Gerar ao abrir pasta:</strong> enfileira miniaturas e prévias em segundo plano para os arquivos da pasta aberta (1 vídeo por vez).
+              </span>
+            </label>
+            <label className="flex items-start gap-2.5 text-xs text-zinc-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(mediaCfg.auto_cache_new_files)}
+                onChange={(e) =>
+                  setMediaCfg({ ...mediaCfg, auto_cache_new_files: e.target.checked })
+                }
+                className="mt-0.5 h-3.5 w-3.5 rounded border-white/20 bg-white/5 accent-emerald-500 shrink-0"
+              />
+              <span>
+                <strong>Gerar para arquivos novos:</strong> cria cache automaticamente após uploads, downloads, torrents e arquivos enviados via FTP em <code className="font-mono text-zinc-300">~/Downloads</code>.
+              </span>
+            </label>
+          </div>
+
           {mediaCfgMsg && (
             <p className={`text-xs ${mediaCfgMsg.type === 'ok' ? 'text-emerald-400' : 'text-red-400'}`}>
               {mediaCfgMsg.text}
@@ -1708,6 +1752,7 @@ export function SystemView({
           </div>
         )}
       </div>
+      )}
 
       {/* Minha Conta */}
       <div className="glass-card p-6 max-w-2xl">

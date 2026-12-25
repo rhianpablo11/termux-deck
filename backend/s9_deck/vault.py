@@ -29,6 +29,8 @@ from .file_manager import (
     _VIDEO_EXTS,
     _is_forbidden,
     build_entry_dict,
+    enqueue_auto_cache_file,
+    enqueue_auto_cache_folder,
     generate_thumbnail_for_path,
     generate_video_preview_for_path,
     guess_media_type,
@@ -381,6 +383,7 @@ def open_list(rel_path: Optional[str]) -> Dict[str, Any]:
             entries.append(d)
 
     entries.sort(key=lambda e: (0 if e["is_dir"] else 1, e["name"].lower()))
+    enqueue_auto_cache_folder(target, cache_dir=VAULT_CACHE_DIR, file_mode=0o600)
     cur_rel = _to_rel(target)
     parent_rel = None if target == VAULT_OPEN_DIR else _to_rel(target.parent)
     return {"path": cur_rel, "parent": parent_rel, "entries": entries}
@@ -415,6 +418,7 @@ async def open_upload(rel_path: Optional[str], filename: str, request: Request) 
             os.fsync(fh.fileno())
         os.chmod(tmp_name, 0o600)
         os.replace(tmp_name, dest)
+        enqueue_auto_cache_file(dest, cache_dir=VAULT_CACHE_DIR, file_mode=0o600)
     except Exception as exc:
         if os.path.exists(tmp_name):
             os.unlink(tmp_name)

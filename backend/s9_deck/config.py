@@ -23,6 +23,8 @@ DEFAULT_MEDIA_SETTINGS: Dict[str, Any] = {
     "quality_preset": "balanced", # "fast" | "balanced" | "high"
     "crossfade": True,
     "cache_max_mb": 100,          # 20..500
+    "auto_cache_on_open": False,
+    "auto_cache_new_files": False,
 }
 
 _MEDIA_SETTINGS_LOCK = threading.Lock()
@@ -118,6 +120,8 @@ def normalize_media_settings(raw: Any) -> Dict[str, Any]:
         preset = "balanced"
     crossfade = bool(src.get("crossfade", DEFAULT_MEDIA_SETTINGS["crossfade"]))
     cache_mb = _clamp_int(src.get("cache_max_mb"), DEFAULT_MEDIA_SETTINGS["cache_max_mb"], 20, 500)
+    auto_open = bool(src.get("auto_cache_on_open", DEFAULT_MEDIA_SETTINGS["auto_cache_on_open"]))
+    auto_new = bool(src.get("auto_cache_new_files", DEFAULT_MEDIA_SETTINGS["auto_cache_new_files"]))
     return {
         "frames_mode": mode,
         "min_frames": min_f,
@@ -127,6 +131,8 @@ def normalize_media_settings(raw: Any) -> Dict[str, Any]:
         "quality_preset": preset,
         "crossfade": crossfade,
         "cache_max_mb": cache_mb,
+        "auto_cache_on_open": auto_open,
+        "auto_cache_new_files": auto_new,
     }
 
 
