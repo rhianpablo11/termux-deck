@@ -17,8 +17,8 @@ interface PreviewAsset {
   rows: number;
 }
 
-const _TILE_WIDTH = 224;
-const _TILE_HEIGHT = 126;
+const _TILE_WIDTH = 200;
+const _TILE_HEIGHT = 150;
 const _MAX_LRU_ENTRIES = 24;
 const _HOVER_INTENT_MS = 100;
 
@@ -82,6 +82,16 @@ export function clearVaultPreviewCache() {
   }
 }
 
+export function clearAllPreviewCache() {
+  _abortInFlight();
+  _setActivePreview(null);
+  for (const asset of _previewCache.values()) {
+    URL.revokeObjectURL(asset.objectUrl);
+  }
+  _previewCache.clear();
+  _failedUrls.clear();
+}
+
 function _parseHeaderInt(headers: Headers, name: string): number {
   const raw = headers.get(name);
   if (!raw) return 0;
@@ -120,6 +130,18 @@ function _isTouchDevice(): boolean {
   return window.matchMedia('(hover: none), (pointer: coarse)').matches;
 }
 
+function _spriteStyle(objectUrl: string, frameIndex: number, cols: number, rows: number) {
+  const col = frameIndex % cols;
+  const row = Math.floor(frameIndex / cols);
+  const bgPosX = cols > 1 ? (col / (cols - 1)) * 100 : 0;
+  const bgPosY = rows > 1 ? (row / (rows - 1)) * 100 : 0;
+  return {
+    backgroundImage: `url("${objectUrl}")`,
+    backgroundSize: `${cols * 100}% ${rows * 100}%`,
+    backgroundPosition: `${bgPosX}% ${bgPosY}%`,
+  };
+}
+
 export function VideoHoverThumb({
   posterUrl,
   previewUrl,
@@ -136,15 +158,19 @@ export function VideoHoverThumb({
   const [stripFailed, setStripFailed] = useState(() => _failedUrls.has(previewUrl));
   const [loadingStrip, setLoadingStrip] = useState(false);
   const [frame, setFrame] = useState(0);
+  const [activeLayer, setActiveLayer] = useState<0 | 1>(0);
+  const [layerFrames, setLayerFrames] = useState<[number, number]>([0, 0]);
 
   const mountedRef = useRef(true);
   const playingRef = useRef(false);
+  const activeLayerRef = useRef<0 | 1>(0);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const suppressClickRef = useRef(false);
 
   playingRef.current = playing;
+  activeLayerRef.current = activeLayer;
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -163,6 +189,8 @@ export function VideoHoverThumb({
     setPosterFailed(false);
     setPlaying(false);
     setFrame(0);
+    setActiveLayer(0);
+    setLayerFrames([0, 0]);
     setLoadingStrip(false);
     setAsset(_getCachedPreview(previewUrl) ?? null);
     setStripFailed(_failedUrls.has(previewUrl));
@@ -188,6 +216,8 @@ export function VideoHoverThumb({
     setPlaying(false);
     setLoadingStrip(false);
     setFrame(0);
+    setActiveLayer(0);
+    setLayerFrames([0, 0]);
     if (_activeId === instanceId) {
       _abortInFlight();
       _setActivePreview(null);
@@ -201,6 +231,8 @@ export function VideoHoverThumb({
         setPlaying(false);
         setLoadingStrip(false);
         setFrame(0);
+        setActiveLayer(0);
+        setLayerFrames([0, 0]);
       }
     };
     _listeners.add(onActiveChange);
@@ -226,6 +258,8 @@ export function VideoHoverThumb({
     _abortInFlight();
     _setActivePreview(instanceId);
     setFrame(0);
+    setActiveLayer(0);
+    setLayerFrames([0, 0]);
     setPlaying(true);
 
     const cached = _getCachedPreview(previewUrl);
@@ -301,7 +335,7 @@ export function VideoHoverThumb({
   const cols = asset?.cols ?? 1;
   const rows = asset?.rows ?? 1;
 
-  // Ciclo único suave (sem loop infinito): alvo ~4.5–7.1s dependendo da quantidade de quadros
+  // Ciclo único suave com crossfade GPU duplo-buffer (280–420ms por quadro, sem loop)
   useEffect(() => {
     if (!playing || !asset || stripFailed) return;
 
@@ -310,10 +344,13 @@ export function VideoHoverThumb({
       return () => clearTimeout(stopTimer);
     }
 
-    const intervalMs = Math.max(170, Math.min(340, Math.round(5800 / effectiveFrames)));
+    const intervalMs = Math.max(280, Math.min(420, Math.round(9800 / effectiveFrames)));
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     setFrame(0);
+    setActiveLayer(0);
+    setLayerFrames([0, 0]);
+    activeLayerRef.current = 0;
 
     const scheduleNext = (current: number) => {
       if (cancelled) return;
@@ -325,11 +362,15 @@ export function VideoHoverThumb({
             stopPreview();
           } else {
             const next = current + 1;
+            const nextLayer: 0 | 1 = activeLayerRef.current === 0 ? 1 : 0;
+            setLayerFrames((prev) => (nextLayer === 0 ? [next, prev[1]] : [prev[0], next]));
+            setActiveLayer(nextLayer);
+            activeLayerRef.current = nextLayer;
             setFrame(next);
             scheduleNext(next);
           }
         },
-        isLast ? 380 : intervalMs
+        isLast ? 450 : intervalMs
       );
     };
 
@@ -416,10 +457,6 @@ export function VideoHoverThumb({
   };
 
   const showStrip = playing && asset !== null && !stripFailed;
-  const col = frame % cols;
-  const row = Math.floor(frame / cols);
-  const bgPosX = cols > 1 ? (col / (cols - 1)) * 100 : 0;
-  const bgPosY = rows > 1 ? (row / (rows - 1)) * 100 : 0;
 
   return (
     <div
@@ -433,15 +470,20 @@ export function VideoHoverThumb({
       onClick={handleContainerClick}
     >
       {showStrip && asset ? (
-        <div
-          aria-label={alt}
-          className="h-full w-full bg-no-repeat"
-          style={{
-            backgroundImage: `url("${asset.objectUrl}")`,
-            backgroundSize: `${cols * 100}% ${rows * 100}%`,
-            backgroundPosition: `${bgPosX}% ${bgPosY}%`,
-          }}
-        />
+        <div aria-label={alt} className="relative h-full w-full overflow-hidden bg-black">
+          <div
+            className={`absolute inset-0 bg-no-repeat transition-opacity duration-150 ease-out will-change-[opacity] ${
+              activeLayer === 0 ? 'opacity-100' : 'opacity-0'
+            }`}
+            style={_spriteStyle(asset.objectUrl, layerFrames[0], cols, rows)}
+          />
+          <div
+            className={`absolute inset-0 bg-no-repeat transition-opacity duration-150 ease-out will-change-[opacity] ${
+              activeLayer === 1 ? 'opacity-100' : 'opacity-0'
+            }`}
+            style={_spriteStyle(asset.objectUrl, layerFrames[1], cols, rows)}
+          />
+        </div>
       ) : !posterFailed ? (
         <img
           src={posterUrl}
@@ -492,7 +534,7 @@ export function VideoHoverThumb({
       {showStrip && effectiveFrames > 1 && (
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-black/50">
           <div
-            className="h-full bg-emerald-400 transition-all duration-150 ease-linear"
+            className="h-full bg-emerald-400 transition-all duration-200 ease-linear"
             style={{ width: `${((frame + 1) / effectiveFrames) * 100}%` }}
           />
         </div>

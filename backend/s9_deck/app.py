@@ -36,10 +36,12 @@ from .file_manager import (
     _is_protected_root,
     _resolve_path,
     build_etag,
+    clear_media_cache,
     delete_entry,
     generate_thumbnail,
     generate_video_preview,
     get_bookmarks,
+    get_media_cache_stats,
     guess_media_type,
     list_directory,
     make_directory,
@@ -460,11 +462,11 @@ def files_thumb(
     etag = f'"{thumb_path.stem}"'
     inm = request.headers.get("if-none-match")
     if inm and inm == etag:
-        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, max-age=86400"})
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-cache"})
     return FileResponse(
         str(thumb_path),
         media_type="image/jpeg",
-        headers={"ETag": etag, "Cache-Control": "private, max-age=86400"},
+        headers={"ETag": etag, "Cache-Control": "private, no-cache"},
     )
 
 
@@ -479,7 +481,7 @@ def files_video_preview(
     etag = f'"{sprite.path.stem}"'
     headers = {
         "ETag": etag,
-        "Cache-Control": "private, max-age=86400",
+        "Cache-Control": "private, no-cache",
         "X-Preview-Frames": str(sprite.frames),
         "X-Preview-Cols": str(sprite.cols),
         "X-Preview-Rows": str(sprite.rows),
@@ -982,6 +984,24 @@ def api_vault_export_to_server(
         key,
         delete_vault_item=body.delete_vault_item,
     )
+
+
+# --- Cache de miniaturas e prévias ---
+
+@app.get("/api/system/cache")
+def api_system_cache_stats(
+    user: Dict[str, Any] = Depends(require_permission("system")),
+) -> Dict[str, Any]:
+    include_vault = bool(user.get("permissions", {}).get("vault"))
+    return get_media_cache_stats(include_vault=include_vault)
+
+
+@app.post("/api/system/cache/clear")
+def api_system_cache_clear(
+    user: Dict[str, Any] = Depends(require_permission("system")),
+) -> Dict[str, Any]:
+    include_vault = bool(user.get("permissions", {}).get("vault"))
+    return clear_media_cache(include_vault=include_vault)
 
 
 # --- Terminal WebSocket (autenticado + permissão 'terminal') ---

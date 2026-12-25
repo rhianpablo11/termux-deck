@@ -336,3 +336,19 @@ export interface TorrentSecurityStatus {
   local_only: boolean;
   rpc_port: number;
 }
+
+export interface MediaCacheStats {
+  files_count: number;
+  thumbs_count: number;
+  previews_count: number;
+  total_bytes: number;
+  max_bytes: number;
+  vault_files_count: number;
+  vault_bytes: number;
+}
+
+export interface ClearMediaCacheResult extends MediaCacheStats {
+  ok: boolean;
+  removed_files: number;
+  freed_bytes: number;
+}

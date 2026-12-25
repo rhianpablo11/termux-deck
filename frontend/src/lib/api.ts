@@ -1,5 +1,6 @@
 import type {
   AuthStatus,
+  ClearMediaCacheResult,
   DownloaderStatus,
   DownloadJob,
   DownloadProbeResult,
@@ -7,6 +8,7 @@ import type {
   FileContentResponse,
   FileListResponse,
   LogSource,
+  MediaCacheStats,
   ServiceDiscoveryResult,
   ServiceFormPayload,
   ServiceItem,
@@ -233,9 +235,9 @@ export const api = {
   downloadUrl: (path: string, inline = false) =>
     `/api/files/download?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
   thumbUrl: (path: string, w = 480) =>
-    `/api/files/thumb?path=${encodeURIComponent(path)}&w=${w}`,
+    `/api/files/thumb?path=${encodeURIComponent(path)}&w=${w}&v=4`,
   videoPreviewUrl: (path: string) =>
-    `/api/files/video-preview?path=${encodeURIComponent(path)}`,
+    `/api/files/video-preview?path=${encodeURIComponent(path)}&v=4`,
   compatVideoUrl: (path: string, start = 0) =>
     `/api/files/stream-compat?path=${encodeURIComponent(path)}${start > 0 ? `&start=${start}` : ''}`,
   uploadFileWithProgress: (
@@ -341,9 +343,9 @@ export const api = {
   vaultOpenDownloadUrl: (path: string, inline = false) =>
     `/api/vault/open/download?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
   vaultOpenThumbUrl: (path: string, w = 480) =>
-    `/api/vault/open/thumb?path=${encodeURIComponent(path)}&w=${w}`,
+    `/api/vault/open/thumb?path=${encodeURIComponent(path)}&w=${w}&v=4`,
   vaultOpenVideoPreviewUrl: (path: string) =>
-    `/api/vault/open/video-preview?path=${encodeURIComponent(path)}`,
+    `/api/vault/open/video-preview?path=${encodeURIComponent(path)}&v=4`,
   vaultOpenReadContent: (path: string) =>
     request<FileContentResponse>(
       `/api/vault/open/content?path=${encodeURIComponent(path)}`
@@ -495,5 +497,12 @@ export const api = {
     request<TorrentSecurityStatus>('/api/torrents/security', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+
+  // Cache de miniaturas e prévias
+  getMediaCacheStats: () => request<MediaCacheStats>('/api/system/cache'),
+  clearMediaCache: () =>
+    request<ClearMediaCacheResult>('/api/system/cache/clear', {
+      method: 'POST',
     }),
 };

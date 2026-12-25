@@ -3,6 +3,8 @@ import {
   Check,
   Copy,
   ExternalLink,
+  HardDrive,
+  Loader2,
   Monitor,
   Moon,
   Network,
@@ -17,9 +19,12 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { formatBytes } from '../lib/format';
+import { clearAllPreviewCache } from '../components/VideoHoverThumb';
 import type { ResolvedTheme, ThemePreference } from '../lib/theme';
 import type {
   AuthStatus,
+  MediaCacheStats,
   NavTab,
   ServiceItem,
   TelemetryData,
@@ -114,6 +119,48 @@ export function SystemView({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [authMsg, setAuthMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // Gestão de cache de miniaturas e prévias
+  const [cacheStats, setCacheStats] = useState<MediaCacheStats | null>(null);
+  const [cacheClearing, setCacheClearing] = useState(false);
+  const [cacheMsg, setCacheMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const loadCacheStats = useCallback(async () => {
+    try {
+      const stats = await api.getMediaCacheStats();
+      setCacheStats(stats);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    loadCacheStats();
+  }, [loadCacheStats]);
+
+  const handleClearCache = async () => {
+    setCacheClearing(true);
+    setCacheMsg(null);
+    try {
+      const res = await api.clearMediaCache();
+      clearAllPreviewCache();
+      setCacheStats(res);
+      setCacheMsg({
+        type: 'ok',
+        text:
+          res.removed_files > 0
+            ? `${res.removed_files} arquivo(s) removido(s) — ${formatBytes(res.freed_bytes)} liberados.`
+            : 'Cache já estava vazio.',
+      });
+    } catch (err) {
+      setCacheMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao limpar cache.',
+      });
+    } finally {
+      setCacheClearing(false);
+    }
+  };
 
   // Gestão de usuários (Admin)
   const [users, setUsers] = useState<UserAccount[]>([]);
@@ -461,6 +508,60 @@ export function SystemView({
           </div>
         </div>
       )}
+
+      {/* Cache de Miniaturas & Prévias */}
+      <div className="glass-card p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-500/10 border border-violet-500/20">
+            <HardDrive className="h-4 w-4 text-violet-400" />
+          </div>
+          <div>
+            <h3 className="text-sm font-semibold text-zinc-100">Cache de Miniaturas & Prévias</h3>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              {cacheStats ? (
+                <>
+                  <span className="font-mono text-zinc-200">{formatBytes(cacheStats.total_bytes)}</span>
+                  {' / '}
+                  <span className="font-mono">{formatBytes(cacheStats.max_bytes)}</span>
+                  {' · '}
+                  {cacheStats.thumbs_count} miniatura(s), {cacheStats.previews_count} prévia(s)
+                  {cacheStats.vault_bytes > 0 && (
+                    <> · Cofre: {formatBytes(cacheStats.vault_bytes)}</>
+                  )}
+                </>
+              ) : (
+                'Calculando uso de cache...'
+              )}
+            </p>
+            {cacheMsg && (
+              <p
+                className={`mt-1.5 text-xs ${
+                  cacheMsg.type === 'ok' ? 'text-emerald-400' : 'text-red-400'
+                }`}
+              >
+                {cacheMsg.text}
+              </p>
+            )}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleClearCache}
+          disabled={
+            cacheClearing ||
+            (cacheStats !== null && cacheStats.total_bytes === 0 && cacheStats.files_count === 0)
+          }
+          className="btn-secondary inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs shrink-0 disabled:opacity-50"
+        >
+          {cacheClearing ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Trash2 className="h-3.5 w-3.5" />
+          )}
+          <span>{cacheClearing ? 'Limpando...' : 'Limpar cache'}</span>
+        </button>
+      </div>
 
       {/* Usuários & Permissões (somente Admin) */}
       {isAdmin && (
