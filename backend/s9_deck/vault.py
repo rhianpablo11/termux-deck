@@ -22,6 +22,7 @@ from fastapi.responses import StreamingResponse
 from .config import DECK_DIR, load_json, save_json_atomic
 from .file_manager import (
     MAX_EDIT_BYTES,
+    PreviewSprite,
     _AUDIO_EXTS,
     _IMAGE_EXTS,
     _TEXT_EXTS,
@@ -73,7 +74,7 @@ def open_generate_thumb(rel_path: str, width: int = 480) -> Path:
     )
 
 
-def open_generate_video_preview(rel_path: str) -> Path:
+def open_generate_video_preview(rel_path: str) -> PreviewSprite:
     _ensure_vault_dirs()
     target = _resolve_open_path(rel_path)
     return generate_video_preview_for_path(target, cache_dir=VAULT_CACHE_DIR)

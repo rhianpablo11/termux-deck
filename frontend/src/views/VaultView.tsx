@@ -33,7 +33,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { formatBytes } from '../lib/format';
-import { VideoHoverThumb } from '../components/VideoHoverThumb';
+import { clearVaultPreviewCache, VideoHoverThumb } from '../components/VideoHoverThumb';
 import type { FileBookmark, FileEntry, VaultEncryptedEntry, VaultStatus } from '../lib/types';
 
 interface Props {
@@ -215,6 +215,19 @@ export function VaultView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Limpa previews em memória quando o Cofre tranca ou ao sair da tela
+  useEffect(() => {
+    if (status && !status.unlocked) {
+      clearVaultPreviewCache();
+    }
+  }, [status]);
+
+  useEffect(() => {
+    return () => {
+      clearVaultPreviewCache();
+    };
+  }, []);
+
   // Countdown local de auto-trava
   useEffect(() => {
     if (!status?.unlocked) return;
@@ -284,6 +297,7 @@ export function VaultView({
 
   const handleLock = async () => {
     await api.vaultLock().catch(() => {});
+    clearVaultPreviewCache();
     setOpenEntries([]);
     setEncEntries([]);
     setActiveMediaKey(null);

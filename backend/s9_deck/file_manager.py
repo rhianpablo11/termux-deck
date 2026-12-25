@@ -1,4 +1,5 @@
 import hashlib
+import math
 import mimetypes
 import os
 import shutil
@@ -6,8 +7,10 @@ import stat
 import subprocess
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -22,6 +25,41 @@ _THUMB_MAX_CACHE_BYTES = 60 * 1024 * 1024  # 60 MB
 _THUMB_SEM = threading.Semaphore(2)
 _TRANSCODE_SEM = threading.Semaphore(1)
 MAX_EDIT_BYTES = 1 * 1024 * 1024  # 1 MB
+
+
+@dataclass(frozen=True)
+class PreviewSprite:
+    path: Path
+    frames: int
+    cols: int
+    rows: int
+    media_type: str
+
+
+_PREVIEW_INDEX_LOCK = threading.Lock()
+_PREVIEW_CACHE_INDEX: Dict[str, PreviewSprite] = {}
+_HAS_LIBWEBP: Optional[bool] = None
+
+
+def _has_libwebp() -> bool:
+    global _HAS_LIBWEBP
+    if _HAS_LIBWEBP is not None:
+        return _HAS_LIBWEBP
+    if not shutil.which("ffmpeg"):
+        _HAS_LIBWEBP = False
+        return False
+    try:
+        res = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-encoders"],
+            capture_output=True,
+            text=True,
+            timeout=4.0,
+            check=False,
+        )
+        _HAS_LIBWEBP = res.returncode == 0 and "libwebp" in (res.stdout or "")
+    except Exception:
+        _HAS_LIBWEBP = False
+    return _HAS_LIBWEBP
 
 PROTECTED_ROOTS = {
     "/",
@@ -330,7 +368,7 @@ def _prune_thumb_cache(cache_dir: Path = THUMB_CACHE_DIR, max_bytes: int = _THUM
         total = 0
         with os.scandir(cache_dir) as it:
             for item in it:
-                if not item.name.endswith(".jpg"):
+                if not item.name.endswith((".jpg", ".webp")):
                     continue
                 try:
                     st = item.stat()
@@ -341,14 +379,21 @@ def _prune_thumb_cache(cache_dir: Path = THUMB_CACHE_DIR, max_bytes: int = _THUM
         if total <= max_bytes:
             return
         files.sort(key=lambda x: x[0])
+        removed_paths = set()
         for _atime, sz, fp in files:
             try:
                 fp.unlink()
+                removed_paths.add(fp)
                 total -= sz
             except OSError:
                 continue
             if total <= int(max_bytes * 0.75):
                 break
+        if removed_paths:
+            with _PREVIEW_INDEX_LOCK:
+                stale_keys = [k for k, sp in _PREVIEW_CACHE_INDEX.items() if sp.path in removed_paths]
+                for k in stale_keys:
+                    _PREVIEW_CACHE_INDEX.pop(k, None)
     except OSError:
         pass
 
@@ -387,14 +432,14 @@ def _probe_video_duration(target: Path) -> float:
 
 
 def _run_ffmpeg_thumb(src: Path, out_tmp: Path, width: int, is_video: bool) -> bool:
-    vf = f"scale='min({width},iw)':-2"
+    vf = f"scale='min({width},iw)':-2:flags=fast_bilinear"
     attempts = (
         [
-            ["-noaccurate_seek", "-ss", "1", "-i", str(src), "-an", "-sn", "-dn", "-threads", "2", "-vf", vf, "-q:v", "5", "-frames:v", "1"],
-            ["-noaccurate_seek", "-ss", "0", "-i", str(src), "-an", "-sn", "-dn", "-threads", "2", "-vf", vf, "-q:v", "5", "-frames:v", "1"],
+            ["-noaccurate_seek", "-ss", "1", "-i", str(src), "-an", "-sn", "-dn", "-threads", "2", "-vf", vf, "-strict", "unofficial", "-q:v", "5", "-frames:v", "1"],
+            ["-noaccurate_seek", "-ss", "0", "-i", str(src), "-an", "-sn", "-dn", "-threads", "2", "-vf", vf, "-strict", "unofficial", "-q:v", "5", "-frames:v", "1"],
         ]
         if is_video
-        else [["-i", str(src), "-vf", vf, "-q:v", "4", "-frames:v", "1"]]
+        else [["-i", str(src), "-vf", vf, "-strict", "unofficial", "-q:v", "4", "-frames:v", "1"]]
     )
     for args in attempts:
         try:
@@ -485,22 +530,84 @@ def generate_thumbnail(
 
 
 def _choose_preview_frames(duration: float) -> int:
-    if duration < 30.0:
-        return 6
-    if duration < 300.0:
-        return 10
-    if duration < 1200.0:
-        return 14
-    return 18
+    if duration <= 0.0:
+        return 12
+    if duration < 3.0:
+        return max(6, min(10, round(duration * 3.0)))
+    return max(8, min(42, round(6.0 + 5.2 * math.log1p(duration / 5.0))))
 
 
-def _run_ffmpeg_video_strip(
+def _choose_preview_grid(frames: int) -> Tuple[int, int]:
+    if frames <= 1:
+        return (1, 1)
+    cols = min(6, frames)
+    rows = (frames + cols - 1) // cols
+    return (cols, rows)
+
+
+def _parse_sprite_file(fp: Path) -> Optional[PreviewSprite]:
+    ext = fp.suffix.lower()
+    if ext not in (".webp", ".jpg"):
+        return None
+    parts = fp.stem.rsplit(".", 1)
+    if len(parts) != 2:
+        return None
+    dims = parts[1].split("x")
+    if len(dims) != 3:
+        return None
+    try:
+        frames, cols, rows = int(dims[0]), int(dims[1]), int(dims[2])
+    except ValueError:
+        return None
+    if frames < 1 or cols < 1 or rows < 1:
+        return None
+    media_type = "image/webp" if ext == ".webp" else "image/jpeg"
+    return PreviewSprite(path=fp, frames=frames, cols=cols, rows=rows, media_type=media_type)
+
+
+def _lookup_preview_cache(cache_dir: Path, key: str) -> Optional[PreviewSprite]:
+    index_key = f"{cache_dir}:{key}"
+    with _PREVIEW_INDEX_LOCK:
+        cached = _PREVIEW_CACHE_INDEX.get(index_key)
+    if cached is not None:
+        try:
+            if cached.path.is_file() and cached.path.stat().st_size > 0:
+                return cached
+        except OSError:
+            pass
+        with _PREVIEW_INDEX_LOCK:
+            _PREVIEW_CACHE_INDEX.pop(index_key, None)
+
+    if not cache_dir.is_dir():
+        return None
+    try:
+        for candidate in cache_dir.glob(f"{key}.*"):
+            sprite = _parse_sprite_file(candidate)
+            if sprite is None:
+                continue
+            try:
+                if sprite.path.is_file() and sprite.path.stat().st_size > 0:
+                    with _PREVIEW_INDEX_LOCK:
+                        _PREVIEW_CACHE_INDEX[index_key] = sprite
+                    return sprite
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return None
+
+
+def _run_ffmpeg_video_grid(
     src: Path,
     out_tmp: Path,
     duration: float,
     frames: int,
-    tile_w: int = 240,
-    tile_h: int = 136,
+    cols: int,
+    rows: int,
+    tile_w: int = 224,
+    tile_h: int = 126,
+    use_webp: bool = True,
+    work_dir: Optional[Path] = None,
 ) -> bool:
     frame_count = max(1, int(frames))
     if duration >= 3.0:
@@ -508,7 +615,7 @@ def _run_ffmpeg_video_strip(
             timestamps = [duration * 0.5]
         else:
             timestamps = [
-                duration * (0.08 + 0.84 * i / (frame_count - 1))
+                duration * (0.04 + 0.92 * i / (frame_count - 1))
                 for i in range(frame_count)
             ]
     elif duration > 0:
@@ -516,93 +623,192 @@ def _run_ffmpeg_video_strip(
     else:
         timestamps = [float(i) for i in range(frame_count)]
 
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-threads", "2"]
-    filter_parts = []
-    inputs_labels = []
-    for idx, ts in enumerate(timestamps):
-        cmd += ["-noaccurate_seek", "-ss", f"{ts:.2f}", "-i", str(src)]
-        filter_parts.append(
-            f"[{idx}:v]scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease,"
-            f"pad={tile_w}:{tile_h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[v{idx}]"
-        )
-        inputs_labels.append(f"[v{idx}]")
-    filter_complex = ";".join(filter_parts) + f";{''.join(inputs_labels)}hstack=inputs={len(timestamps)}[out]"
-    cmd += [
-        "-filter_complex", filter_complex,
-        "-map", "[out]",
-        "-an", "-sn", "-dn",
-        "-frames:v", "1",
-        "-q:v", "6",
-        str(out_tmp),
-    ]
+    enc_flags = (
+        ["-c:v", "libwebp", "-quality", "68", "-compression_level", "2"]
+        if use_webp
+        else ["-strict", "unofficial", "-q:v", "6"]
+    )
+
+    # Caminho rápido (1–2 linhas): processo único com xstack
+    if frame_count <= 12:
+        cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-threads", "3"]
+        filter_parts: List[str] = []
+        inputs_labels: List[str] = []
+        layout: List[str] = []
+        for idx, ts in enumerate(timestamps):
+            cmd += ["-noaccurate_seek", "-ss", f"{ts:.2f}", "-i", str(src)]
+            filter_parts.append(
+                f"[{idx}:v]scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,"
+                f"pad={tile_w}:{tile_h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[v{idx}]"
+            )
+            inputs_labels.append(f"[v{idx}]")
+            c = idx % cols
+            r = idx // cols
+            layout.append(f"{c * tile_w}_{r * tile_h}")
+        if frame_count == 1:
+            filter_complex = ";".join(filter_parts) + ";[v0]copy[out]"
+        else:
+            filter_complex = (
+                ";".join(filter_parts)
+                + f";{''.join(inputs_labels)}xstack=inputs={frame_count}:layout={'|'.join(layout)}:fill=black[out]"
+            )
+        cmd += [
+            "-filter_complex", filter_complex,
+            "-map", "[out]",
+            "-an", "-sn", "-dn",
+            "-frames:v", "1",
+            *enc_flags,
+            str(out_tmp),
+        ]
+        try:
+            res = subprocess.run(cmd, capture_output=True, timeout=25, check=False)
+            return res.returncode == 0 and out_tmp.is_file() and out_tmp.stat().st_size > 0
+        except Exception:
+            return False
+
+    # Caminho paralelo seguro contra OOM (3–7 linhas): até 3 workers x 6 decoders = 18
+    tmp_parent = str(work_dir) if work_dir is not None else None
     try:
-        res = subprocess.run(cmd, capture_output=True, timeout=25, check=False)
-        if res.returncode == 0 and out_tmp.is_file() and out_tmp.stat().st_size > 0:
-            return True
+        with tempfile.TemporaryDirectory(prefix=".grid.", dir=tmp_parent) as td:
+            td_path = Path(td)
+            row_files = [td_path / f"row_{r}.bmp" for r in range(rows)]
+
+            def _render_row(r: int) -> bool:
+                start = r * cols
+                chunk = timestamps[start : start + cols]
+                cmd_r = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-threads", "1"]
+                fp_list: List[str] = []
+                lbs: List[str] = []
+                for idx, ts in enumerate(chunk):
+                    cmd_r += ["-noaccurate_seek", "-ss", f"{ts:.2f}", "-i", str(src)]
+                    fp_list.append(
+                        f"[{idx}:v]scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,"
+                        f"pad={tile_w}:{tile_h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[v{idx}]"
+                    )
+                    lbs.append(f"[v{idx}]")
+                for idx in range(len(chunk), cols):
+                    fp_list.append(f"color=c=black:s={tile_w}x{tile_h}:d=1,setsar=1[v{idx}]")
+                    lbs.append(f"[v{idx}]")
+                fc_r = ";".join(fp_list) + f";{''.join(lbs)}hstack=inputs={cols}[out]"
+                cmd_r += [
+                    "-filter_complex", fc_r,
+                    "-map", "[out]",
+                    "-an", "-sn", "-dn",
+                    "-frames:v", "1",
+                    str(row_files[r]),
+                ]
+                try:
+                    res_r = subprocess.run(cmd_r, capture_output=True, timeout=20, check=False)
+                    return res_r.returncode == 0 and row_files[r].is_file() and row_files[r].stat().st_size > 0
+                except Exception:
+                    return False
+
+            with ThreadPoolExecutor(max_workers=3) as ex:
+                results = list(ex.map(_render_row, range(rows)))
+            if not all(results):
+                return False
+
+            cmd_final = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-threads", "2"]
+            for rf in row_files:
+                cmd_final += ["-i", str(rf)]
+            if rows > 1:
+                v_lbs = "".join(f"[{i}:v]" for i in range(rows))
+                cmd_final += ["-filter_complex", f"{v_lbs}vstack=inputs={rows}[out]", "-map", "[out]"]
+            cmd_final += ["-frames:v", "1", *enc_flags, str(out_tmp)]
+            res_f = subprocess.run(cmd_final, capture_output=True, timeout=15, check=False)
+            return res_f.returncode == 0 and out_tmp.is_file() and out_tmp.stat().st_size > 0
     except Exception:
-        pass
-    # Fallback para container sem índice de seek: miniatura única em 0s
-    return _run_ffmpeg_thumb(src, out_tmp, tile_w, is_video=True)
+        return False
 
 
 def generate_video_preview_for_path(
     target: Path,
     cache_dir: Path = THUMB_CACHE_DIR,
     frames: Optional[int] = None,
-    tile_w: int = 240,
-    tile_h: int = 136,
-) -> Path:
+    tile_w: int = 224,
+    tile_h: int = 126,
+) -> PreviewSprite:
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="Vídeo não encontrado.")
     if target.suffix.lower() not in _VIDEO_EXTS:
         raise HTTPException(status_code=400, detail="Prévia disponível apenas para arquivos de vídeo.")
 
-    duration = _probe_video_duration(target)
-    frame_count = frames if frames is not None else _choose_preview_frames(duration)
-
     st = target.stat()
     key = hashlib.sha256(
-        f"strip3|{target}|{st.st_mtime_ns}|{st.st_size}|{frame_count}|{tile_w}x{tile_h}".encode("utf-8")
-    ).hexdigest()[:24]
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    cache_path = cache_dir / f"{key}.jpg"
-    if cache_path.is_file() and cache_path.stat().st_size > 0:
-        return cache_path
+        f"grid1|{target}|{st.st_mtime_ns}|{st.st_size}|{frames or 'auto'}|{tile_w}x{tile_h}".encode("utf-8")
+    ).hexdigest()[:20]
+
+    # Cache hit sem adquirir semáforo nem executar ffprobe
+    cached = _lookup_preview_cache(cache_dir, key)
+    if cached is not None:
+        return cached
 
     if not shutil.which("ffmpeg"):
         raise HTTPException(status_code=404, detail="ffmpeg indisponível para gerar prévia.")
 
-    if not _THUMB_SEM.acquire(timeout=10.0):
+    if not _THUMB_SEM.acquire(timeout=15.0):
         raise HTTPException(status_code=503, detail="Gerador de prévias ocupado.")
 
     tmp_name = None
+    tmp_jpg_name = None
     try:
-        if cache_path.is_file() and cache_path.stat().st_size > 0:
-            return cache_path
-        fd, tmp_name = tempfile.mkstemp(prefix=".strip.", suffix=".jpg", dir=str(cache_dir))
+        cached = _lookup_preview_cache(cache_dir, key)
+        if cached is not None:
+            return cached
+
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        duration = _probe_video_duration(target)
+        frame_count = frames if frames is not None else _choose_preview_frames(duration)
+        cols, rows = _choose_preview_grid(frame_count)
+        use_webp = _has_libwebp()
+        ext = "webp" if use_webp else "jpg"
+        media_type = "image/webp" if use_webp else "image/jpeg"
+
+        fd, tmp_name = tempfile.mkstemp(prefix=".strip.", suffix=f".{ext}", dir=str(cache_dir))
         os.close(fd)
         tmp_path = Path(tmp_name)
-        ok = _run_ffmpeg_video_strip(
+        ok = _run_ffmpeg_video_grid(
             target,
             tmp_path,
             duration=duration,
             frames=frame_count,
+            cols=cols,
+            rows=rows,
             tile_w=tile_w,
             tile_h=tile_h,
+            use_webp=use_webp,
+            work_dir=cache_dir,
         )
-        if not ok:
-            raise HTTPException(status_code=404, detail="Não foi possível gerar prévia do vídeo.")
-        os.chmod(tmp_path, 0o600)
-        os.replace(tmp_path, cache_path)
-        tmp_name = None
+        if ok:
+            final_path = cache_dir / f"{key}.{frame_count}x{cols}x{rows}.{ext}"
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, final_path)
+            tmp_name = None
+            sprite = PreviewSprite(path=final_path, frames=frame_count, cols=cols, rows=rows, media_type=media_type)
+        else:
+            # Fallback para container sem índice de seek: miniatura única JPEG em 0s
+            fd_j, tmp_jpg_name = tempfile.mkstemp(prefix=".stripfb.", suffix=".jpg", dir=str(cache_dir))
+            os.close(fd_j)
+            tmp_jpg_path = Path(tmp_jpg_name)
+            if not _run_ffmpeg_thumb(target, tmp_jpg_path, tile_w, is_video=True):
+                raise HTTPException(status_code=404, detail="Não foi possível gerar prévia do vídeo.")
+            final_path = cache_dir / f"{key}.1x1x1.jpg"
+            os.chmod(tmp_jpg_path, 0o600)
+            os.replace(tmp_jpg_path, final_path)
+            tmp_jpg_name = None
+            sprite = PreviewSprite(path=final_path, frames=1, cols=1, rows=1, media_type="image/jpeg")
+
+        with _PREVIEW_INDEX_LOCK:
+            _PREVIEW_CACHE_INDEX[f"{cache_dir}:{key}"] = sprite
         _prune_thumb_cache(cache_dir=cache_dir)
-        return cache_path
+        return sprite
     finally:
-        if tmp_name and os.path.exists(tmp_name):
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
+        for tp in (tmp_name, tmp_jpg_name):
+            if tp and os.path.exists(tp):
+                try:
+                    os.unlink(tp)
+                except OSError:
+                    pass
         _THUMB_SEM.release()
 
 
@@ -610,7 +816,7 @@ def generate_video_preview(
     path_str: str,
     scope: str = "full",
     custom_root: Optional[str] = None,
-) -> Path:
+) -> PreviewSprite:
     target = resolve_download_path(path_str, scope=scope, custom_root=custom_root)
     return generate_video_preview_for_path(target, cache_dir=THUMB_CACHE_DIR)
 

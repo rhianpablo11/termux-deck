@@ -10,13 +10,24 @@ interface Props {
   sizeLabel?: string;
 }
 
-const _TILE_WIDTH = 240;
-const _loadedFrames = new Map<string, number>();
-const _failedUrls = new Set<string>();
-const _pendingCallbacks = new Map<string, Array<(frameCount: number | null) => void>>();
+interface PreviewAsset {
+  objectUrl: string;
+  frames: number;
+  cols: number;
+  rows: number;
+}
 
-// Coordenador global: apenas 1 prévia de vídeo ativa por vez em toda a interface
+const _TILE_WIDTH = 224;
+const _TILE_HEIGHT = 126;
+const _MAX_LRU_ENTRIES = 24;
+const _HOVER_INTENT_MS = 100;
+
+const _previewCache = new Map<string, PreviewAsset>();
+const _failedUrls = new Set<string>();
+
+// Coordenador global: apenas 1 prévia ativa e 1 requisição em andamento por vez
 let _activeId: string | null = null;
+let _activeAbort: AbortController | null = null;
 const _listeners = new Set<(activeId: string | null) => void>();
 
 function _setActivePreview(id: string | null) {
@@ -25,43 +36,83 @@ function _setActivePreview(id: string | null) {
   for (const listener of _listeners) listener(_activeId);
 }
 
-function _loadStripOnDemand(url: string, cb: (frameCount: number | null) => void) {
-  const cached = _loadedFrames.get(url);
-  if (cached !== undefined) {
-    cb(cached);
-    return;
+function _abortInFlight() {
+  if (_activeAbort) {
+    _activeAbort.abort();
+    _activeAbort = null;
   }
-  if (_failedUrls.has(url)) {
-    cb(null);
-    return;
-  }
-  const existing = _pendingCallbacks.get(url);
-  if (existing) {
-    existing.push(cb);
-    return;
-  }
-  _pendingCallbacks.set(url, [cb]);
+}
 
+function _getCachedPreview(url: string): PreviewAsset | undefined {
+  const hit = _previewCache.get(url);
+  if (!hit) return undefined;
+  // Move para o fim (MRU)
+  _previewCache.delete(url);
+  _previewCache.set(url, hit);
+  return hit;
+}
+
+function _setCachedPreview(url: string, asset: PreviewAsset) {
+  const prev = _previewCache.get(url);
+  if (prev && prev.objectUrl !== asset.objectUrl) {
+    URL.revokeObjectURL(prev.objectUrl);
+  }
+  _previewCache.delete(url);
+  _previewCache.set(url, asset);
+  while (_previewCache.size > _MAX_LRU_ENTRIES) {
+    const oldestKey = _previewCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldest = _previewCache.get(oldestKey);
+    if (oldest) URL.revokeObjectURL(oldest.objectUrl);
+    _previewCache.delete(oldestKey);
+  }
+}
+
+export function clearVaultPreviewCache() {
+  for (const [key, asset] of Array.from(_previewCache.entries())) {
+    if (key.includes('/api/vault/')) {
+      URL.revokeObjectURL(asset.objectUrl);
+      _previewCache.delete(key);
+    }
+  }
+  for (const key of Array.from(_failedUrls)) {
+    if (key.includes('/api/vault/')) {
+      _failedUrls.delete(key);
+    }
+  }
+}
+
+function _parseHeaderInt(headers: Headers, name: string): number {
+  const raw = headers.get(name);
+  if (!raw) return 0;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+async function _decodeImage(objectUrl: string): Promise<{ width: number; height: number }> {
   const img = new Image();
   img.decoding = 'async';
-  img.onload = () => {
-    const count = Math.max(1, Math.round(img.naturalWidth / _TILE_WIDTH));
-    _loadedFrames.set(url, count);
-    const cbs = _pendingCallbacks.get(url);
-    _pendingCallbacks.delete(url);
-    if (cbs) {
-      for (const fn of cbs) fn(count);
+  img.src = objectUrl;
+  try {
+    if (typeof img.decode === 'function') {
+      await img.decode();
+    } else {
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('decode failed'));
+      });
     }
-  };
-  img.onerror = () => {
-    _failedUrls.add(url);
-    const cbs = _pendingCallbacks.get(url);
-    _pendingCallbacks.delete(url);
-    if (cbs) {
-      for (const fn of cbs) fn(null);
-    }
-  };
-  img.src = url;
+  } catch {
+    await new Promise<void>((resolve, reject) => {
+      if (img.complete && img.naturalWidth > 0) {
+        resolve();
+        return;
+      }
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('decode failed'));
+    });
+  }
+  return { width: img.naturalWidth, height: img.naturalHeight };
 }
 
 function _isTouchDevice(): boolean {
@@ -73,7 +124,7 @@ export function VideoHoverThumb({
   posterUrl,
   previewUrl,
   alt,
-  frames = 6,
+  frames = 12,
   fallback,
   sizeLabel,
 }: Props) {
@@ -81,14 +132,14 @@ export function VideoHoverThumb({
   const [isTouch, setIsTouch] = useState<boolean>(() => _isTouchDevice());
   const [posterFailed, setPosterFailed] = useState(false);
   const [playing, setPlaying] = useState(false);
-  const [stripReady, setStripReady] = useState(() => _loadedFrames.has(previewUrl));
+  const [asset, setAsset] = useState<PreviewAsset | null>(() => _getCachedPreview(previewUrl) ?? null);
   const [stripFailed, setStripFailed] = useState(() => _failedUrls.has(previewUrl));
   const [loadingStrip, setLoadingStrip] = useState(false);
-  const [loadedCount, setLoadedCount] = useState<number | null>(() => _loadedFrames.get(previewUrl) ?? null);
   const [frame, setFrame] = useState(0);
 
   const mountedRef = useRef(true);
   const playingRef = useRef(false);
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const suppressClickRef = useRef(false);
@@ -113,19 +164,16 @@ export function VideoHoverThumb({
     setPlaying(false);
     setFrame(0);
     setLoadingStrip(false);
-    setStripReady(_loadedFrames.has(previewUrl));
+    setAsset(_getCachedPreview(previewUrl) ?? null);
     setStripFailed(_failedUrls.has(previewUrl));
-    setLoadedCount(_loadedFrames.get(previewUrl) ?? null);
   }, [posterUrl, previewUrl]);
 
-  const stopPreview = useCallback(() => {
-    setPlaying(false);
-    setLoadingStrip(false);
-    setFrame(0);
-    if (_activeId === instanceId) {
-      _setActivePreview(null);
+  const clearHoverTimer = useCallback(() => {
+    if (hoverTimerRef.current) {
+      clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
     }
-  }, [instanceId]);
+  }, []);
 
   const clearTouchTimer = useCallback(() => {
     if (touchTimerRef.current) {
@@ -134,6 +182,17 @@ export function VideoHoverThumb({
     }
     touchStartRef.current = null;
   }, []);
+
+  const stopPreview = useCallback(() => {
+    clearHoverTimer();
+    setPlaying(false);
+    setLoadingStrip(false);
+    setFrame(0);
+    if (_activeId === instanceId) {
+      _abortInFlight();
+      _setActivePreview(null);
+    }
+  }, [instanceId, clearHoverTimer]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -147,13 +206,15 @@ export function VideoHoverThumb({
     _listeners.add(onActiveChange);
     return () => {
       mountedRef.current = false;
+      clearHoverTimer();
       clearTouchTimer();
       _listeners.delete(onActiveChange);
       if (_activeId === instanceId) {
+        _abortInFlight();
         _setActivePreview(null);
       }
     };
-  }, [instanceId, clearTouchTimer]);
+  }, [instanceId, clearHoverTimer, clearTouchTimer]);
 
   const startPreview = useCallback(() => {
     if (_failedUrls.has(previewUrl)) {
@@ -161,48 +222,95 @@ export function VideoHoverThumb({
       setLoadingStrip(false);
       return;
     }
+
+    _abortInFlight();
     _setActivePreview(instanceId);
     setFrame(0);
     setPlaying(true);
 
-    const cachedCount = _loadedFrames.get(previewUrl);
-    if (cachedCount !== undefined) {
-      setLoadedCount(cachedCount);
-      setStripReady(true);
+    const cached = _getCachedPreview(previewUrl);
+    if (cached) {
+      setAsset(cached);
       setLoadingStrip(false);
       return;
     }
 
+    const controller = new AbortController();
+    _activeAbort = controller;
     setLoadingStrip(true);
-    _loadStripOnDemand(previewUrl, (count) => {
-      if (!mountedRef.current) return;
-      setLoadingStrip(false);
-      if (count !== null) {
-        setLoadedCount(count);
-        setStripReady(true);
-      } else {
+
+    (async () => {
+      let objectUrl: string | null = null;
+      try {
+        const resp = await fetch(previewUrl, {
+          credentials: 'same-origin',
+          signal: controller.signal,
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+
+        const hdrFrames = _parseHeaderInt(resp.headers, 'X-Preview-Frames');
+        const hdrCols = _parseHeaderInt(resp.headers, 'X-Preview-Cols');
+        const hdrRows = _parseHeaderInt(resp.headers, 'X-Preview-Rows');
+
+        const blob = await resp.blob();
+        if (controller.signal.aborted) return;
+
+        objectUrl = URL.createObjectURL(blob);
+        const dims = await _decodeImage(objectUrl);
+        if (controller.signal.aborted) {
+          URL.revokeObjectURL(objectUrl);
+          objectUrl = null;
+          return;
+        }
+
+        const cols = hdrCols > 0 ? hdrCols : Math.max(1, Math.round(dims.width / _TILE_WIDTH));
+        const rows = hdrRows > 0 ? hdrRows : Math.max(1, Math.round(dims.height / _TILE_HEIGHT));
+        const count = hdrFrames > 0 ? Math.min(hdrFrames, cols * rows) : Math.max(1, cols * rows);
+
+        const nextAsset: PreviewAsset = { objectUrl, frames: count, cols, rows };
+        _setCachedPreview(previewUrl, nextAsset);
+        objectUrl = null; // Propriedade transferida para _previewCache
+
+        if (_activeAbort === controller) _activeAbort = null;
+        if (!mountedRef.current || _activeId !== instanceId) return;
+
+        setAsset(nextAsset);
+        setLoadingStrip(false);
+      } catch (err) {
+        if (objectUrl) {
+          URL.revokeObjectURL(objectUrl);
+          objectUrl = null;
+        }
+        if (controller.signal.aborted) return;
+        if (_activeAbort === controller) _activeAbort = null;
+        _failedUrls.add(previewUrl);
+        if (!mountedRef.current) return;
+        setLoadingStrip(false);
         setStripFailed(true);
+        setPlaying(false);
+        setFrame(0);
         if (_activeId === instanceId) {
           _setActivePreview(null);
         }
-        setPlaying(false);
-        setFrame(0);
+        void err;
       }
-    });
+    })();
   }, [instanceId, previewUrl]);
 
-  const effectiveFrames = loadedCount ?? Math.max(1, frames);
+  const effectiveFrames = asset?.frames ?? Math.max(1, frames);
+  const cols = asset?.cols ?? 1;
+  const rows = asset?.rows ?? 1;
 
-  // Ciclo único sem loop infinito: exibe cada quadro 1 vez, segura o último por 450ms e para
+  // Ciclo único suave (sem loop infinito): alvo ~4.5–7.1s dependendo da quantidade de quadros
   useEffect(() => {
-    if (!playing || !stripReady || stripFailed) return;
+    if (!playing || !asset || stripFailed) return;
 
     if (effectiveFrames <= 1) {
       const stopTimer = setTimeout(stopPreview, 900);
       return () => clearTimeout(stopTimer);
     }
 
-    const intervalMs = effectiveFrames <= 6 ? 450 : effectiveFrames <= 10 ? 380 : 320;
+    const intervalMs = Math.max(170, Math.min(340, Math.round(5800 / effectiveFrames)));
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     setFrame(0);
@@ -221,7 +329,7 @@ export function VideoHoverThumb({
             scheduleNext(next);
           }
         },
-        isLast ? 450 : intervalMs
+        isLast ? 380 : intervalMs
       );
     };
 
@@ -230,11 +338,15 @@ export function VideoHoverThumb({
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [playing, stripReady, stripFailed, effectiveFrames, stopPreview]);
+  }, [playing, asset, stripFailed, effectiveFrames, stopPreview]);
 
   const handleEnter = () => {
     if (isTouch) return;
-    startPreview();
+    clearHoverTimer();
+    hoverTimerRef.current = setTimeout(() => {
+      hoverTimerRef.current = null;
+      startPreview();
+    }, _HOVER_INTENT_MS);
   };
 
   const handleLeave = () => {
@@ -303,8 +415,11 @@ export function VideoHoverThumb({
     }
   };
 
-  const showStrip = playing && stripReady && !stripFailed;
-  const bgPosX = effectiveFrames > 1 ? (frame / (effectiveFrames - 1)) * 100 : 0;
+  const showStrip = playing && asset !== null && !stripFailed;
+  const col = frame % cols;
+  const row = Math.floor(frame / cols);
+  const bgPosX = cols > 1 ? (col / (cols - 1)) * 100 : 0;
+  const bgPosY = rows > 1 ? (row / (rows - 1)) * 100 : 0;
 
   return (
     <div
@@ -317,14 +432,14 @@ export function VideoHoverThumb({
       onTouchCancel={handleTouchEnd}
       onClick={handleContainerClick}
     >
-      {showStrip ? (
+      {showStrip && asset ? (
         <div
           aria-label={alt}
           className="h-full w-full bg-no-repeat"
           style={{
-            backgroundImage: `url("${previewUrl}")`,
-            backgroundSize: `${effectiveFrames * 100}% 100%`,
-            backgroundPosition: `${bgPosX}% 50%`,
+            backgroundImage: `url("${asset.objectUrl}")`,
+            backgroundSize: `${cols * 100}% ${rows * 100}%`,
+            backgroundPosition: `${bgPosX}% ${bgPosY}%`,
           }}
         />
       ) : !posterFailed ? (
@@ -377,7 +492,7 @@ export function VideoHoverThumb({
       {showStrip && effectiveFrames > 1 && (
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-black/50">
           <div
-            className="h-full bg-emerald-400 transition-all duration-300 ease-linear"
+            className="h-full bg-emerald-400 transition-all duration-150 ease-linear"
             style={{ width: `${((frame + 1) / effectiveFrames) * 100}%` }}
           />
         </div>

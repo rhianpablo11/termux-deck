@@ -475,15 +475,22 @@ def files_video_preview(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ):
     scope, root = _user_files_access(user)
-    strip_path = generate_video_preview(path, scope=scope, custom_root=root)
-    etag = f'"{strip_path.stem}"'
+    sprite = generate_video_preview(path, scope=scope, custom_root=root)
+    etag = f'"{sprite.path.stem}"'
+    headers = {
+        "ETag": etag,
+        "Cache-Control": "private, max-age=86400",
+        "X-Preview-Frames": str(sprite.frames),
+        "X-Preview-Cols": str(sprite.cols),
+        "X-Preview-Rows": str(sprite.rows),
+    }
     inm = request.headers.get("if-none-match")
     if inm and inm == etag:
-        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, max-age=86400"})
+        return Response(status_code=304, headers=headers)
     return FileResponse(
-        str(strip_path),
-        media_type="image/jpeg",
-        headers={"ETag": etag, "Cache-Control": "private, max-age=86400"},
+        str(sprite.path),
+        media_type=sprite.media_type,
+        headers=headers,
     )
 
 
@@ -771,11 +778,16 @@ def api_vault_open_video_preview(
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> FileResponse:
     vault.require_unlocked_key(user["username"])
-    strip_path = vault.open_generate_video_preview(path)
+    sprite = vault.open_generate_video_preview(path)
     return FileResponse(
-        str(strip_path),
-        media_type="image/jpeg",
-        headers={"Cache-Control": "private, no-store"},
+        str(sprite.path),
+        media_type=sprite.media_type,
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Preview-Frames": str(sprite.frames),
+            "X-Preview-Cols": str(sprite.cols),
+            "X-Preview-Rows": str(sprite.rows),
+        },
     )
 
 
