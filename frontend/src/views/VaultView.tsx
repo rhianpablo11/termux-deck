@@ -215,6 +215,21 @@ export function VaultView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    const v = vaultVideoRef.current;
+    return () => {
+      if (v) {
+        try {
+          v.pause();
+          v.removeAttribute('src');
+          v.load();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [activeMediaKey]);
+
   // Limpa previews em memória quando o Cofre tranca ou ao sair da tela
   useEffect(() => {
     if (status && !status.unlocked) {
@@ -1648,7 +1663,7 @@ export function VaultView({
                   controls
                   autoPlay
                   playsInline
-                  preload="auto"
+                  preload="metadata"
                   onError={() => setVideoError(true)}
                   className="max-h-[75vh] w-full max-w-4xl rounded-xl bg-black"
                 />

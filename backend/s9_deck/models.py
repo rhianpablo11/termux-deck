@@ -301,3 +301,14 @@ class CachePrewarmRequest(BaseModel):
     recursive: bool = Field(default=True)
     generate_thumbs: bool = Field(default=True)
     generate_previews: bool = Field(default=True)
+
+
+class MediaSettingsUpdate(BaseModel):
+    frames_mode: Optional[str] = None
+    min_frames: Optional[int] = Field(default=None, ge=4, le=48)
+    max_frames: Optional[int] = Field(default=None, ge=4, le=48)
+    fixed_frames: Optional[int] = Field(default=None, ge=4, le=48)
+    frame_duration_ms: Optional[int] = Field(default=None, ge=0, le=1000)
+    quality_preset: Optional[str] = None
+    crossfade: Optional[bool] = None
+    cache_max_mb: Optional[int] = Field(default=None, ge=20, le=500)

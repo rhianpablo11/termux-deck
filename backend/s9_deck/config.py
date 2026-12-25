@@ -2,15 +2,31 @@ import json
 import os
 import re
 import tempfile
+import threading
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 DECK_DIR = Path(os.environ.get("S9_DECK_DIR", "~/.s9-deck")).expanduser()
 SERVICES_FILE = DECK_DIR / "services.json"
 SECRETS_FILE = DECK_DIR / "secrets.json"
 AUTH_FILE = DECK_DIR / "auth.json"
+MEDIA_SETTINGS_FILE = DECK_DIR / "media_settings.json"
 LOGS_DIR = DECK_DIR / "logs"
 BIN_DIR = DECK_DIR / "bin"
+
+DEFAULT_MEDIA_SETTINGS: Dict[str, Any] = {
+    "frames_mode": "auto",        # "auto" | "fixed"
+    "min_frames": 8,              # 4..48
+    "max_frames": 36,             # 4..48
+    "fixed_frames": 20,           # 4..48
+    "frame_duration_ms": 0,       # 0 = automático (280–420ms), ou 120..1000
+    "quality_preset": "balanced", # "fast" | "balanced" | "high"
+    "crossfade": True,
+    "cache_max_mb": 100,          # 20..500
+}
+
+_MEDIA_SETTINGS_LOCK = threading.Lock()
+_MEDIA_SETTINGS_CACHE: Optional[Dict[str, Any]] = None
 
 _ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _SAFE_SLUG_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
@@ -75,6 +91,68 @@ def load_secrets() -> Dict[str, str]:
     if not isinstance(data, dict):
         return {}
     return {str(k): str(v) for k, v in data.items()}
+
+
+def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, n))
+
+
+def normalize_media_settings(raw: Any) -> Dict[str, Any]:
+    src = raw if isinstance(raw, dict) else {}
+    mode = str(src.get("frames_mode", DEFAULT_MEDIA_SETTINGS["frames_mode"])).lower()
+    if mode not in ("auto", "fixed"):
+        mode = "auto"
+    min_f = _clamp_int(src.get("min_frames"), DEFAULT_MEDIA_SETTINGS["min_frames"], 4, 48)
+    max_f = _clamp_int(src.get("max_frames"), DEFAULT_MEDIA_SETTINGS["max_frames"], 4, 48)
+    if max_f < min_f:
+        max_f = min_f
+    fixed_f = _clamp_int(src.get("fixed_frames"), DEFAULT_MEDIA_SETTINGS["fixed_frames"], 4, 48)
+    dur_raw = _clamp_int(src.get("frame_duration_ms"), DEFAULT_MEDIA_SETTINGS["frame_duration_ms"], 0, 1000)
+    dur_ms = 0 if dur_raw == 0 else max(120, min(1000, dur_raw))
+    preset = str(src.get("quality_preset", DEFAULT_MEDIA_SETTINGS["quality_preset"])).lower()
+    if preset not in ("fast", "balanced", "high"):
+        preset = "balanced"
+    crossfade = bool(src.get("crossfade", DEFAULT_MEDIA_SETTINGS["crossfade"]))
+    cache_mb = _clamp_int(src.get("cache_max_mb"), DEFAULT_MEDIA_SETTINGS["cache_max_mb"], 20, 500)
+    return {
+        "frames_mode": mode,
+        "min_frames": min_f,
+        "max_frames": max_f,
+        "fixed_frames": fixed_f,
+        "frame_duration_ms": dur_ms,
+        "quality_preset": preset,
+        "crossfade": crossfade,
+        "cache_max_mb": cache_mb,
+    }
+
+
+def load_media_settings() -> Dict[str, Any]:
+    global _MEDIA_SETTINGS_CACHE
+    with _MEDIA_SETTINGS_LOCK:
+        if _MEDIA_SETTINGS_CACHE is not None:
+            return dict(_MEDIA_SETTINGS_CACHE)
+        raw = load_json(MEDIA_SETTINGS_FILE, {})
+        norm = normalize_media_settings(raw)
+        _MEDIA_SETTINGS_CACHE = norm
+        return dict(norm)
+
+
+def save_media_settings(data: Dict[str, Any]) -> Dict[str, Any]:
+    global _MEDIA_SETTINGS_CACHE
+    with _MEDIA_SETTINGS_LOCK:
+        current = _MEDIA_SETTINGS_CACHE or normalize_media_settings(load_json(MEDIA_SETTINGS_FILE, {}))
+        merged = dict(current)
+        for k, v in (data or {}).items():
+            if v is not None and k in DEFAULT_MEDIA_SETTINGS:
+                merged[k] = v
+        norm = normalize_media_settings(merged)
+        save_json_atomic(MEDIA_SETTINGS_FILE, norm, mode=0o600)
+        _MEDIA_SETTINGS_CACHE = norm
+        return dict(norm)
 
 
 def resolve_command(command: List[str], secrets: Dict[str, str]) -> List[str]:

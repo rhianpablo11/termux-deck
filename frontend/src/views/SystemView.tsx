@@ -13,7 +13,9 @@ import {
   Pencil,
   Play,
   Plus,
+  Save,
   Shield,
+  SlidersHorizontal,
   Smartphone,
   Square,
   Sun,
@@ -24,12 +26,13 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatBytes } from '../lib/format';
-import { clearAllPreviewCache } from '../components/VideoHoverThumb';
+import { applyMediaPlaybackSettings, clearAllPreviewCache } from '../components/VideoHoverThumb';
 import type { ResolvedTheme, ThemePreference } from '../lib/theme';
 import type {
   AuthStatus,
   CachePrewarmStatus,
   MediaCacheStats,
+  MediaSettings,
   NavTab,
   ServiceItem,
   TelemetryData,
@@ -143,6 +146,46 @@ export function SystemView({
   const [prewarmStatus, setPrewarmStatus] = useState<CachePrewarmStatus | null>(null);
   const [prewarmStarting, setPrewarmStarting] = useState(false);
 
+  // Configuração global de prévias & mídia (Admin)
+  const [mediaCfg, setMediaCfg] = useState<MediaSettings | null>(null);
+  const [mediaCfgSaving, setMediaCfgSaving] = useState(false);
+  const [mediaCfgMsg, setMediaCfgMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const loadMediaCfg = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const cfg = await api.getMediaSettings();
+      setMediaCfg(cfg);
+      applyMediaPlaybackSettings(cfg);
+    } catch {
+      // ignore
+    }
+  }, [isAdmin]);
+
+  const handleSaveMediaCfg = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!mediaCfg) return;
+    setMediaCfgSaving(true);
+    setMediaCfgMsg(null);
+    try {
+      const saved = await api.updateMediaSettings(mediaCfg);
+      setMediaCfg(saved);
+      applyMediaPlaybackSettings(saved);
+      loadCacheStats();
+      setMediaCfgMsg({
+        type: 'ok',
+        text: 'Configurações salvas! Novas prévias já usarão estes parâmetros.',
+      });
+    } catch (err) {
+      setMediaCfgMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao salvar configurações.',
+      });
+    } finally {
+      setMediaCfgSaving(false);
+    }
+  };
+
   const loadCacheStats = useCallback(async () => {
     try {
       const stats = await api.getMediaCacheStats();
@@ -165,7 +208,8 @@ export function SystemView({
   useEffect(() => {
     loadCacheStats();
     loadPrewarmStatus();
-  }, [loadCacheStats, loadPrewarmStatus]);
+    loadMediaCfg();
+  }, [loadCacheStats, loadPrewarmStatus, loadMediaCfg]);
 
   useEffect(() => {
     if (!isAdmin || !prewarmStatus?.running) return;
@@ -900,6 +944,202 @@ export function SystemView({
           </div>
         )}
       </div>
+
+      {/* Configuração de Prévias & Mídia (somente Admin) */}
+      {isAdmin && mediaCfg && (
+        <form onSubmit={handleSaveMediaCfg} className="glass-card p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 border border-emerald-500/20">
+                <SlidersHorizontal className="h-4 w-4 text-emerald-400" />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-100">Configuração de Prévias & Mídia</h3>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Controle a quantidade de quadros, velocidade, qualidade e limite do cache (somente Admin).
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={mediaCfgSaving}
+              className="btn-primary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs shrink-0 disabled:opacity-50"
+            >
+              {mediaCfgSaving ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
+              <span>{mediaCfgSaving ? 'Salvando...' : 'Salvar'}</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Modo de quadros */}
+            <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 p-4 space-y-3">
+              <div className="text-xs font-medium text-zinc-200">Quantidade de quadros</div>
+              <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] p-0.5">
+                {(
+                  [
+                    { id: 'auto', label: 'Dinâmico por duração' },
+                    { id: 'fixed', label: 'Fixo' },
+                  ] as const
+                ).map(({ id, label }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setMediaCfg({ ...mediaCfg, frames_mode: id })}
+                    className={`rounded-md px-2 py-1.5 text-[11px] font-medium transition ${
+                      mediaCfg.frames_mode === id
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                        : 'text-zinc-400 border border-transparent hover:text-zinc-100'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {mediaCfg.frames_mode === 'auto' ? (
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <label className="space-y-1">
+                    <span className="text-zinc-400">Mínimo (4–48)</span>
+                    <input
+                      type="number"
+                      min={4}
+                      max={48}
+                      value={mediaCfg.min_frames}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setMediaCfg({
+                          ...mediaCfg,
+                          min_frames: v,
+                          max_frames: Math.max(v, mediaCfg.max_frames),
+                        });
+                      }}
+                      className="input-glass w-full font-mono text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-zinc-400">Máximo (4–48)</span>
+                    <input
+                      type="number"
+                      min={mediaCfg.min_frames}
+                      max={48}
+                      value={mediaCfg.max_frames}
+                      onChange={(e) => setMediaCfg({ ...mediaCfg, max_frames: Number(e.target.value) })}
+                      className="input-glass w-full font-mono text-xs"
+                    />
+                  </label>
+                </div>
+              ) : (
+                <label className="block space-y-1 text-xs">
+                  <span className="text-zinc-400">Quadros fixos por vídeo (4–48)</span>
+                  <input
+                    type="number"
+                    min={4}
+                    max={48}
+                    value={mediaCfg.fixed_frames}
+                    onChange={(e) => setMediaCfg({ ...mediaCfg, fixed_frames: Number(e.target.value) })}
+                    className="input-glass w-full font-mono text-xs"
+                  />
+                </label>
+              )}
+            </div>
+
+            {/* Qualidade e velocidade */}
+            <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 p-4 space-y-3">
+              <div className="text-xs font-medium text-zinc-200">Qualidade & velocidade da geração</div>
+              <div className="grid grid-cols-3 gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] p-0.5">
+                {(
+                  [
+                    { id: 'fast', label: 'Rápida', sub: '160×120' },
+                    { id: 'balanced', label: 'Equilibrada', sub: '200×150' },
+                    { id: 'high', label: 'Alta', sub: '240×180' },
+                  ] as const
+                ).map(({ id, label, sub }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setMediaCfg({ ...mediaCfg, quality_preset: id })}
+                    className={`rounded-md px-2 py-1.5 text-center transition ${
+                      mediaCfg.quality_preset === id
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                        : 'text-zinc-400 border border-transparent hover:text-zinc-100'
+                    }`}
+                  >
+                    <div className="text-[11px] font-medium">{label}</div>
+                    <div className="font-mono text-[9px] opacity-75">{sub}</div>
+                  </button>
+                ))}
+              </div>
+
+              <label className="block space-y-1 text-xs">
+                <span className="text-zinc-400">Limite do cache em disco (20–500 MB)</span>
+                <input
+                  type="number"
+                  min={20}
+                  max={500}
+                  value={mediaCfg.cache_max_mb}
+                  onChange={(e) => setMediaCfg({ ...mediaCfg, cache_max_mb: Number(e.target.value) })}
+                  className="input-glass w-full font-mono text-xs"
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex-1 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-zinc-200">Tempo por quadro</span>
+                <span className="font-mono text-emerald-300">
+                  {mediaCfg.frame_duration_ms === 0 ? 'Automático (280–420 ms)' : `${mediaCfg.frame_duration_ms} ms`}
+                </span>
+              </div>
+              <div className="flex items-center gap-3">
+                <label className="inline-flex items-center gap-1.5 text-xs text-zinc-300 shrink-0 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={mediaCfg.frame_duration_ms === 0}
+                    onChange={(e) =>
+                      setMediaCfg({ ...mediaCfg, frame_duration_ms: e.target.checked ? 0 : 350 })
+                    }
+                    className="rounded border-white/20 bg-white/5 text-emerald-500"
+                  />
+                  <span>Automático</span>
+                </label>
+                <input
+                  type="range"
+                  min={150}
+                  max={700}
+                  step={10}
+                  disabled={mediaCfg.frame_duration_ms === 0}
+                  value={mediaCfg.frame_duration_ms === 0 ? 350 : mediaCfg.frame_duration_ms}
+                  onChange={(e) => setMediaCfg({ ...mediaCfg, frame_duration_ms: Number(e.target.value) })}
+                  className="flex-1 accent-emerald-400 disabled:opacity-40 cursor-pointer"
+                />
+              </div>
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-xs text-zinc-200 cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={mediaCfg.crossfade}
+                onChange={(e) => setMediaCfg({ ...mediaCfg, crossfade: e.target.checked })}
+                className="rounded border-white/20 bg-white/5 text-emerald-500"
+              />
+              <span>Crossfade suave entre quadros</span>
+            </label>
+          </div>
+
+          {mediaCfgMsg && (
+            <p className={`text-xs ${mediaCfgMsg.type === 'ok' ? 'text-emerald-400' : 'text-red-400'}`}>
+              {mediaCfgMsg.text}
+            </p>
+          )}
+        </form>
+      )}
 
       {/* Usuários & Permissões (somente Admin) */}
       {isAdmin && (

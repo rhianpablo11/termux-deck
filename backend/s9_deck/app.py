@@ -29,7 +29,13 @@ from .auth import (
     update_user,
     verify_credentials,
 )
-from .config import ensure_dirs, find_frontend_dist, load_services
+from .config import (
+    ensure_dirs,
+    find_frontend_dist,
+    load_media_settings,
+    load_services,
+    save_media_settings,
+)
 from .downloader import download_manager, get_engine_status, probe_url, update_yt_dlp
 from .file_manager import (
     THUMB_CACHE_DIR,
@@ -45,6 +51,7 @@ from .file_manager import (
     get_bookmarks,
     get_media_cache_prewarm_status,
     get_media_cache_stats,
+    get_video_info,
     guess_media_type,
     list_directory,
     make_directory,
@@ -67,6 +74,7 @@ from .models import (
     DownloadProbeRequest,
     FileContentUpdate,
     LoginRequest,
+    MediaSettingsUpdate,
     MkdirRequest,
     MoveRequest,
     ServiceCreate,
@@ -96,8 +104,45 @@ from . import torrents, vault
 
 ensure_dirs()
 
+class FastFileResponse(FileResponse):
+    """FileResponse com buffer de 512 KB (8x maior que o padrão 64 KB do Starlette)."""
+    chunk_size = 512 * 1024
+
+
+_GZIP_SKIP_PREFIXES = (
+    "/api/files/download",
+    "/api/files/stream-compat",
+    "/api/files/thumb",
+    "/api/files/video-preview",
+    "/api/vault/open/download",
+    "/api/vault/open/thumb",
+    "/api/vault/open/video-preview",
+    "/api/vault/enc/download",
+)
+
+
+class SmartGZipMiddleware:
+    """Aplica GZip em JSON/HTML/JS, mas ignora mídia binária e requisições Range (seek)."""
+
+    def __init__(self, app, minimum_size: int = 1024, compresslevel: int = 5):
+        self.app = app
+        self.gzip_app = GZipMiddleware(app, minimum_size=minimum_size, compresslevel=compresslevel)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            path = scope.get("path", "")
+            if path.startswith(_GZIP_SKIP_PREFIXES):
+                await self.app(scope, receive, send)
+                return
+            for k, _v in scope.get("headers") or ():
+                if k == b"range":
+                    await self.app(scope, receive, send)
+                    return
+        await self.gzip_app(scope, receive, send)
+
+
 app = FastAPI(title="Termux Deck", version=__version__)
-app.add_middleware(GZipMiddleware, minimum_size=1024)
+app.add_middleware(SmartGZipMiddleware, minimum_size=1024, compresslevel=5)
 
 
 @app.middleware("http")
@@ -443,7 +488,7 @@ def files_download(
         inm = request.headers.get("if-none-match")
         if inm and inm == etag:
             return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, max-age=300"})
-        return FileResponse(
+        return FastFileResponse(
             str(target),
             media_type=media_type,
             headers={
@@ -452,7 +497,16 @@ def files_download(
                 "Accept-Ranges": "bytes",
             },
         )
-    return FileResponse(str(target), filename=target.name, media_type=media_type)
+    return FastFileResponse(str(target), filename=target.name, media_type=media_type)
+
+
+@app.get("/api/files/video-info")
+def files_video_info(
+    path: str = Query(...),
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    return get_video_info(path, scope=scope, custom_root=root)
 
 
 @app.get("/api/files/thumb")
@@ -808,8 +862,8 @@ def api_vault_open_download(
     target = vault.open_resolve_download(path)
     media_type = guess_media_type(target)
     if inline:
-        return FileResponse(str(target), media_type=media_type, headers={"Cache-Control": "no-store"})
-    return FileResponse(str(target), filename=target.name, media_type=media_type, headers={"Cache-Control": "no-store"})
+        return FastFileResponse(str(target), media_type=media_type, headers={"Cache-Control": "no-store", "Accept-Ranges": "bytes"})
+    return FastFileResponse(str(target), filename=target.name, media_type=media_type, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/vault/open/content")
@@ -1048,6 +1102,21 @@ def api_system_cache_prewarm_cancel(
     _admin: Dict[str, Any] = Depends(require_admin),
 ) -> Dict[str, Any]:
     return cancel_media_cache_prewarm()
+
+
+@app.get("/api/system/media-settings")
+def api_system_media_settings_get(
+    _user: Dict[str, Any] = Depends(require_auth),
+) -> Dict[str, Any]:
+    return load_media_settings()
+
+
+@app.put("/api/system/media-settings")
+def api_system_media_settings_put(
+    body: MediaSettingsUpdate,
+    _admin: Dict[str, Any] = Depends(require_admin),
+) -> Dict[str, Any]:
+    return save_media_settings(body.dict(exclude_none=True))
 
 
 # --- Terminal WebSocket (autenticado + permissão 'terminal') ---

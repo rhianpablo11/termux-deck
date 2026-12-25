@@ -1,8 +1,8 @@
 # Termux Deck
 
-Painel pessoal de gerenciamento estilo **Portainer** para transformar qualquer smartphone ou tablet **Android com Termux** em um servidor doméstico leve, moderno e seguro.
+Painel pessoal de gerenciamento estilo **Portainer** para transformar qualquer smartphone ou tablet **Android com Termux** em um servidor doméstico leve, rápido, resiliente e moderno.
 
-Originalmente desenvolvido para um Galaxy S9, hoje o **Termux Deck** é genérico, detecta automaticamente o hardware, a RAM disponível, os IPs de LAN/Tailscale e conta com instalador automático (`install.sh`) e tema **Claro / Escuro / Sistema**.
+Originalmente desenvolvido para um Galaxy S9, hoje o **Termux Deck** é genérico, detecta automaticamente o hardware, a RAM disponível, os IPs de LAN/Tailscale e conta com instalador automático (`install.sh`), supervisão com auto-restart (`runsv`) e tema **Claro / Escuro / Sistema**.
 
 ---
 
@@ -10,17 +10,17 @@ Originalmente desenvolvido para um Galaxy S9, hoje o **Termux Deck** é genéric
 
 | Aba | O que faz |
 |---|---|
-| **Dashboard** | Telemetria em tempo real (CPU/load, RAM, armazenamento, bateria, temperatura, uptime) e controle rápido dos serviços. |
-| **Serviços** | Gerenciamento real de processos (`/proc` + verificação TCP), `Start`/`Stop`/`Restart`, `Auto-start`, proteção contra parada acidental (`sshd`) e cadastro de novos serviços pela UI. |
+| **Dashboard** | Telemetria em tempo real (CPU/load, RAM, armazenamento, bateria, temperatura, uptime), **banner de alerta quando o Cofre está destrancado** (com botão **Trancar agora**) e controle rápido dos serviços. |
+| **Serviços** | Gerenciamento real de processos (`/proc` + verificação TCP), `Start`/`Stop`/`Restart`, `Auto-start`, proteção contra parada acidental (`sshd`), descoberta automática por porta e cadastro de novos serviços pela UI. |
 | **Cinema** | Controle sob demanda do **Jellyfin** (via `proot-distro` Debian) para economizar RAM quando não estiver assistindo, com limite de heap `.NET` ajustado à memória do aparelho. |
 | **Downloader** | Download via `yt-dlp` + `ffmpeg` + `node`, scraper avançado para `iframe`/JWPlayer (incluindo JS empacotado `p,a,c,k,e,d` e verificação `Range`), autocompletar de pasta e download direto para o Cofre. |
 | **Torrents** | Interface integrada ao **Transmission** via JSON-RPC (magnets, URLs, upload `.torrent`), controle de velocidade/fila e opção de restringir a porta `9091` ao loopback (`127.0.0.1`). |
-| **Arquivos** | Explorador web completo iniciando na Home do Termux (`~`), visualização em **Lista/Grade** com miniaturas cacheadas e **prévia multi-frame de vídeos ao passar o mouse**, breadcrumbs clicáveis com botão de **copiar caminho** (funciona em HTTP na LAN), edição rápida de caminho, editor de texto, **Lightbox de mídia** (zoom 2x, `HTTP 206`) e **Modo Compatível** ao vivo via `ffmpeg`. |
-| **Cofre Seguro** | Dois níveis independentes protegidos por senha própria e auto-trava: **Opção A** (Espaço Isolado com **Lista/Grade** e prévia de vídeos ao passar o mouse) e **Opção B** (criptografia **AES-256-GCM** em blocos de 256 KB cifrando nome e conteúdo, com grade segura sem cache em disco). Permite mover/copiar entre **A ↔ B** e **Servidor ↔ Cofre**. |
+| **Arquivos** | Explorador web completo iniciando na Home do Termux (`~`), visualização em **Lista/Grade** com **miniaturas ultrarrápidas via Pillow + EXIF**, **prévias animadas 2D WebP sob demanda** (ciclo único sem loop, crossfade GPU, pílula **Prévia** e touch-hold no mobile), breadcrumbs clicáveis com **copiar caminho**, editor de texto, **Lightbox de mídia otimizado** (`SmartGZip` + `HTTP 206` com buffer de `512 KB` para seek instantâneo) e **Modo Compatível** ao vivo via `ffmpeg` com **barra de seek e saltos `-1m/-30s/+30s/+1m`**. |
+| **Cofre Seguro** | Dois níveis independentes protegidos por senha própria e auto-trava: **Opção A** (Espaço Isolado com **Lista/Grade**, miniaturas privadas e prévia animada de vídeos) e **Opção B** (criptografia **AES-256-GCM** em blocos de 256 KB cifrando nome e conteúdo, sem cache em disco). Limpeza automática de blobs de prévia da memória ao trancar. Permite mover/copiar entre **A ↔ B** e **Servidor ↔ Cofre**. |
 | **Ferramentas (WASM)** | Integração self-hosted estática via `serve-webapp.py` (baixo uso de RAM) para **VERT** (conversor), **BentoPDF** (editor PDF) e **Squoosh** (compressor de imagens). |
 | **Terminal** | Terminal interativo PTY via WebSocket (`xterm.js`) com teclas rápidas para uso no celular. |
 | **Logs** | Streaming em tempo real via SSE dos logs individuais de cada serviço (`~/.s9-deck/logs/`). |
-| **Sistema** | Hardware/rede, seletor de **Aparência (Sistema / Claro / Escuro)**, troca de credenciais e **gestão multi-usuário com permissões granulares (RBAC)** e pasta dedicada por usuário. |
+| **Sistema** | Hardware/rede, seletor de **Aparência (Sistema / Claro / Escuro)**, **Cache de Miniaturas & Prévias** (configurável de 20–500 MB, padrão `100 MB`, botão **Limpar cache** e **Pré-geração por pasta** em background para Servidor ou Cofre A), **Configuração de Prévias & Mídia (Admin)** (modo dinâmico/fixo de quadros, qualidade `160×120` / `200×150` / `240×180`, tempo por quadro e crossfade), troca de credenciais e **gestão multi-usuário com permissões granulares (RBAC)**. |
 
 > **Tema Claro / Escuro / Sistema:** por padrão o painel segue automaticamente a preferência do sistema operacional (`prefers-color-scheme`), sem *flash* ao carregar, podendo ser alternado no cabeçalho, na tela de login ou em **Sistema → Aparência**.
 
@@ -47,7 +47,7 @@ cd termux-deck
 bash install.sh
 ```
 
-O instalador é interativo e idempotente (nunca sobrescreve suas configurações ou Cofre já existentes).
+O instalador é interativo, idempotente (nunca sobrescreve suas configurações ou Cofre já existentes) e instala automaticamente `python-cryptography` e `python-pillow` (para miniaturas de fotos rápidas).
 
 ### Instalação automática por flags
 
@@ -75,12 +75,14 @@ bash install.sh -y --port 8080 --rebuild
 
 ---
 
-## Primeiro acesso & configuração
+## Primeiro acesso & comandos CLI
 
 1. Abra o endereço exibido ao final da instalação (ex.: `http://<IP-DO-CELULAR>:8000`).
 2. Na primeira visita, crie o usuário e senha de **administrador**.
-3. **Recuperar ou criar usuários pelo terminal do Termux:**
+3. **Comandos disponíveis diretamente no terminal do Termux (ou via `ssh`):**
    ```bash
+   deck-status                # status do runsv, /api/health, RAM do uvicorn e portas abertas
+   deck-restart               # reinicia o painel de forma segura (via runsv ou manual)
    deck-passwd                # altera senha do admin (alias de s9-deck-passwd)
    deck-passwd --user maria --create
    deck-passwd --user joao --create --admin
@@ -88,6 +90,17 @@ bash install.sh -y --port 8080 --rebuild
 4. **Jellyfin (aba Cinema):** organize sua biblioteca em `~/Downloads/media/filmes` e `~/Downloads/media/series`. Dentro do Debian do Jellyfin, essa pasta é montada em `/media`.
 5. **Transmission (aba Torrents):** use o card de segurança (visível apenas para admin) para ativar senha RPC e/ou restringir a porta `9091` ao loopback (`127.0.0.1`). Quando restrito, o botão **Abrir** do card no Dashboard leva direto para a aba interna **Torrents**.
 6. **Cofre Seguro:** configure uma senha exclusiva na aba **Cofre**. A chave AES-256-GCM fica apenas em RAM durante o desbloqueio e é apagada automaticamente no tempo de auto-trava ou logout.
+7. **Prévias & Cache (Admin):** em **Sistema**, você pode configurar a quantidade de quadros (dinâmica por duração ou fixa de `4–48`), a qualidade/velocidade (`160×120`, `200×150`, `240×180`), o tempo por quadro, o crossfade, o limite do cache (`20–500 MB`), limpar o cache ou **pré-gerar uma pasta inteira** (Servidor ou Cofre A) em segundo plano.
+
+---
+
+## Supervisão e auto-recuperação (`runsv`)
+
+Quando `termux-services` (`runsvdir`) está ativo no aparelho, o `deploy.sh` registra automaticamente o serviço `$PREFIX/var/service/s9-deck`.
+
+- Se o processo do painel morrer (por exemplo, por pressão de memória do Android), o `runsv` o reinicia **automaticamente em ~1 segundo**.
+- Além disso, o backend usa semáforos isolados (máx. 1 prévia multi-quadro por vez, com redução automática para vídeos 4K) para evitar picos de RAM e OOM.
+- Para checar ou reiniciar manualmente: `deck-status` e `deck-restart` (ou `sv status "$PREFIX/var/service/s9-deck"`).
 
 ---
 
@@ -103,7 +116,7 @@ Se você desenvolve no PC/WSL e envia para o Android via SSH:
 S9_SSH_HOST=meu-android ./deploy.sh
 ```
 
-O `deploy.sh` compila o frontend (`frontend/dist`), sincroniza `backend/` e `frontend/dist/` via `rsync`, instala as dependências Python se necessário, reinicia o `uvicorn` e valida `/api/health`.
+O `deploy.sh` compila o frontend (`frontend/dist`), sincroniza `backend/` e `frontend/dist/` via `rsync`, instala `python-pillow` e dependências Python se necessário, configura o serviço `runsv` (`s9-deck`), instala os CLIs (`deck-passwd`, `deck-restart`, `deck-status`), reinicia o painel e valida `/api/health`.
 
 ---
 
@@ -114,16 +127,19 @@ O `deploy.sh` compila o frontend (`frontend/dist`), sincroniza `backend/` e `fro
 ├── backend/
 │   ├── s9_deck/              # API FastAPI (auth, vault, files, downloader, torrents, terminal, logs, telemetry)
 │   ├── requirements.txt      # Dependências Python (pin fastapi==0.115.12 p/ Python 3.14)
+│   ├── deck-restart          # CLI para reiniciar o painel (via runsv ou manual)
+│   ├── deck-status           # CLI de diagnóstico (runsv, health, RSS, portas)
 │   ├── s9-deck-passwd        # CLI de contas e senhas (symlink: deck-passwd)
+│   ├── serve-webapp.py       # Servidor estático leve com COOP/COEP para apps WASM
 │   ├── start-deck.sh         # Daemon de inicialização com rotação de log
 │   └── start-jellyfin.sh     # Wrapper proot-distro para Jellyfin sob demanda
 ├── frontend/
 │   ├── src/
-│   │   ├── components/       # LoginScreen, ServiceCard, LogViewer, LogDrawer, Modals
+│   │   ├── components/       # VideoHoverThumb, LoginScreen, ServiceCard, LogViewer, LogDrawer, Modals
 │   │   ├── lib/              # api.ts, types.ts, format.ts, theme.ts
 │   │   └── views/            # Dashboard, Services, Cinema, Downloader, Torrents, Files, Vault, Terminal, Logs, System
 │   └── index.html            # Bootstrap anti-FOUC do tema (Sistema / Claro / Escuro)
-├── deploy.sh                 # Build local + deploy remoto via rsync/SSH
+├── deploy.sh                 # Build local + deploy remoto via rsync/SSH + setup runsv
 ├── install.sh                # Instalador universal para rodar direto no Termux
 └── README.md
 ```
@@ -133,8 +149,10 @@ O `deploy.sh` compila o frontend (`frontend/dist`), sincroniza `backend/` e `fro
 ## Dicas e solução de problemas
 
 - **Android matando o Termux em segundo plano:** desative a otimização de bateria para o Termux (e Termux:Boot/API) nas configurações do Android. Em Android 12+, considere desabilitar o *Phantom Process Killer* via ADB (`adb shell device_config put activity_manager max_phantom_processes 2147483647`).
-- **Python 3.14 no Termux:** `backend/requirements.txt` já mantém `fastapi==0.115.12` + `pydantic<2` para compatibilidade total, e `python-cryptography` é instalado via `pkg`.
-- **Backup e dados locais:** todas as configurações, credenciais (`chmod 600`), logs e arquivos do Cofre ficam isolados em `~/.s9-deck/` (fora do repositório Git). O diretório pode ser customizado com a variável `S9_DECK_DIR`.
+- **Se o painel não abrir:** rode `deck-status` no Termux (ou `ssh s9 deck-status`) e, se necessário, `deck-restart`.
+- **Vídeos travando ou sem som no navegador:** arquivos `.mkv`/`.avi` com áudio AC3/DTS ou codec HEVC podem usar o botão **Compatível** no Lightbox (remux/transcode ao vivo com barra de seek rápida) ou serem abertos no **Jellyfin** pela aba **Cinema**.
+- **Python 3.14 no Termux:** `backend/requirements.txt` já mantém `fastapi==0.115.12` + `pydantic<2` para compatibilidade total, e `python-cryptography` / `python-pillow` são instalados via `pkg`.
+- **Backup e dados locais:** todas as configurações (`media_settings.json`, `services.json`, `auth.json`, `secrets.json` com `chmod 600`), logs e arquivos do Cofre ficam isolados em `~/.s9-deck/` (fora do repositório Git). O diretório pode ser customizado com a variável `S9_DECK_DIR`.
 - **Atenção ao FTP:** se ativar o servidor FTP (`pyftpdlib`), ele dá acesso de escrita com `-d /`; use somente em redes confiáveis/Tailscale.
 
 ---

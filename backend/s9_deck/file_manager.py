@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import math
 import mimetypes
@@ -17,17 +18,35 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from .config import AUTH_FILE, DECK_DIR, SECRETS_FILE
+from .config import AUTH_FILE, DECK_DIR, SECRETS_FILE, load_media_settings
 
 HOME_DIR = Path.home().resolve()
 MEDIA_ROOT = (HOME_DIR / "Downloads" / "media").resolve()
 VAULT_DIR = (DECK_DIR / "vault").resolve()
 THUMB_CACHE_DIR = (DECK_DIR / "cache" / "thumbs").resolve()
-_THUMB_MAX_CACHE_BYTES = 100 * 1024 * 1024  # 100 MB
+_THUMB_MAX_CACHE_BYTES = 100 * 1024 * 1024  # 100 MB default
+_PREVIEW_PRESETS: Dict[str, Tuple[int, int, int, int]] = {
+    # preset: (tile_w, tile_h, webp_quality, webp_compression_level)
+    "fast": (160, 120, 58, 0),
+    "balanced": (200, 150, 65, 1),
+    "high": (240, 180, 74, 1),
+}
+
+
+def _get_cache_max_bytes() -> int:
+    try:
+        mb = int(load_media_settings().get("cache_max_mb", 100))
+        return max(20, min(500, mb)) * 1024 * 1024
+    except Exception:
+        return _THUMB_MAX_CACHE_BYTES
+
+
 _IMG_THUMB_SEM = threading.Semaphore(3)
 _VID_THUMB_SEM = threading.Semaphore(2)
 _PREVIEW_SEM = threading.Semaphore(1)
 _TRANSCODE_SEM = threading.Semaphore(1)
+_TRANSCODE_LOCK = threading.Lock()
+_ACTIVE_TRANSCODE_PROC: Optional[subprocess.Popen] = None
 MAX_EDIT_BYTES = 1 * 1024 * 1024  # 1 MB
 
 
@@ -366,7 +385,9 @@ def build_etag(path: Path) -> str:
     return f'"{st.st_mtime_ns}-{st.st_size}"'
 
 
-def _prune_thumb_cache(cache_dir: Path = THUMB_CACHE_DIR, max_bytes: int = _THUMB_MAX_CACHE_BYTES) -> None:
+def _prune_thumb_cache(cache_dir: Path = THUMB_CACHE_DIR, max_bytes: Optional[int] = None) -> None:
+    if max_bytes is None:
+        max_bytes = _get_cache_max_bytes()
     try:
         files = []
         total = 0
@@ -487,20 +508,71 @@ def _probe_video_meta(target: Path) -> Tuple[float, int]:
 
 
 _FAST_VIDEO_IN_FLAGS = [
-    "-probesize", "65536",
+    "-probesize", "32768",
     "-analyzeduration", "0",
     "-fflags", "+fastseek+discardcorrupt",
+    "-flags2", "+fast",
     "-skip_loop_filter", "all",
 ]
 
 
+def _apply_exif_orient(img: Any, orient: int) -> Any:
+    from PIL import Image
+    ops = {
+        2: Image.Transpose.FLIP_LEFT_RIGHT,
+        3: Image.Transpose.ROTATE_180,
+        4: Image.Transpose.FLIP_TOP_BOTTOM,
+        5: Image.Transpose.TRANSPOSE,
+        6: Image.Transpose.ROTATE_270,
+        7: Image.Transpose.TRANSVERSE,
+        8: Image.Transpose.ROTATE_90,
+    }
+    op = ops.get(orient)
+    return img.transpose(op) if op is not None else img
+
+
 def _run_pillow_thumb(src: Path, out_tmp: Path, width: int) -> bool:
-    if src.suffix.lower() in (".svg", ".ico", ".gif"):
+    ext = src.suffix.lower()
+    if ext in (".svg", ".ico", ".gif"):
         return False
     try:
         from PIL import Image, ImageOps
     except Exception:
         return False
+
+    # Caminho ultrarrápido para fotos JPEG de câmera: usa thumbnail EXIF embutida (primeiros 64 KB)
+    if ext in (".jpg", ".jpeg"):
+        try:
+            with src.open("rb") as fh:
+                head = fh.read(65536)
+            soi = head.find(b"\xff\xd8\xff", 2)
+            eoi = head.find(b"\xff\xd9", soi + 3) if soi != -1 else -1
+            if soi != -1 and eoi != -1:
+                raw_thumb = head[soi : eoi + 2]
+                if len(raw_thumb) >= 1500:
+                    with Image.open(io.BytesIO(raw_thumb)) as tim:
+                        if max(tim.width, tim.height) >= min(width, 320):
+                            orient = 1
+                            try:
+                                with Image.open(src) as parent:
+                                    orient = int(parent.getexif().get(274, 1))
+                            except Exception:
+                                pass
+                            tim.load()
+                            if orient in (2, 3, 4, 5, 6, 7, 8):
+                                tim = _apply_exif_orient(tim, orient)
+                            if tim.mode != "RGB":
+                                tim = tim.convert("RGB")
+                            if tim.width > width:
+                                new_h = max(2, int(round(tim.height * (width / tim.width))))
+                                tim = tim.resize((width, new_h), Image.Resampling.BILINEAR)
+                            tim.save(out_tmp, format="JPEG", quality=82, optimize=False)
+                            if out_tmp.is_file() and out_tmp.stat().st_size > 0:
+                                return True
+        except Exception:
+            pass
+
+    # Fallback otimizado: draft() + load() + redimensiona ANTES do exif_transpose() (~2x mais rápido)
     try:
         with Image.open(src) as img:
             if img.format == "JPEG":
@@ -508,10 +580,12 @@ def _run_pillow_thumb(src: Path, out_tmp: Path, width: int) -> bool:
                     img.draft("RGB", (width, width))
                 except Exception:
                     pass
+            orient = 1
             try:
-                img = ImageOps.exif_transpose(img)
+                orient = int(img.getexif().get(274, 1))
             except Exception:
                 pass
+            img.load()
             if img.mode in ("RGBA", "LA", "P"):
                 rgba = img.convert("RGBA")
                 bg = Image.new("RGB", rgba.size, (18, 21, 30))
@@ -519,9 +593,14 @@ def _run_pillow_thumb(src: Path, out_tmp: Path, width: int) -> bool:
                 img = bg
             elif img.mode != "RGB":
                 img = img.convert("RGB")
-            if img.width > width:
-                new_h = max(2, int(round(img.height * (width / img.width))))
-                img = img.resize((width, new_h), Image.Resampling.BILINEAR)
+            img.thumbnail((width, width), Image.Resampling.BILINEAR)
+            if orient in (2, 3, 4, 5, 6, 7, 8):
+                img = _apply_exif_orient(img, orient)
+            else:
+                try:
+                    img = ImageOps.exif_transpose(img)
+                except Exception:
+                    pass
             img.save(out_tmp, format="JPEG", quality=82, optimize=False)
         return out_tmp.is_file() and out_tmp.stat().st_size > 0
     except Exception:
@@ -654,12 +733,37 @@ def generate_thumbnail(
     return generate_thumbnail_for_path(target, width=width, cache_dir=THUMB_CACHE_DIR, file_mode=0o600)
 
 
-def _choose_preview_frames(duration: float) -> int:
+def _choose_preview_frames(duration: float, settings: Optional[Dict[str, Any]] = None) -> int:
+    cfg = settings if settings is not None else load_media_settings()
+    if cfg.get("frames_mode") == "fixed":
+        return max(4, min(48, int(cfg.get("fixed_frames", 20))))
+    min_f = max(4, min(48, int(cfg.get("min_frames", 8))))
+    max_f = max(min_f, min(48, int(cfg.get("max_frames", 36))))
     if duration <= 0.0:
-        return 12
+        return max(min_f, min(max_f, 12))
     if duration < 3.0:
-        return max(6, min(10, round(duration * 3.0)))
-    return max(8, min(36, round(6.0 + 4.4 * math.log1p(duration / 5.0))))
+        return max(min(min_f, 6), min(max_f, round(duration * 3.0)))
+    t = min(1.0, math.log1p(duration / 5.0) / math.log1p(7200.0 / 5.0))
+    return max(min_f, min(max_f, round(min_f + (max_f - min_f) * t)))
+
+
+def _resolve_preview_preset(settings: Optional[Dict[str, Any]] = None) -> Tuple[int, int, int, int, str]:
+    cfg = settings if settings is not None else load_media_settings()
+    preset = str(cfg.get("quality_preset", "balanced"))
+    if preset not in _PREVIEW_PRESETS:
+        preset = "balanced"
+    tw, th, wq, wl = _PREVIEW_PRESETS[preset]
+    return (tw, th, wq, wl, preset)
+
+
+def _preview_cfg_sig(cfg: Dict[str, Any]) -> str:
+    return (
+        f"{cfg.get('frames_mode', 'auto')}:"
+        f"{cfg.get('min_frames', 8)}:"
+        f"{cfg.get('max_frames', 36)}:"
+        f"{cfg.get('fixed_frames', 20)}:"
+        f"{cfg.get('quality_preset', 'balanced')}"
+    )
 
 
 def _choose_preview_grid(frames: int, max_cols: int = 6) -> Tuple[int, int]:
@@ -734,6 +838,8 @@ def _run_ffmpeg_video_grid(
     use_webp: bool = True,
     work_dir: Optional[Path] = None,
     max_workers: int = 3,
+    webp_quality: int = 65,
+    webp_level: int = 1,
 ) -> bool:
     frame_count = max(1, int(frames))
     if duration >= 3.0:
@@ -750,7 +856,7 @@ def _run_ffmpeg_video_grid(
         timestamps = [float(i) for i in range(frame_count)]
 
     enc_flags = (
-        ["-c:v", "libwebp", "-quality", "65", "-compression_level", "1"]
+        ["-c:v", "libwebp", "-quality", str(webp_quality), "-compression_level", str(webp_level)]
         if use_webp
         else ["-strict", "unofficial", "-q:v", "6"]
     )
@@ -855,17 +961,23 @@ def generate_video_preview_for_path(
     target: Path,
     cache_dir: Path = THUMB_CACHE_DIR,
     frames: Optional[int] = None,
-    tile_w: int = 200,
-    tile_h: int = 150,
+    tile_w: Optional[int] = None,
+    tile_h: Optional[int] = None,
 ) -> PreviewSprite:
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="Vídeo não encontrado.")
     if target.suffix.lower() not in _VIDEO_EXTS:
         raise HTTPException(status_code=400, detail="Prévia disponível apenas para arquivos de vídeo.")
 
+    cfg = load_media_settings()
+    preset_w, preset_h, webp_q, webp_l, _preset_name = _resolve_preview_preset(cfg)
+    tw = int(tile_w) if tile_w is not None else preset_w
+    th = int(tile_h) if tile_h is not None else preset_h
+    cfg_sig = str(frames) if frames is not None else _preview_cfg_sig(cfg)
+
     st = target.stat()
     key = hashlib.sha256(
-        f"grid2|{target}|{st.st_mtime_ns}|{st.st_size}|{frames or 'auto'}|{tile_w}x{tile_h}".encode("utf-8")
+        f"grid3|{target}|{st.st_mtime_ns}|{st.st_size}|{cfg_sig}|{tw}x{th}".encode("utf-8")
     ).hexdigest()[:20]
 
     # Cache hit sem adquirir semáforo nem executar ffprobe
@@ -888,7 +1000,7 @@ def generate_video_preview_for_path(
 
         cache_dir.mkdir(parents=True, exist_ok=True)
         duration, max_dim = _probe_video_meta(target)
-        frame_count = frames if frames is not None else _choose_preview_frames(duration)
+        frame_count = frames if frames is not None else _choose_preview_frames(duration, settings=cfg)
         # Vídeos 4K usam menos decoders paralelos para evitar OOM no Android
         if max_dim > 2000:
             max_cols, workers = 4, 2
@@ -909,11 +1021,13 @@ def generate_video_preview_for_path(
             frames=frame_count,
             cols=cols,
             rows=rows,
-            tile_w=tile_w,
-            tile_h=tile_h,
+            tile_w=tw,
+            tile_h=th,
             use_webp=use_webp,
             work_dir=cache_dir,
             max_workers=workers,
+            webp_quality=webp_q,
+            webp_level=webp_l,
         )
         if ok:
             final_path = cache_dir / f"{key}.{frame_count}x{cols}x{rows}.{ext}"
@@ -928,7 +1042,7 @@ def generate_video_preview_for_path(
             fd_j, tmp_jpg_name = tempfile.mkstemp(prefix=".stripfb.", suffix=".jpg", dir=str(cache_dir))
             os.close(fd_j)
             tmp_jpg_path = Path(tmp_jpg_name)
-            if not _run_ffmpeg_thumb(target, tmp_jpg_path, tile_w, is_video=True, duration=duration, file_size=st.st_size):
+            if not _run_ffmpeg_thumb(target, tmp_jpg_path, tw, is_video=True, duration=duration, file_size=st.st_size):
                 raise HTTPException(status_code=404, detail="Não foi possível gerar prévia do vídeo.")
             final_path = cache_dir / f".fb_{key}.jpg"
             os.chmod(tmp_jpg_path, 0o600)
@@ -1002,7 +1116,7 @@ def get_media_cache_stats(
         "thumbs_count": t_cnt + vt_cnt,
         "previews_count": p_cnt + vp_cnt,
         "total_bytes": main_bytes + v_bytes,
-        "max_bytes": _THUMB_MAX_CACHE_BYTES,
+        "max_bytes": _get_cache_max_bytes(),
         "vault_files_count": vf_cnt,
         "vault_bytes": v_bytes,
     }
@@ -1083,13 +1197,17 @@ def has_cached_thumbnail(
 def has_cached_video_preview(
     target: Path,
     cache_dir: Path = THUMB_CACHE_DIR,
-    tile_w: int = 200,
-    tile_h: int = 150,
+    tile_w: Optional[int] = None,
+    tile_h: Optional[int] = None,
 ) -> bool:
     try:
+        cfg = load_media_settings()
+        preset_w, preset_h, _wq, _wl, _pn = _resolve_preview_preset(cfg)
+        tw = int(tile_w) if tile_w is not None else preset_w
+        th = int(tile_h) if tile_h is not None else preset_h
         st = target.stat()
         key = hashlib.sha256(
-            f"grid2|{target}|{st.st_mtime_ns}|{st.st_size}|auto|{tile_w}x{tile_h}".encode("utf-8")
+            f"grid3|{target}|{st.st_mtime_ns}|{st.st_size}|{_preview_cfg_sig(cfg)}|{tw}x{th}".encode("utf-8")
         ).hexdigest()[:20]
         return _lookup_preview_cache(cache_dir, key) is not None
     except OSError:
@@ -1223,7 +1341,8 @@ def start_media_cache_prewarm(
                 _PREWARM_STATE["total"] = len(files)
                 _PREWARM_STATE["current_file"] = None
 
-            cap_stop = int(_THUMB_MAX_CACHE_BYTES * 0.95)
+            max_bytes = _get_cache_max_bytes()
+            cap_stop = int(max_bytes * 0.95)
             for fp in files:
                 with _PREWARM_LOCK:
                     if _PREWARM_STATE["cancel_requested"]:
@@ -1233,7 +1352,7 @@ def start_media_cache_prewarm(
 
                 if _scan_cache_dir(cache_dir)[3] >= cap_stop:
                     with _PREWARM_LOCK:
-                        _PREWARM_STATE["last_error"] = "Limite do cache (100 MB) atingido."
+                        _PREWARM_STATE["last_error"] = f"Limite do cache ({max_bytes // (1024 * 1024)} MB) atingido."
                     break
 
                 ext = fp.suffix.lower()
@@ -1312,26 +1431,122 @@ def _probe_video_codec(target: Path) -> str:
     return ""
 
 
+def get_video_info(
+    path_str: str,
+    scope: str = "full",
+    custom_root: Optional[str] = None,
+) -> Dict[str, Any]:
+    target = resolve_download_path(path_str, scope=scope, custom_root=custom_root)
+    size = target.stat().st_size
+    ext = target.suffix.lower()
+    duration = 0.0
+    width = 0
+    height = 0
+    video_codec = ""
+    audio_codec = ""
+    if shutil.which("ffprobe"):
+        try:
+            res = subprocess.run(
+                [
+                    "ffprobe",
+                    "-v", "error",
+                    "-analyzeduration", "200000",
+                    "-probesize", "500000",
+                    "-show_entries", "stream=codec_type,codec_name,width,height:format=duration",
+                    "-of", "json",
+                    str(target),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                data = json.loads(res.stdout)
+                raw_dur = (data.get("format") or {}).get("duration")
+                if raw_dur is not None:
+                    try:
+                        duration = max(0.0, float(raw_dur))
+                    except (TypeError, ValueError):
+                        pass
+                for s in data.get("streams") or []:
+                    ctype = (s.get("codec_type") or "").lower()
+                    if ctype == "video" and not video_codec:
+                        video_codec = (s.get("codec_name") or "").lower()
+                        width = int(s.get("width") or 0)
+                        height = int(s.get("height") or 0)
+                    elif ctype == "audio" and not audio_codec:
+                        audio_codec = (s.get("codec_name") or "").lower()
+        except Exception:
+            pass
+    needs_compat = (
+        ext in (".mkv", ".avi")
+        or (bool(video_codec) and video_codec not in ("h264", "vp8", "vp9", "av1"))
+        or (bool(audio_codec) and audio_codec not in ("", "aac", "mp3", "opus", "vorbis"))
+    )
+    return {
+        "duration": duration,
+        "width": width,
+        "height": height,
+        "video_codec": video_codec,
+        "audio_codec": audio_codec,
+        "size": size,
+        "needs_compat": needs_compat,
+    }
+
+
+def _kill_proc_quietly(proc: Optional[subprocess.Popen]) -> None:
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=1.5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=1.0)
+    except Exception:
+        pass
+    try:
+        if proc.stdout:
+            proc.stdout.close()
+    except Exception:
+        pass
+
+
 def stream_compat_video(
     path_str: str,
     start: float = 0.0,
     scope: str = "full",
     custom_root: Optional[str] = None,
 ) -> StreamingResponse:
+    global _ACTIVE_TRANSCODE_PROC
     if not shutil.which("ffmpeg"):
         raise HTTPException(status_code=503, detail="ffmpeg não está instalado no servidor.")
     target = resolve_download_path(path_str, scope=scope, custom_root=custom_root)
-    if not _TRANSCODE_SEM.acquire(timeout=2.0):
+
+    # Cancela seek/stream anterior imediatamente para nunca retornar 429 ao pular minutos
+    with _TRANSCODE_LOCK:
+        old_proc = _ACTIVE_TRANSCODE_PROC
+        _ACTIVE_TRANSCODE_PROC = None
+    _kill_proc_quietly(old_proc)
+
+    if not _TRANSCODE_SEM.acquire(timeout=3.0):
         raise HTTPException(
             status_code=429,
-            detail="Já existe uma conversão de vídeo ao vivo em andamento. Feche o vídeo anterior primeiro.",
+            detail="Já existe uma conversão de vídeo ao vivo em andamento. Tente novamente em instantes.",
         )
 
+    proc: Optional[subprocess.Popen] = None
     try:
         vcodec = _probe_video_codec(target)
-        cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error"]
+        cmd = [
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-fflags", "+fastseek+genpts",
+        ]
         if start and start > 0:
-            cmd += ["-ss", f"{max(0.0, float(start)):.2f}"]
+            cmd += ["-noaccurate_seek", "-ss", f"{max(0.0, float(start)):.2f}"]
         cmd += ["-i", str(target)]
         if vcodec == "h264":
             # Remux quase sem custo de CPU (converte apenas o áudio para AAC)
@@ -1348,7 +1563,11 @@ def stream_compat_video(
             "-c:a", "aac",
             "-b:a", "128k",
             "-ac", "2",
+            "-threads", "4",
+            "-avoid_negative_ts", "make_zero",
+            "-max_muxing_queue_size", "1024",
             "-movflags", "frag_keyframe+empty_moov+faststart",
+            "-flush_packets", "1",
             "-f", "mp4",
             "pipe:1",
         ]
@@ -1356,36 +1575,28 @@ def stream_compat_video(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            bufsize=64 * 1024,
+            bufsize=128 * 1024,
         )
+        with _TRANSCODE_LOCK:
+            _ACTIVE_TRANSCODE_PROC = proc
     except Exception:
         _TRANSCODE_SEM.release()
         raise
 
     def _gen() -> Iterator[bytes]:
+        global _ACTIVE_TRANSCODE_PROC
         try:
-            assert proc.stdout is not None
+            assert proc is not None and proc.stdout is not None
             while True:
-                chunk = proc.stdout.read(64 * 1024)
+                chunk = proc.stdout.read(128 * 1024)
                 if not chunk:
                     break
                 yield chunk
         finally:
-            try:
-                if proc.poll() is None:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=2.0)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait(timeout=1.0)
-            except Exception:
-                pass
-            try:
-                if proc.stdout:
-                    proc.stdout.close()
-            except Exception:
-                pass
+            with _TRANSCODE_LOCK:
+                if _ACTIVE_TRANSCODE_PROC is proc:
+                    _ACTIVE_TRANSCODE_PROC = None
+            _kill_proc_quietly(proc)
             _TRANSCODE_SEM.release()
 
     return StreamingResponse(

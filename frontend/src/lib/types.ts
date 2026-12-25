@@ -372,3 +372,24 @@ export interface CachePrewarmStatus {
   finished_at: number | null;
   last_error: string | null;
 }
+
+export interface MediaSettings {
+  frames_mode: 'auto' | 'fixed';
+  min_frames: number;
+  max_frames: number;
+  fixed_frames: number;
+  frame_duration_ms: number;
+  quality_preset: 'fast' | 'balanced' | 'high';
+  crossfade: boolean;
+  cache_max_mb: number;
+}
+
+export interface VideoInfo {
+  duration: number;
+  width: number;
+  height: number;
+  video_codec: string;
+  audio_codec: string;
+  size: number;
+  needs_compat: boolean;
+}

@@ -1,5 +1,6 @@
 import { KeyboardEvent, MouseEvent, ReactNode, TouchEvent, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Loader2, Play, Square } from 'lucide-react';
+import type { MediaSettings } from '../lib/types';
 
 interface Props {
   posterUrl: string;
@@ -24,6 +25,44 @@ const _HOVER_INTENT_MS = 100;
 
 const _previewCache = new Map<string, PreviewAsset>();
 const _failedUrls = new Set<string>();
+
+// Preferências globais de reprodução (carregadas uma vez de /api/system/media-settings)
+let _playbackSettings: { frame_duration_ms: number; crossfade: boolean } = {
+  frame_duration_ms: 0,
+  crossfade: true,
+};
+let _playbackSettingsLoaded = false;
+let _playbackSettingsPromise: Promise<void> | null = null;
+
+export function applyMediaPlaybackSettings(settings: Partial<MediaSettings>) {
+  _playbackSettings = {
+    frame_duration_ms:
+      typeof settings.frame_duration_ms === 'number'
+        ? settings.frame_duration_ms
+        : _playbackSettings.frame_duration_ms,
+    crossfade:
+      typeof settings.crossfade === 'boolean'
+        ? settings.crossfade
+        : _playbackSettings.crossfade,
+  };
+  _playbackSettingsLoaded = true;
+}
+
+function _ensurePlaybackSettings() {
+  if (_playbackSettingsLoaded || _playbackSettingsPromise) return;
+  _playbackSettingsPromise = fetch('/api/system/media-settings', { credentials: 'same-origin' })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data) => {
+      if (data && typeof data === 'object') {
+        applyMediaPlaybackSettings(data as Partial<MediaSettings>);
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      _playbackSettingsLoaded = true;
+      _playbackSettingsPromise = null;
+    });
+}
 
 // Coordenador global: apenas 1 prévia ativa e 1 requisição em andamento por vez
 let _activeId: string | null = null;
@@ -249,6 +288,7 @@ export function VideoHoverThumb({
   }, [instanceId, clearHoverTimer, clearTouchTimer]);
 
   const startPreview = useCallback(() => {
+    _ensurePlaybackSettings();
     if (_failedUrls.has(previewUrl)) {
       setStripFailed(true);
       setLoadingStrip(false);
@@ -344,7 +384,11 @@ export function VideoHoverThumb({
       return () => clearTimeout(stopTimer);
     }
 
-    const intervalMs = Math.max(280, Math.min(420, Math.round(9800 / effectiveFrames)));
+    const customDur = _playbackSettings.frame_duration_ms;
+    const intervalMs =
+      customDur > 0
+        ? Math.max(120, Math.min(1000, customDur))
+        : Math.max(280, Math.min(420, Math.round(9800 / effectiveFrames)));
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     setFrame(0);
@@ -470,20 +514,28 @@ export function VideoHoverThumb({
       onClick={handleContainerClick}
     >
       {showStrip && asset ? (
-        <div aria-label={alt} className="relative h-full w-full overflow-hidden bg-black">
+        _playbackSettings.crossfade ? (
+          <div aria-label={alt} className="relative h-full w-full overflow-hidden bg-black">
+            <div
+              className={`absolute inset-0 bg-no-repeat transition-opacity duration-150 ease-out will-change-[opacity] ${
+                activeLayer === 0 ? 'opacity-100' : 'opacity-0'
+              }`}
+              style={_spriteStyle(asset.objectUrl, layerFrames[0], cols, rows)}
+            />
+            <div
+              className={`absolute inset-0 bg-no-repeat transition-opacity duration-150 ease-out will-change-[opacity] ${
+                activeLayer === 1 ? 'opacity-100' : 'opacity-0'
+              }`}
+              style={_spriteStyle(asset.objectUrl, layerFrames[1], cols, rows)}
+            />
+          </div>
+        ) : (
           <div
-            className={`absolute inset-0 bg-no-repeat transition-opacity duration-150 ease-out will-change-[opacity] ${
-              activeLayer === 0 ? 'opacity-100' : 'opacity-0'
-            }`}
-            style={_spriteStyle(asset.objectUrl, layerFrames[0], cols, rows)}
+            aria-label={alt}
+            className="h-full w-full bg-no-repeat bg-black"
+            style={_spriteStyle(asset.objectUrl, frame, cols, rows)}
           />
-          <div
-            className={`absolute inset-0 bg-no-repeat transition-opacity duration-150 ease-out will-change-[opacity] ${
-              activeLayer === 1 ? 'opacity-100' : 'opacity-0'
-            }`}
-            style={_spriteStyle(asset.objectUrl, layerFrames[1], cols, rows)}
-          />
-        </div>
+        )
       ) : !posterFailed ? (
         <img
           src={posterUrl}

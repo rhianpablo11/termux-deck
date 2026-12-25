@@ -10,6 +10,7 @@ import type {
   FileListResponse,
   LogSource,
   MediaCacheStats,
+  MediaSettings,
   ServiceDiscoveryResult,
   ServiceFormPayload,
   ServiceItem,
@@ -21,6 +22,7 @@ import type {
   UserPermissions,
   VaultEncryptedEntry,
   VaultStatus,
+  VideoInfo,
 } from './types';
 
 export class ApiError extends Error {
@@ -241,6 +243,8 @@ export const api = {
     `/api/files/video-preview?path=${encodeURIComponent(path)}&v=4`,
   compatVideoUrl: (path: string, start = 0) =>
     `/api/files/stream-compat?path=${encodeURIComponent(path)}${start > 0 ? `&start=${start}` : ''}`,
+  getVideoInfo: (path: string) =>
+    request<VideoInfo>(`/api/files/video-info?path=${encodeURIComponent(path)}`),
   uploadFileWithProgress: (
     dir: string,
     file: File,
@@ -522,5 +526,11 @@ export const api = {
   cancelCachePrewarm: () =>
     request<CachePrewarmStatus>('/api/system/cache/prewarm/cancel', {
       method: 'POST',
+    }),
+  getMediaSettings: () => request<MediaSettings>('/api/system/media-settings'),
+  updateMediaSettings: (body: Partial<MediaSettings>) =>
+    request<MediaSettings>('/api/system/media-settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
     }),
 };
