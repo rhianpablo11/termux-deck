@@ -1,4 +1,5 @@
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -178,11 +179,28 @@ def _user_files_access(user: Dict[str, Any]):
     return scope, custom_root
 
 
+def _user_vault_unlocked(user: Dict[str, Any]) -> bool:
+    return has_permission(user, "vault") and bool(
+        vault.get_status(user["username"]).get("unlocked")
+    )
+
+
+def _auto_encrypt_worker() -> None:
+    while True:
+        time.sleep(15)
+        try:
+            if torrents.has_pending_auto_encrypt():
+                torrents.process_auto_encrypt_queue()
+        except Exception:
+            pass
+
+
 @app.on_event("startup")
 def on_startup() -> None:
     ensure_dirs()
     append_log_line("s9-deck", f"[s9-deck] S9 Deck v{__version__} iniciado")
     process_manager.run_autostart()
+    threading.Thread(target=_auto_encrypt_worker, daemon=True).start()
 
 
 @app.get("/api/health")
@@ -648,9 +666,11 @@ def downloader_probe(body: DownloadProbeRequest) -> Dict[str, Any]:
     return probe_url(body.url, allow_playlist=body.allow_playlist)
 
 
-@app.get("/api/downloader/jobs", dependencies=[Depends(require_permission("downloader"))])
-def downloader_list_jobs() -> List[Dict[str, Any]]:
-    return download_manager.list_jobs()
+@app.get("/api/downloader/jobs")
+def downloader_list_jobs(
+    user: Dict[str, Any] = Depends(require_permission("downloader")),
+) -> List[Dict[str, Any]]:
+    return download_manager.list_jobs(include_vault=_user_vault_unlocked(user))
 
 
 @app.post("/api/downloader/jobs")
@@ -660,12 +680,31 @@ def downloader_create_job(
 ) -> Dict[str, Any]:
     data = body.dict()
     vault_mode = data.get("vault_mode") or "none"
+    if vault_mode != "open" and data.get("vault_auto_encrypt"):
+        raise HTTPException(
+            status_code=400,
+            detail="A transferência automática para AES-256 só está disponível ao baixar no Cofre (Opção A).",
+        )
     vault_key: Optional[bytes] = None
     if vault_mode in ("open", "encrypted"):
         if not has_permission(user, "vault"):
             raise HTTPException(status_code=403, detail="Você não tem permissão para acessar o Cofre.")
         vault_key = vault.require_unlocked_key(user["username"])
     else:
+        dest_raw = data.get("destination")
+        if dest_raw and str(dest_raw).strip():
+            try:
+                cand = Path(str(dest_raw).strip()).expanduser().resolve()
+                vdir = vault.VAULT_DIR.resolve()
+                if cand == vdir or vdir in cand.parents:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Para baixar direto no Cofre, selecione a opção Cofre.",
+                    )
+            except HTTPException:
+                raise
+            except OSError:
+                pass
         scope, root = _user_files_access(user)
         if scope != "full":
             resolved = _resolve_path(data.get("destination"), scope=scope, custom_root=root)
@@ -673,19 +712,31 @@ def downloader_create_job(
     return download_manager.create_job(data, vault_key=vault_key)
 
 
-@app.post("/api/downloader/jobs/{job_id}/cancel", dependencies=[Depends(require_permission("downloader"))])
-def downloader_cancel_job(job_id: str) -> Dict[str, Any]:
+@app.post("/api/downloader/jobs/{job_id}/cancel")
+def downloader_cancel_job(
+    job_id: str,
+    user: Dict[str, Any] = Depends(require_permission("downloader")),
+) -> Dict[str, Any]:
+    if download_manager.is_job_in_vault(job_id) and not _user_vault_unlocked(user):
+        raise HTTPException(status_code=404, detail="Download não encontrado.")
     return download_manager.cancel_job(job_id)
 
 
-@app.delete("/api/downloader/jobs/{job_id}", dependencies=[Depends(require_permission("downloader"))])
-def downloader_delete_job(job_id: str) -> Dict[str, Any]:
+@app.delete("/api/downloader/jobs/{job_id}")
+def downloader_delete_job(
+    job_id: str,
+    user: Dict[str, Any] = Depends(require_permission("downloader")),
+) -> Dict[str, Any]:
+    if download_manager.is_job_in_vault(job_id) and not _user_vault_unlocked(user):
+        raise HTTPException(status_code=404, detail="Download não encontrado.")
     return download_manager.delete_job(job_id)
 
 
-@app.delete("/api/downloader/jobs", dependencies=[Depends(require_permission("downloader"))])
-def downloader_clear_history() -> Dict[str, Any]:
-    return download_manager.clear_history()
+@app.delete("/api/downloader/jobs")
+def downloader_clear_history(
+    user: Dict[str, Any] = Depends(require_permission("downloader")),
+) -> Dict[str, Any]:
+    return download_manager.clear_history(include_vault=_user_vault_unlocked(user))
 
 
 @app.post("/api/downloader/update-engine", dependencies=[Depends(require_permission("downloader"))])
@@ -761,7 +812,10 @@ def api_torrents_add(
         to_vault=body.to_vault,
         vault_subpath=body.vault_subpath,
     )
-    return torrents.add_torrent_url(body.url, ddir)
+    res = torrents.add_torrent_url(body.url, ddir)
+    if body.to_vault and body.auto_encrypt:
+        torrents.register_auto_encrypt(res, user["username"])
+    return res
 
 
 @app.post("/api/torrents/upload")
@@ -770,6 +824,7 @@ async def api_torrents_upload(
     download_dir: Optional[str] = Query(default=None),
     to_vault: bool = Query(default=False),
     vault_subpath: str = Query(default=""),
+    auto_encrypt: bool = Query(default=False),
     user: Dict[str, Any] = Depends(require_permission("torrents")),
 ) -> Dict[str, Any]:
     ddir = _resolve_torrent_download_dir(
@@ -779,7 +834,10 @@ async def api_torrents_upload(
         vault_subpath=vault_subpath,
     )
     raw = await request.body()
-    return torrents.add_torrent_bytes(raw, ddir)
+    res = torrents.add_torrent_bytes(raw, ddir)
+    if to_vault and auto_encrypt:
+        torrents.register_auto_encrypt(res, user["username"])
+    return res
 
 
 @app.post("/api/torrents/{torrent_id}/action")
@@ -834,7 +892,9 @@ def api_vault_unlock(
     body: VaultUnlockRequest,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    return vault.unlock_vault(user["username"], body.password)
+    st = vault.unlock_vault(user["username"], body.password)
+    torrents.trigger_auto_encrypt_async()
+    return st
 
 
 @app.post("/api/vault/lock")

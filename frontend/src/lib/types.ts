@@ -35,6 +35,7 @@ export interface UserAccount {
 
 export interface TelemetryData {
   timestamp: number;
+  app_version?: string;
   device: {
     model: string;
     android_version: string;
@@ -258,6 +259,8 @@ export interface DownloadJob {
   quality: string;
   destination: string;
   in_vault?: 'open' | 'encrypted' | null;
+  vault_auto_encrypt?: boolean;
+  auto_encrypted?: boolean;
   allow_playlist: boolean;
   subtitles: boolean;
   status: 'queued' | 'downloading' | 'processing' | 'done' | 'error' | 'canceled';
@@ -306,6 +309,7 @@ export interface TorrentItem {
   uploaded: number;
   download_dir: string;
   in_vault?: boolean;
+  auto_encrypt?: boolean;
   error?: string | null;
   peers_connected: number;
   peers_sending: number;

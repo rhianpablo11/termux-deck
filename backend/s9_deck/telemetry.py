@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import psutil
 
+from . import __version__
+
 _BATTERY_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
 _NETWORK_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
 _DOWNLOADS_CACHE: Dict[str, Any] = {"ts": 0.0, "bytes": None, "refreshing": False}
@@ -287,6 +289,7 @@ def collect_telemetry() -> Dict[str, Any]:
 
         data = {
             "timestamp": int(time.time()),
+            "app_version": __version__,
             "device": device,
             "cpu": {
                 "percent": cpu_pct,

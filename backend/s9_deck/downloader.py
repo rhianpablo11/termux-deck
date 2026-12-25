@@ -815,9 +815,16 @@ class DownloadManager:
                 return j
         return None
 
-    def list_jobs(self) -> List[Dict[str, Any]]:
+    def list_jobs(self, include_vault: bool = True) -> List[Dict[str, Any]]:
         with self._lock:
-            return [dict(j) for j in self._jobs]
+            if include_vault:
+                return [dict(j) for j in self._jobs]
+            return [dict(j) for j in self._jobs if not j.get("in_vault")]
+
+    def is_job_in_vault(self, job_id: str) -> bool:
+        with self._lock:
+            j = self._find_locked(job_id)
+            return bool(j and j.get("in_vault"))
 
     @staticmethod
     def _file_chunks(path: Path, chunk_size: int = 256 * 1024):
@@ -865,6 +872,7 @@ class DownloadManager:
         job_id = uuid.uuid4().hex[:12]
         in_vault: Optional[str] = None
         disk_dest: Path
+        auto_encrypt = vault_mode == "open" and bool(payload.get("vault_auto_encrypt"))
 
         if vault_mode == "open":
             from . import vault as vault_mod
@@ -898,6 +906,8 @@ class DownloadManager:
             "quality": quality,
             "destination": display_dest,
             "in_vault": in_vault,
+            "vault_auto_encrypt": auto_encrypt,
+            "auto_encrypted": False,
             "allow_playlist": bool(payload.get("allow_playlist", False)),
             "subtitles": bool(payload.get("subtitles", False)),
             "referer": payload.get("referer"),
@@ -914,7 +924,7 @@ class DownloadManager:
 
         with self._lock:
             self._disk_dests[job_id] = disk_dest
-            if vault_mode == "encrypted" and vault_key is not None:
+            if (vault_mode == "encrypted" or auto_encrypt) and vault_key is not None:
                 self._vault_keys[job_id] = vault_key
             self._jobs.insert(0, job)
             self._save_locked()
@@ -1031,6 +1041,7 @@ class DownloadManager:
             cmd = self._build_yt_dlp_cmd(job, dest_dir)
 
         last_err_lines: List[str] = []
+        downloaded_files: List[Path] = []
         last_save = 0.0
         proc: Optional[subprocess.Popen] = None
         try:
@@ -1072,13 +1083,16 @@ class DownloadManager:
                 m_file = _FILE_RE.match(line)
                 if m_file:
                     fp = m_file.group(1).strip()
+                    p_obj = Path(fp)
+                    if p_obj not in downloaded_files:
+                        downloaded_files.append(p_obj)
                     with self._lock:
                         j = self._find_locked(job_id)
                         if j:
                             if not in_vault:
                                 j["filepath"] = fp
                             if not j.get("title") or j["title"] == j["url"]:
-                                j["title"] = Path(fp).name
+                                j["title"] = p_obj.name
                             if os.path.isfile(fp):
                                 j["size"] = _format_bytes(os.path.getsize(fp))
                     continue
@@ -1130,6 +1144,61 @@ class DownloadManager:
                         self._save_locked()
                 return
 
+            if job_id not in self._canceled and rc == 0 and in_vault == "open":
+                with self._lock:
+                    j = self._find_locked(job_id)
+                    wants_auto_enc = bool(j and j.get("vault_auto_encrypt"))
+                if wants_auto_enc:
+                    from . import vault as vault_mod
+
+                    with self._lock:
+                        j = self._find_locked(job_id)
+                        if j:
+                            j["status"] = "processing"
+                            j["progress"] = 100.0
+                            j["speed"] = None
+                            j["eta"] = None
+                            self._save_locked()
+                    key_use = vault_key or vault_mod.get_active_key_passive()
+                    try:
+                        enc_names: List[str] = []
+                        if key_use is None:
+                            raise RuntimeError("Chave do Cofre indisponível em memória.")
+                        existing = [p for p in downloaded_files if p.is_file()]
+                        if not existing:
+                            raise RuntimeError("Arquivo baixado não encontrado para criptografar.")
+                        for fp_item in existing:
+                            enc_names.extend(vault_mod.encrypt_path_tree(fp_item, key_use, delete_original=True))
+                        with self._lock:
+                            self._procs.pop(job_id, None)
+                            j = self._find_locked(job_id)
+                            if j:
+                                j["status"] = "done"
+                                j["progress"] = 100.0
+                                j["filepath"] = None
+                                j["in_vault"] = "encrypted"
+                                j["auto_encrypted"] = True
+                                j["destination"] = "Cofre (AES-256) ← auto"
+                                if len(enc_names) == 1:
+                                    j["title"] = enc_names[0]
+                                elif len(enc_names) > 1:
+                                    j["title"] = f"{enc_names[0]} (+{len(enc_names) - 1} arquivos)"
+                                j["finished_at"] = int(time.time())
+                                self._save_locked()
+                        return
+                    except Exception as exc:
+                        with self._lock:
+                            self._procs.pop(job_id, None)
+                            j = self._find_locked(job_id)
+                            if j:
+                                j["status"] = "done"
+                                j["progress"] = 100.0
+                                j["filepath"] = None
+                                j["error"] = f"Baixado na Opção A, mas não foi possível mover para AES-256: {exc}"[:300]
+                                j["finished_at"] = int(time.time())
+                                self._save_locked()
+                        return
+
             with self._lock:
                 self._procs.pop(job_id, None)
                 j = self._find_locked(job_id)
@@ -1151,6 +1220,61 @@ class DownloadManager:
                 j["finished_at"] = int(time.time())
                 self._save_locked()
         except Exception as exc:
+            if job_id not in self._canceled and rc == 0 and in_vault == "open":
+                with self._lock:
+                    j = self._find_locked(job_id)
+                    wants_auto_enc = bool(j and j.get("vault_auto_encrypt"))
+                if wants_auto_enc:
+                    from . import vault as vault_mod
+
+                    with self._lock:
+                        j = self._find_locked(job_id)
+                        if j:
+                            j["status"] = "processing"
+                            j["progress"] = 100.0
+                            j["speed"] = None
+                            j["eta"] = None
+                            self._save_locked()
+                    key_use = vault_key or vault_mod.get_active_key_passive()
+                    try:
+                        enc_names: List[str] = []
+                        if key_use is None:
+                            raise RuntimeError("Chave do Cofre indisponível em memória.")
+                        existing = [p for p in downloaded_files if p.is_file()]
+                        if not existing:
+                            raise RuntimeError("Arquivo baixado não encontrado para criptografar.")
+                        for fp_item in existing:
+                            enc_names.extend(vault_mod.encrypt_path_tree(fp_item, key_use, delete_original=True))
+                        with self._lock:
+                            self._procs.pop(job_id, None)
+                            j = self._find_locked(job_id)
+                            if j:
+                                j["status"] = "done"
+                                j["progress"] = 100.0
+                                j["filepath"] = None
+                                j["in_vault"] = "encrypted"
+                                j["auto_encrypted"] = True
+                                j["destination"] = "Cofre (AES-256) ← auto"
+                                if len(enc_names) == 1:
+                                    j["title"] = enc_names[0]
+                                elif len(enc_names) > 1:
+                                    j["title"] = f"{enc_names[0]} (+{len(enc_names) - 1} arquivos)"
+                                j["finished_at"] = int(time.time())
+                                self._save_locked()
+                        return
+                    except Exception as exc:
+                        with self._lock:
+                            self._procs.pop(job_id, None)
+                            j = self._find_locked(job_id)
+                            if j:
+                                j["status"] = "done"
+                                j["progress"] = 100.0
+                                j["filepath"] = None
+                                j["error"] = f"Baixado na Opção A, mas não foi possível mover para AES-256: {exc}"[:300]
+                                j["finished_at"] = int(time.time())
+                                self._save_locked()
+                        return
+
             with self._lock:
                 self._procs.pop(job_id, None)
                 j = self._find_locked(job_id)
@@ -1230,6 +1354,57 @@ class DownloadManager:
                     if vault_key is None:
                         raise RuntimeError("Chave do Cofre indisponível em memória.")
                     self._encrypt_dir_into_vault(job_id, dest_dir, vault_key)
+                elif in_vault == "open":
+                    with self._lock:
+                        j = self._find_locked(job_id)
+                        wants_auto_enc = bool(j and j.get("vault_auto_encrypt"))
+                    if wants_auto_enc:
+                        from . import vault as vault_mod
+
+                        with self._lock:
+                            j = self._find_locked(job_id)
+                            if j:
+                                j["status"] = "processing"
+                                j["progress"] = 100.0
+                                j["speed"] = None
+                                j["eta"] = None
+                                self._save_locked()
+                        key_use = vault_key or vault_mod.get_active_key_passive()
+                        try:
+                            if key_use is None:
+                                raise RuntimeError("Chave do Cofre indisponível em memória.")
+                            vault_mod.encrypt_path_tree(final_path, key_use, delete_original=True)
+                            with self._lock:
+                                j = self._find_locked(job_id)
+                                if j:
+                                    j["status"] = "done"
+                                    j["progress"] = 100.0
+                                    j["speed"] = None
+                                    j["eta"] = None
+                                    j["size"] = _format_bytes(downloaded)
+                                    j["filepath"] = None
+                                    j["in_vault"] = "encrypted"
+                                    j["auto_encrypted"] = True
+                                    j["destination"] = "Cofre (AES-256) ← auto"
+                                    j["title"] = final_path.name
+                                    j["finished_at"] = int(time.time())
+                                    self._save_locked()
+                            return
+                        except Exception as exc:
+                            with self._lock:
+                                j = self._find_locked(job_id)
+                                if j:
+                                    j["status"] = "done"
+                                    j["progress"] = 100.0
+                                    j["speed"] = None
+                                    j["eta"] = None
+                                    j["size"] = _format_bytes(downloaded)
+                                    j["filepath"] = None
+                                    j["title"] = final_path.name
+                                    j["error"] = f"Baixado na Opção A, mas não foi possível mover para AES-256: {exc}"[:300]
+                                    j["finished_at"] = int(time.time())
+                                    self._save_locked()
+                            return
 
                 with self._lock:
                     j = self._find_locked(job_id)
@@ -1300,11 +1475,14 @@ class DownloadManager:
             self._save_locked()
         return {"deleted": True, "id": job_id}
 
-    def clear_history(self) -> Dict[str, Any]:
+    def clear_history(self, include_vault: bool = True) -> Dict[str, Any]:
         with self._lock:
             before = len(self._jobs)
             self._jobs = [
-                j for j in self._jobs if j.get("status") in ("queued", "downloading", "processing")
+                j
+                for j in self._jobs
+                if j.get("status") in ("queued", "downloading", "processing")
+                or (not include_vault and j.get("in_vault"))
             ]
             removed = before - len(self._jobs)
             self._save_locked()

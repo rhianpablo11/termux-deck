@@ -5,6 +5,7 @@ import {
   Download,
   Film,
   FolderOpen,
+  HelpCircle,
   LayoutDashboard,
   Loader2,
   Lock,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react';
 import { LogDrawer } from './components/LogDrawer';
 import { LoginScreen } from './components/LoginScreen';
+import { WelcomeGuideModal } from './components/WelcomeGuideModal';
 import { api, ApiError } from './lib/api';
 import { useTheme } from './lib/theme';
 import type {
@@ -97,6 +99,9 @@ export default function App() {
   const [logDrawerId, setLogDrawerId] = useState<string | null>(null);
   const [filesInitialPath, setFilesInitialPath] = useState<string | null>(null);
   const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [appVersion, setAppVersion] = useState<string>('1.5.0');
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [guideMode, setGuideMode] = useState<'tour' | 'manual'>('tour');
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [online, setOnline] = useState(true);
   const [pageVisible, setPageVisible] = useState(() =>
@@ -206,7 +211,49 @@ export default function App() {
 
   useEffect(() => {
     refreshAuth();
+    api
+      .getHealth()
+      .then((h) => {
+        if (h?.version) setAppVersion(h.version);
+      })
+      .catch(() => {});
   }, [refreshAuth]);
+
+  // Exibe automaticamente o Tour de boas-vindas no primeiro acesso de cada usuário
+  useEffect(() => {
+    if (!auth?.authenticated || !auth.username) return;
+    try {
+      const seenKey = `termux_deck_guide_seen_${auth.username.toLowerCase()}`;
+      if (localStorage.getItem(seenKey) !== '1') {
+        setGuideMode('tour');
+        setGuideOpen(true);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [auth?.authenticated, auth?.username]);
+
+  const handleCloseGuide = useCallback(
+    (markSeen = true) => {
+      setGuideOpen(false);
+      if (markSeen && auth?.username) {
+        try {
+          localStorage.setItem(
+            `termux_deck_guide_seen_${auth.username.toLowerCase()}`,
+            '1'
+          );
+        } catch {
+          // ignore
+        }
+      }
+    },
+    [auth?.username]
+  );
+
+  const openGuide = useCallback((mode: 'tour' | 'manual') => {
+    setGuideMode(mode);
+    setGuideOpen(true);
+  }, []);
 
   const isTelemetryTab =
     tab === 'dashboard' || tab === 'services' || tab === 'cinema' || tab === 'system';
@@ -345,8 +392,13 @@ export default function App() {
               <Activity className="h-5 w-5 text-emerald-400" />
             </div>
             <div>
-              <div className="text-sm font-semibold tracking-tight text-zinc-50">
-                Termux Deck
+              <div className="flex items-center gap-1.5">
+                <span className="text-sm font-semibold tracking-tight text-zinc-50">
+                  Termux Deck
+                </span>
+                <span className="rounded-md border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[9px] font-medium text-emerald-300">
+                  v{telemetry?.app_version || appVersion}
+                </span>
               </div>
               <div className="text-[11px] text-zinc-400 truncate max-w-[140px]">
                 {telemetry?.device.model
@@ -433,6 +485,16 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => openGuide('manual')}
+              className="btn-secondary py-1.5 px-2.5 text-xs"
+              title="Manual de uso e Tour guiado"
+              aria-label="Ajuda e Manual"
+            >
+              <HelpCircle className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Ajuda</span>
+            </button>
             <button
               type="button"
               onClick={cycleTheme}
@@ -524,6 +586,7 @@ export default function App() {
                 setTab('files');
               }}
               onOpenTab={(t) => setTab(t)}
+              onVaultUnlocked={(st) => setVaultStatus(st)}
             />
           )}
           {tab === 'torrents' && can('torrents') && (
@@ -537,6 +600,7 @@ export default function App() {
                 setTab('files');
               }}
               onOpenTab={(t) => setTab(t)}
+              onVaultUnlocked={(st) => setVaultStatus(st)}
             />
           )}
           {tab === 'files' && can('files') && (
@@ -577,6 +641,8 @@ export default function App() {
               onThemeChange={setTheme}
               accent={accent}
               onAccentChange={setAccent}
+              appVersion={telemetry?.app_version || appVersion}
+              onOpenGuide={openGuide}
             />
           )}
           </Suspense>
@@ -612,6 +678,18 @@ export default function App() {
         sourceName={activeDrawerName}
         onClose={() => setLogDrawerId(null)}
         onAuthRequired={forceRelogin}
+      />
+
+      {/* Tour Guiado & Manual de Uso */}
+      <WelcomeGuideModal
+        open={guideOpen}
+        initialMode={guideMode}
+        version={telemetry?.app_version || appVersion}
+        username={auth.username || 'admin'}
+        isAdmin={auth.role === 'admin'}
+        visibleTabs={visibleNavItems.map((i) => i.id)}
+        onNavigateTab={(t) => setTab(t)}
+        onClose={handleCloseGuide}
       />
 
       {/* Toast */}

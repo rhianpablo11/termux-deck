@@ -17,6 +17,7 @@ import {
   Video,
   XCircle,
 } from 'lucide-react';
+import { InlineVaultUnlock } from '../components/InlineVaultUnlock';
 import { api, ApiError } from '../lib/api';
 import { formatDuration } from '../lib/format';
 import type {
@@ -24,6 +25,7 @@ import type {
   DownloadJob,
   DownloadProbeResult,
   NavTab,
+  VaultStatus,
 } from '../lib/types';
 
 interface Props {
@@ -31,6 +33,7 @@ interface Props {
   onNotify: (type: 'ok' | 'err', text: string) => void;
   onOpenFolder: (path: string) => void;
   onOpenTab?: (tab: NavTab) => void;
+  onVaultUnlocked?: (st: VaultStatus) => void;
 }
 
 const QUALITY_OPTIONS: { id: string; label: string; kind: 'video' | 'audio' }[] = [
@@ -77,6 +80,7 @@ export function DownloaderView({
   onNotify,
   onOpenFolder,
   onOpenTab,
+  onVaultUnlocked,
 }: Props) {
   const [status, setStatus] = useState<DownloaderStatus | null>(null);
   const [jobs, setJobs] = useState<DownloadJob[]>([]);
@@ -87,6 +91,8 @@ export function DownloaderView({
   const [showDirSuggest, setShowDirSuggest] = useState(false);
   const [vaultMode, setVaultMode] = useState<'none' | 'open' | 'encrypted'>('none');
   const [vaultSubpath, setVaultSubpath] = useState('');
+  const [vaultAutoEncrypt, setVaultAutoEncrypt] = useState(false);
+  const [showHistoryUnlock, setShowHistoryUnlock] = useState(false);
   const [vaultDirs, setVaultDirs] = useState<string[]>([]);
   const [allowPlaylist, setAllowPlaylist] = useState(false);
   const [subtitles, setSubtitles] = useState(false);
@@ -186,6 +192,25 @@ export function DownloaderView({
     }
   };
 
+  const handleVaultUnlocked = useCallback(
+    (st: VaultStatus) => {
+      setStatus((prev) =>
+        prev
+          ? { ...prev, vault_unlocked: st.unlocked, vault_configured: st.configured }
+          : prev
+      );
+      setShowHistoryUnlock(false);
+      api
+        .vaultOpenDirs()
+        .then(setVaultDirs)
+        .catch(() => setVaultDirs([]));
+      refreshJobs();
+      onVaultUnlocked?.(st);
+      onNotify('ok', 'Cofre destrancado!');
+    },
+    [refreshJobs, onVaultUnlocked, onNotify]
+  );
+
   const handleStartDownload = async (directUrl?: string) => {
     const selectedItem =
       probe && probe.engine === 'scraper' && selectedScrapedUrl
@@ -231,13 +256,16 @@ export function DownloaderView({
         referer: selectedItem?.referer || probe?.url || null,
         vault_mode: vaultMode,
         vault_subpath: vaultMode === 'open' ? vaultSubpath : '',
+        vault_auto_encrypt: vaultMode === 'open' ? vaultAutoEncrypt : false,
       });
       onNotify(
         'ok',
         vaultMode === 'none'
           ? 'Download adicionado à fila!'
           : vaultMode === 'open'
-          ? 'Download adicionado (destino: Cofre Isolado)!'
+          ? vaultAutoEncrypt
+            ? 'Download adicionado (Cofre Isolado → auto AES-256 ao concluir)!'
+            : 'Download adicionado (destino: Cofre Isolado)!'
           : 'Download adicionado (destino: Cofre AES-256)!'
       );
       setProbe(null);
@@ -607,23 +635,14 @@ export function DownloaderView({
                 </div>
               </div>
             ) : !status?.vault_unlocked ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200">
-                <div className="flex items-center gap-2">
-                  <Lock className="h-4 w-4 shrink-0" />
-                  <span>Cofre trancado. Destranque para baixar direto para dentro dele.</span>
-                </div>
-                {onOpenTab && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenTab('vault')}
-                    className="rounded-lg border border-amber-400/35 bg-amber-500/20 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-500/30"
-                  >
-                    Destrancar Cofre
-                  </button>
-                )}
-              </div>
+              <InlineVaultUnlock
+                configured={Boolean(status?.vault_configured)}
+                onUnlocked={handleVaultUnlocked}
+                onOpenVaultTab={onOpenTab ? () => onOpenTab('vault') : undefined}
+                message="Cofre trancado. Destranque aqui mesmo para baixar direto nele:"
+              />
             ) : vaultMode === 'open' ? (
-              <div className="space-y-1.5 rounded-xl border border-amber-500/20 bg-amber-500/5 p-3">
+              <div className="space-y-2 rounded-xl border border-amber-500/20 bg-amber-500/5 p-3">
                 <div className="text-[11px] text-amber-200">
                   Subpasta no Espaço Isolado do Cofre
                 </div>
@@ -641,6 +660,17 @@ export function DownloaderView({
                       </option>
                     ))}
                 </select>
+                <label className="flex items-start gap-2 pt-1 text-[11px] text-amber-100/90 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={vaultAutoEncrypt}
+                    onChange={(e) => setVaultAutoEncrypt(e.target.checked)}
+                    className="mt-0.5 h-3.5 w-3.5 accent-emerald-500 shrink-0"
+                  />
+                  <span>
+                    Ao concluir, mover automaticamente para <strong>Opção B (AES-256)</strong> e remover a cópia temporária da Opção A.
+                  </span>
+                </label>
               </div>
             ) : (
               <div className="flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2.5 text-xs text-emerald-200">
@@ -700,6 +730,34 @@ export function DownloaderView({
           )}
         </div>
 
+        {status?.can_vault && status?.vault_configured && !status?.vault_unlocked && (
+          <div className="space-y-2">
+            {!showHistoryUnlock ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/20 bg-amber-500/5 px-3.5 py-2 text-xs text-amber-200/90">
+                <span className="inline-flex items-center gap-1.5">
+                  <Lock className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                  <span>Cofre trancado — downloads salvos no Cofre ficam ocultos até destrancar.</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowHistoryUnlock(true)}
+                  className="rounded-lg border border-amber-400/35 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-500/25"
+                >
+                  Destrancar aqui
+                </button>
+              </div>
+            ) : (
+              <InlineVaultUnlock
+                compact
+                configured={Boolean(status?.vault_configured)}
+                onUnlocked={handleVaultUnlocked}
+                onOpenVaultTab={onOpenTab ? () => onOpenTab('vault') : undefined}
+                message="Digite a senha do Cofre para exibir downloads protegidos:"
+              />
+            )}
+          </div>
+        )}
+
         <div className="space-y-2.5">
           {jobs.map((job) => {
             const active = ['queued', 'downloading', 'processing'].includes(job.status);
@@ -729,6 +787,18 @@ export function DownloaderView({
                         {active && <Loader2 className="h-3 w-3 animate-spin" />}
                         {badge.label}
                       </span>
+                      {job.in_vault && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-200">
+                          <Lock className="h-2.5 w-2.5" />
+                          {job.in_vault === 'encrypted' ? 'Cofre (AES-256)' : 'Cofre (Isolado)'}
+                        </span>
+                      )}
+                      {(job.vault_auto_encrypt || job.auto_encrypted) && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                          <ShieldCheck className="h-2.5 w-2.5" />
+                          {job.auto_encrypted ? 'Movido → AES-256' : 'Auto → AES-256'}
+                        </span>
+                      )}
                       <span className="rounded-md bg-white/[0.05] px-1.5 py-0.5 text-[10px] font-mono text-zinc-400">
                         {job.quality}
                       </span>

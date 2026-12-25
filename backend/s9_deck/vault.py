@@ -249,6 +249,86 @@ def require_unlocked_key(username: str) -> bytes:
         return sess["key"]
 
 
+def get_active_key_passive(username: Optional[str] = None) -> Optional[bytes]:
+    """Retorna a chave ativa em memória sem renovar o timer de auto-trava."""
+    cfg = _load_config()
+    if not cfg:
+        return None
+    timeout_sec = max(60, int(cfg.get("auto_lock_minutes", 10)) * 60)
+    now = time.monotonic()
+    with _LOCK:
+        # Remove sessões expiradas
+        expired = [u for u, s in _SESSIONS.items() if (now - s["last_activity"]) >= timeout_sec]
+        for u in expired:
+            _SESSIONS.pop(u, None)
+        if username:
+            sess = _SESSIONS.get(username.lower())
+            if sess:
+                return sess["key"]
+        for sess in _SESSIONS.values():
+            return sess["key"]
+    return None
+
+
+def encrypt_path_tree(source_path: Path, key: bytes, delete_original: bool = True) -> List[str]:
+    """Criptografa um arquivo ou pasta dentro da Opção A para a Opção B (AES-256-GCM)."""
+    _ensure_vault_dirs()
+    src = source_path.resolve()
+    try:
+        src.relative_to(VAULT_OPEN_DIR)
+    except ValueError:
+        raise ValueError("Caminho de origem fora do Espaço Isolado do Cofre.")
+    if src == VAULT_OPEN_DIR:
+        raise ValueError("Não é permitido criptografar a raiz inteira do Cofre.")
+    if not src.exists():
+        raise FileNotFoundError(f"Arquivo ou pasta não encontrado: {src.name}")
+
+    files: List[Path] = []
+    if src.is_file():
+        files = [src]
+    else:
+        for p in sorted(src.rglob("*"), key=lambda item: str(item).lower()):
+            if not p.is_file() or p.is_symlink():
+                continue
+            if p.name.startswith(".") or p.name.endswith(".part"):
+                continue
+            files.append(p)
+    if not files:
+        raise ValueError("Nenhum arquivo regular encontrado para criptografar.")
+
+    def _chunks(fp: Path) -> Iterator[bytes]:
+        with fp.open("rb") as fh:
+            while True:
+                b = fh.read(_CHUNK_SIZE)
+                if not b:
+                    break
+                yield b
+
+    encrypted_names: List[str] = []
+    for fp in files:
+        if src.is_file():
+            display_name = fp.name
+        else:
+            rel_str = str(fp.relative_to(src)).replace("\\", "/")
+            if "/" in rel_str:
+                display_name = f"{src.name} - {rel_str.replace('/', ' - ')}"
+            else:
+                display_name = f"{src.name} - {rel_str}" if rel_str != src.name else fp.name
+        safe_name = _sanitize_name(display_name.replace("/", " - ").replace("\\", " - "))
+        entry = _encrypt_stream_from_iter(safe_name, _chunks(fp), key)
+        encrypted_names.append(entry["name"])
+
+    if delete_original:
+        try:
+            if src.is_file():
+                src.unlink(missing_ok=True)
+            else:
+                shutil.rmtree(src, ignore_errors=True)
+        except OSError:
+            pass
+    return encrypted_names
+
+
 def update_settings(username: str, auto_lock_minutes: int) -> Dict[str, Any]:
     require_unlocked_key(username)
     cfg = _load_config()

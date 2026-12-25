@@ -2,8 +2,11 @@ import { FormEvent, useCallback, useEffect, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  BookOpen,
   Check,
+  ChevronDown,
   ChevronRight,
+  Compass,
   Copy,
   CornerLeftUp,
   ExternalLink,
@@ -59,6 +62,8 @@ interface Props {
   onThemeChange?: (pref: ThemePreference) => void;
   accent?: AccentTheme;
   onAccentChange?: (accent: AccentTheme) => void;
+  appVersion?: string;
+  onOpenGuide?: (mode: 'tour' | 'manual') => void;
 }
 
 const ADMIN_PERMS: UserPermissions = {
@@ -130,8 +135,11 @@ export function SystemView({
   onThemeChange,
   accent = 'emerald',
   onAccentChange,
+  appVersion,
+  onOpenGuide,
 }: Props) {
   const isAdmin = auth.role === 'admin';
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [copiedIp, setCopiedIp] = useState<string | null>(null);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newUsername, setNewUsername] = useState(auth.username || 'admin');
@@ -612,6 +620,7 @@ export function SystemView({
 
           <dl className="grid grid-cols-2 gap-3 text-xs">
             {[
+              ['Versão do Painel', `v${appVersion || telemetry?.app_version || '1.5.0'}`],
               ['Modelo', telemetry?.device.model ?? '—'],
               [
                 'Android',
@@ -814,6 +823,182 @@ export function SystemView({
           )}
         </div>
       )}
+
+      {/* Ajuda, Tour & Manual */}
+      {onOpenGuide && (
+        <div className="glass-card p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/10 border border-emerald-500/20">
+              <BookOpen className="h-4 w-4 text-emerald-400" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-100">Ajuda, Tour & Manual</h3>
+              <p className="text-xs text-zinc-400">
+                Reveja o tour de boas-vindas ou consulte o manual rápido de uso ({`v${appVersion || telemetry?.app_version || '1.5.0'}`}).
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => onOpenGuide('tour')}
+              className="btn-secondary py-1.5 px-3 text-xs"
+            >
+              <Compass className="h-3.5 w-3.5" />
+              <span>Iniciar Tour</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenGuide('manual')}
+              className="btn-primary py-1.5 px-3 text-xs"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              <span>Manual de Uso</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Velocidade da Rede & Qualidade de Vídeo */}
+      <div className="glass-card p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-500/10 border border-sky-500/20">
+              <Gauge className="h-4 w-4 text-sky-400" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-100">Velocidade da Rede & Qualidade de Vídeo</h3>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Mede a taxa real entre este dispositivo e o servidor (LAN ou Tailscale) para estimar o bitrate de vídeo ideal.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={speedRunning}
+            onClick={handleRunSpeedTest}
+            className="btn-primary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs shrink-0 disabled:opacity-50"
+          >
+            {speedRunning ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Gauge className="h-3.5 w-3.5" />
+            )}
+            <span>{speedRunning ? speedStep || 'Testando...' : 'Testar rede agora'}</span>
+          </button>
+        </div>
+
+        {speedErr && (
+          <div className="rounded-xl border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+            {speedErr}
+          </div>
+        )}
+
+        {speedResult && (() => {
+          const tiers = [
+            { label: '720p HD', req: 5 },
+            { label: '1080p Full HD', req: 12 },
+            { label: '1080p Blu-Ray', req: 25 },
+            { label: '4K Streaming', req: 35 },
+            { label: '4K HDR Remux', req: 70 },
+          ];
+          const maxOk = [...tiers].reverse().find((t) => speedResult.download_mbps >= t.req * 1.25);
+          return (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/70 p-3.5">
+                  <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                    <ArrowDown className="h-3.5 w-3.5 text-emerald-400" /> Download (do servidor)
+                  </div>
+                  <div className="mt-1 font-mono text-xl font-semibold text-emerald-300">
+                    {speedResult.download_mbps.toFixed(1)} <span className="text-xs font-normal text-zinc-400">Mbps</span>
+                  </div>
+                  <div className="font-mono text-[11px] text-zinc-500">
+                    {speedResult.download_mbs.toFixed(1)} MB/s
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/70 p-3.5">
+                  <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                    <ArrowUp className="h-3.5 w-3.5 text-sky-400" /> Upload (para o servidor)
+                  </div>
+                  <div className="mt-1 font-mono text-xl font-semibold text-sky-300">
+                    {speedResult.upload_mbps.toFixed(1)} <span className="text-xs font-normal text-zinc-400">Mbps</span>
+                  </div>
+                  <div className="font-mono text-[11px] text-zinc-500">
+                    {speedResult.upload_mbs.toFixed(1)} MB/s
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/70 p-3.5">
+                  <div className="text-[11px] text-zinc-400">Latência / Máx. ideal</div>
+                  <div className="mt-1 font-mono text-xl font-semibold text-zinc-100">
+                    {speedResult.ping_ms.toFixed(1)} <span className="text-xs font-normal text-zinc-400">ms</span>
+                  </div>
+                  <div className="text-[11px] text-emerald-300 font-medium">
+                    {maxOk ? `Até ${maxOk.label}` : 'Abaixo de 720p estável'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {tiers.map((t) => {
+                  const ok = speedResult.download_mbps >= t.req * 1.25;
+                  const tight = !ok && speedResult.download_mbps >= t.req;
+                  return (
+                    <span
+                      key={t.label}
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-medium ${
+                        ok
+                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                          : tight
+                          ? 'border-amber-500/30 bg-amber-500/10 text-amber-200'
+                          : 'border-red-500/25 bg-red-500/10 text-red-300'
+                      }`}
+                    >
+                      <span>{t.label}</span>
+                      <span className="font-mono text-[10px] opacity-75">~{t.req} Mbps</span>
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+      </div>
+
+      {/* Configurações Avançadas (recolhido por padrão para evitar alterações acidentais) */}
+      <div className="glass-card overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowAdvanced((o) => !o)}
+          className="flex w-full items-center justify-between gap-3 p-5 sm:p-6 text-left transition hover:bg-white/[0.03]"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/10 border border-amber-500/20">
+              <SlidersHorizontal className="h-4 w-4 text-amber-300" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold text-zinc-100">Configurações Avançadas</h3>
+                <span className="rounded-full border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-200">
+                  Área técnica
+                </span>
+              </div>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Cache em disco, pré-geração em lote, ajustes de decodificação de mídia e gestão de usuários/permissões.
+              </p>
+            </div>
+          </div>
+          <ChevronDown
+            className={`h-4 w-4 text-zinc-400 shrink-0 transition-transform ${showAdvanced ? 'rotate-180' : ''}`}
+          />
+        </button>
+
+        {showAdvanced && (
+          <div className="border-t border-white/[0.07] bg-[#090B10]/35 p-4 sm:p-5 space-y-5">
+            <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+              Atenção: estas opções alteram o uso de memória/disco, qualidade das prévias e permissões de acesso. Só modifique se souber o efeito.
+            </div>
 
       {/* Cache de Miniaturas & Prévias */}
       <div className="glass-card p-6 space-y-5">
@@ -1220,113 +1405,6 @@ export function SystemView({
         )}
       </div>
 
-      {/* Velocidade da Rede & Qualidade de Vídeo */}
-      <div className="glass-card p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-500/10 border border-sky-500/20">
-              <Gauge className="h-4 w-4 text-sky-400" />
-            </div>
-            <div>
-              <h3 className="text-sm font-semibold text-zinc-100">Velocidade da Rede & Qualidade de Vídeo</h3>
-              <p className="text-xs text-zinc-400 mt-0.5">
-                Mede a taxa real entre este dispositivo e o servidor (LAN ou Tailscale) para estimar o bitrate de vídeo ideal.
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            disabled={speedRunning}
-            onClick={handleRunSpeedTest}
-            className="btn-primary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs shrink-0 disabled:opacity-50"
-          >
-            {speedRunning ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Gauge className="h-3.5 w-3.5" />
-            )}
-            <span>{speedRunning ? speedStep || 'Testando...' : 'Testar rede agora'}</span>
-          </button>
-        </div>
-
-        {speedErr && (
-          <div className="rounded-xl border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-            {speedErr}
-          </div>
-        )}
-
-        {speedResult && (() => {
-          const tiers = [
-            { label: '720p HD', req: 5 },
-            { label: '1080p Full HD', req: 12 },
-            { label: '1080p Blu-Ray', req: 25 },
-            { label: '4K Streaming', req: 35 },
-            { label: '4K HDR Remux', req: 70 },
-          ];
-          const maxOk = [...tiers].reverse().find((t) => speedResult.download_mbps >= t.req * 1.25);
-          return (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/70 p-3.5">
-                  <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
-                    <ArrowDown className="h-3.5 w-3.5 text-emerald-400" /> Download (do servidor)
-                  </div>
-                  <div className="mt-1 font-mono text-xl font-semibold text-emerald-300">
-                    {speedResult.download_mbps.toFixed(1)} <span className="text-xs font-normal text-zinc-400">Mbps</span>
-                  </div>
-                  <div className="font-mono text-[11px] text-zinc-500">
-                    {speedResult.download_mbs.toFixed(1)} MB/s
-                  </div>
-                </div>
-                <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/70 p-3.5">
-                  <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
-                    <ArrowUp className="h-3.5 w-3.5 text-sky-400" /> Upload (para o servidor)
-                  </div>
-                  <div className="mt-1 font-mono text-xl font-semibold text-sky-300">
-                    {speedResult.upload_mbps.toFixed(1)} <span className="text-xs font-normal text-zinc-400">Mbps</span>
-                  </div>
-                  <div className="font-mono text-[11px] text-zinc-500">
-                    {speedResult.upload_mbs.toFixed(1)} MB/s
-                  </div>
-                </div>
-                <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/70 p-3.5">
-                  <div className="text-[11px] text-zinc-400">Latência / Máx. ideal</div>
-                  <div className="mt-1 font-mono text-xl font-semibold text-zinc-100">
-                    {speedResult.ping_ms.toFixed(1)} <span className="text-xs font-normal text-zinc-400">ms</span>
-                  </div>
-                  <div className="text-[11px] text-emerald-300 font-medium">
-                    {maxOk ? `Até ${maxOk.label}` : 'Abaixo de 720p estável'}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                {tiers.map((t) => {
-                  const ok = speedResult.download_mbps >= t.req * 1.25;
-                  const tight = !ok && speedResult.download_mbps >= t.req;
-                  return (
-                    <span
-                      key={t.label}
-                      className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-medium ${
-                        ok
-                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                          : tight
-                          ? 'border-amber-500/30 bg-amber-500/10 text-amber-200'
-                          : 'border-red-500/25 bg-red-500/10 text-red-300'
-                      }`}
-                    >
-                      <span>{t.label}</span>
-                      <span className="font-mono text-[10px] opacity-75">~{t.req} Mbps</span>
-                    </span>
-                  );
-                })}
-              </div>
-            </div>
-          );
-        })()}
-      </div>
-
       {/* Configuração de Prévias & Mídia (somente Admin) */}
       {isAdmin && mediaCfg && (
         <form onSubmit={handleSaveMediaCfg} className="glass-card p-6 space-y-5">
@@ -1626,6 +1704,10 @@ export function SystemView({
           </div>
         </div>
       )}
+
+          </div>
+        )}
+      </div>
 
       {/* Minha Conta */}
       <div className="glass-card p-6 max-w-2xl">

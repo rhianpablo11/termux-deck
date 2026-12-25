@@ -97,6 +97,8 @@ function xhrUpload<T>(
 }
 
 export const api = {
+  getHealth: () =>
+    request<{ ok: boolean; version: string; service: string }>('/api/health'),
   getTelemetry: () => request<TelemetryData>('/api/telemetry'),
   getServices: () => request<ServiceItem[]>('/api/services'),
   discoverService: (port: number) =>
@@ -279,6 +281,7 @@ export const api = {
     referer?: string | null;
     vault_mode?: 'none' | 'open' | 'encrypted';
     vault_subpath?: string;
+    vault_auto_encrypt?: boolean;
   }) =>
     request<DownloadJob>('/api/downloader/jobs', {
       method: 'POST',
@@ -466,22 +469,25 @@ export const api = {
     url: string,
     download_dir?: string,
     to_vault = false,
-    vault_subpath = ''
+    vault_subpath = '',
+    auto_encrypt = false
   ) =>
     request<unknown>('/api/torrents/add', {
       method: 'POST',
-      body: JSON.stringify({ url, download_dir, to_vault, vault_subpath }),
+      body: JSON.stringify({ url, download_dir, to_vault, vault_subpath, auto_encrypt }),
     }),
   uploadTorrentFile: (
     file: File,
     download_dir?: string,
     to_vault = false,
-    vault_subpath = ''
+    vault_subpath = '',
+    auto_encrypt = false
   ) => {
     const params = new URLSearchParams();
     if (to_vault) {
       params.set('to_vault', '1');
       if (vault_subpath) params.set('vault_subpath', vault_subpath);
+      if (auto_encrypt) params.set('auto_encrypt', '1');
     } else if (download_dir) {
       params.set('download_dir', download_dir);
     }

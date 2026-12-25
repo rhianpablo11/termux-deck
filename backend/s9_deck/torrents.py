@@ -16,9 +16,12 @@ from .process_manager import process_manager
 TRANSMISSION_RPC_URL = "http://127.0.0.1:9091/transmission/rpc"
 TRANSMISSION_SETTINGS = Path.home() / ".config" / "transmission-daemon" / "settings.json"
 VAULT_OPEN_DIR = (DECK_DIR / "vault" / "open").resolve()
+VAULT_TORRENT_AUTO_DB = DECK_DIR / "vault_torrent_auto.json"
 
 _SESSION_LOCK = threading.Lock()
 _CACHED_SID: Optional[str] = None
+_AUTO_DB_LOCK = threading.RLock()
+_AUTO_RUN_LOCK = threading.Lock()
 
 _STATUS_MAP = {
     0: "stopped",
@@ -32,6 +35,7 @@ _STATUS_MAP = {
 
 _TORRENT_FIELDS = [
     "id",
+    "hashString",
     "name",
     "status",
     "percentDone",
@@ -121,6 +125,156 @@ def _is_in_vault_open(path_str: str) -> bool:
         return False
 
 
+def _load_auto_encrypt_map() -> Dict[str, Dict[str, Any]]:
+    with _AUTO_DB_LOCK:
+        data = load_json(VAULT_TORRENT_AUTO_DB, {})
+        if not isinstance(data, dict):
+            return {}
+        return data
+
+
+def _save_auto_encrypt_map(data: Dict[str, Dict[str, Any]]) -> None:
+    with _AUTO_DB_LOCK:
+        save_json_atomic(VAULT_TORRENT_AUTO_DB, data, mode=0o600)
+
+
+def register_auto_encrypt(rpc_result: Dict[str, Any], username: str) -> Optional[str]:
+    if not isinstance(rpc_result, dict):
+        return None
+    item = rpc_result.get("torrent-added") or rpc_result.get("torrent-duplicate")
+    if not isinstance(item, dict):
+        return None
+    h = (item.get("hashString") or "").strip().lower()
+    if not h:
+        return None
+    with _AUTO_DB_LOCK:
+        amap = _load_auto_encrypt_map()
+        amap[h] = {"requested_by": username, "created_at": int(time.time())}
+        _save_auto_encrypt_map(amap)
+    return h
+
+
+def _remove_auto_encrypt_hash(hash_str: Optional[str]) -> None:
+    h = (hash_str or "").strip().lower()
+    if not h:
+        return
+    with _AUTO_DB_LOCK:
+        amap = _load_auto_encrypt_map()
+        if h in amap:
+            amap.pop(h, None)
+            _save_auto_encrypt_map(amap)
+
+
+def has_pending_auto_encrypt() -> bool:
+    return bool(_load_auto_encrypt_map())
+
+
+def process_auto_encrypt_queue() -> int:
+    """Move torrents concluídos da Opção A para AES-256 (Opção B) quando o Cofre está destrancado."""
+    if not _AUTO_RUN_LOCK.acquire(blocking=False):
+        return 0
+    try:
+        auto_map = _load_auto_encrypt_map()
+        if not auto_map:
+            return 0
+        try:
+            res = _rpc_call(
+                "torrent-get",
+                {
+                    "fields": [
+                        "id",
+                        "hashString",
+                        "name",
+                        "downloadDir",
+                        "percentDone",
+                        "leftUntilDone",
+                        "sizeWhenDone",
+                        "status",
+                    ]
+                },
+            )
+        except HTTPException:
+            return 0
+
+        from . import vault as vault_mod
+        from .log_manager import append_log_line
+
+        tor_list = res.get("torrents", [])
+        present_hashes = set()
+        moved = 0
+        dirty_map = False
+
+        for t in tor_list:
+            h = (t.get("hashString") or "").strip().lower()
+            if not h:
+                continue
+            present_hashes.add(h)
+            entry = auto_map.get(h)
+            if not entry:
+                continue
+            raw_dir = t.get("downloadDir", "")
+            if not _is_in_vault_open(raw_dir):
+                auto_map.pop(h, None)
+                dirty_map = True
+                continue
+            pct = float(t.get("percentDone", 0.0))
+            left = int(t.get("leftUntilDone", 1))
+            size_done = int(t.get("sizeWhenDone", 0))
+            st_code = int(t.get("status", 0))
+            # Aguarda concluir e sair de verificação
+            if pct < 1.0 or left != 0 or size_done <= 0 or st_code in (1, 2):
+                continue
+
+            key = vault_mod.get_active_key_passive(entry.get("requested_by"))
+            if key is None:
+                continue
+
+            tid = t.get("id")
+            name = t.get("name", "")
+            target = (Path(raw_dir) / name).resolve()
+            try:
+                _rpc_call("torrent-stop", {"ids": [tid]})
+                time.sleep(0.3)
+                if target.exists():
+                    enc_names = vault_mod.encrypt_path_tree(target, key, delete_original=True)
+                    _rpc_call("torrent-remove", {"ids": [tid], "delete-local-data": False})
+                    append_log_line(
+                        "s9-deck",
+                        f"[vault-auto] Torrent '{name}' movido para AES-256 ({len(enc_names)} arquivo(s)).",
+                    )
+                    moved += 1
+                else:
+                    append_log_line(
+                        "s9-deck",
+                        f"[vault-auto] Torrent '{name}' concluído, mas caminho não encontrado: {target}",
+                    )
+                auto_map.pop(h, None)
+                dirty_map = True
+            except Exception as exc:
+                append_log_line(
+                    "s9-deck",
+                    f"[vault-auto] Erro ao criptografar torrent '{name}': {exc}",
+                )
+
+        # Limpa hashes que não existem mais no Transmission
+        stale = [h for h in list(auto_map.keys()) if h not in present_hashes]
+        for h in stale:
+            auto_map.pop(h, None)
+            dirty_map = True
+
+        if dirty_map:
+            _save_auto_encrypt_map(auto_map)
+        return moved
+    finally:
+        _AUTO_RUN_LOCK.release()
+
+
+def trigger_auto_encrypt_async() -> None:
+    if not has_pending_auto_encrypt():
+        return
+    threading.Thread(target=process_auto_encrypt_queue, daemon=True).start()
+
+
 def get_overview(
     can_vault: bool = False,
     vault_unlocked: bool = False,
@@ -129,6 +283,10 @@ def get_overview(
     sess = _rpc_call("session-get")
     tor_res = _rpc_call("torrent-get", {"fields": _TORRENT_FIELDS})
     raw_list = tor_res.get("torrents", [])
+    auto_map = _load_auto_encrypt_map()
+
+    if can_vault and vault_unlocked and auto_map:
+        trigger_auto_encrypt_async()
 
     torrents: List[Dict[str, Any]] = []
     for t in raw_list:
@@ -137,6 +295,7 @@ def get_overview(
         # Oculta COMPLETAMENTE torrents do Cofre quando o usuário não tem permissão ou o Cofre está trancado
         if in_vault and (not can_vault or not vault_unlocked):
             continue
+        t_hash = (t.get("hashString") or "").strip().lower()
         visible_dir = raw_dir
         torrents.append(
             {
@@ -153,6 +312,7 @@ def get_overview(
                 "uploaded": int(t.get("uploadedEver", 0)),
                 "download_dir": visible_dir,
                 "in_vault": in_vault,
+                "auto_encrypt": bool(in_vault and t_hash in auto_map),
                 "error": t.get("errorString") or None,
                 "peers_connected": int(t.get("peersConnected", 0)),
                 "peers_sending": int(t.get("peersSendingToUs", 0)),
@@ -228,6 +388,13 @@ def is_torrent_in_vault(torrent_id: int) -> bool:
 
 
 def torrent_action(torrent_id: int, action: str) -> Dict[str, Any]:
+    if action in ("remove", "remove_data"):
+        try:
+            r = _rpc_call("torrent-get", {"ids": [torrent_id], "fields": ["id", "hashString"]})
+            for t in r.get("torrents", []):
+                _remove_auto_encrypt_hash(t.get("hashString"))
+        except HTTPException:
+            pass
     if action == "start":
         _rpc_call("torrent-start", {"ids": [torrent_id]})
     elif action == "stop":

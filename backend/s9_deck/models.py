@@ -193,6 +193,7 @@ class DownloadJobCreate(BaseModel):
     referer: Optional[str] = Field(default=None, max_length=1024)
     vault_mode: str = Field(default="none")
     vault_subpath: str = Field(default="", max_length=500)
+    vault_auto_encrypt: bool = Field(default=False)
 
     @validator("vault_mode")
     def validate_vault_mode(cls, v: str) -> str:
@@ -268,6 +269,7 @@ class TorrentAddRequest(BaseModel):
     download_dir: Optional[str] = Field(default=None, max_length=500)
     to_vault: bool = Field(default=False)
     vault_subpath: str = Field(default="", max_length=500)
+    auto_encrypt: bool = Field(default=False)
 
 
 class TorrentActionRequest(BaseModel):
