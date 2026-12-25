@@ -610,7 +610,7 @@ export function DeckVideoPlayer({
       const t2 = e.touches[1];
       const dist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
       const raw = pinchRef.current.startZoom * (dist / pinchRef.current.startDist);
-      const nextZoom = Math.max(1, Math.min(3, raw));
+      const nextZoom = Number.isFinite(raw) ? Math.max(1, raw) : 1;
       if (nextZoom < 1.04) {
         setZoom(1);
         setPan({ x: 0, y: 0 });

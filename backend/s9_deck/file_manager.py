@@ -104,6 +104,7 @@ FORBIDDEN_FILES = {
 
 FORBIDDEN_DIRS = {
     str(VAULT_DIR),
+    str(DECK_DIR.resolve()),
 }
 
 _SUGGEST_BLOCKED_DIRS = (

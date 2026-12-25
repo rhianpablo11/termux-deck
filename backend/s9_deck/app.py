@@ -1,3 +1,4 @@
+import hashlib
 import os
 import threading
 import time
@@ -43,6 +44,7 @@ from .downloader import download_manager, get_engine_status, probe_url, update_y
 from .file_manager import (
     THUMB_CACHE_DIR,
     _effective_root,
+    _is_forbidden,
     _is_protected_root,
     _resolve_path,
     build_etag,
@@ -121,7 +123,7 @@ _GZIP_SKIP_PREFIXES = (
     "/api/vault/open/download",
     "/api/vault/open/thumb",
     "/api/vault/open/video-preview",
-    "/api/vault/enc/download",
+    "/api/vault/encrypted/file",
     "/api/system/speedtest",
 )
 
@@ -151,9 +153,15 @@ app.add_middleware(SmartGZipMiddleware, minimum_size=1024, compresslevel=5)
 
 
 @app.middleware("http")
-async def cache_assets_middleware(request: Request, call_next):
+async def security_and_cache_middleware(request: Request, call_next):
     response = await call_next(request)
-    if request.url.path.startswith("/assets/") and response.status_code == 200:
+    path = request.url.path
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    if path.startswith("/api/vault/"):
+        response.headers["Cache-Control"] = "private, no-store"
+    elif path.startswith("/assets/") and response.status_code == 200:
         response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
     return response
 
@@ -180,9 +188,16 @@ def _user_files_access(user: Dict[str, Any]):
     return scope, custom_root
 
 
-def _user_vault_unlocked(user: Dict[str, Any]) -> bool:
+def _vault_sid(request: Request) -> str:
+    raw = request.cookies.get(COOKIE_NAME) or ""
+    if not raw:
+        return ""
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
+def _user_vault_unlocked(request: Request, user: Dict[str, Any]) -> bool:
     return has_permission(user, "vault") and bool(
-        vault.get_status(user["username"]).get("unlocked")
+        vault.get_status(user["username"], _vault_sid(request)).get("unlocked")
     )
 
 
@@ -278,7 +293,7 @@ def auth_login(body: LoginRequest, request: Request, response: Response) -> Dict
 def auth_logout(request: Request, response: Response) -> Dict[str, bool]:
     user = get_user_from_cookie(request.cookies.get(COOKIE_NAME))
     if user:
-        vault.lock_vault(user["username"])
+        vault.lock_vault(user["username"], _vault_sid(request))
     response.delete_cookie(key=COOKIE_NAME)
     return {"ok": True}
 
@@ -289,12 +304,16 @@ def auth_change_password(
     response: Response,
     user: Dict[str, Any] = Depends(require_auth),
 ) -> Dict[str, Any]:
+    old_username = user["username"]
     updated_user, new_token = update_own_credentials(
-        actor_username=user["username"],
+        actor_username=old_username,
         current_password=body.current_password,
         new_username=body.new_username,
         new_password=body.new_password,
     )
+    if body.new_password or updated_user["username"].lower() != old_username.lower():
+        vault.lock_all_for_user(old_username)
+        vault.lock_all_for_user(updated_user["username"])
     _set_session_cookie(response, new_token)
     return {
         "configured": True,
@@ -327,13 +346,16 @@ def api_create_user(body: UserCreateRequest) -> Dict[str, Any]:
 @app.put("/api/users/{username}", dependencies=[Depends(require_admin)])
 def api_update_user(username: str, body: UserUpdateRequest) -> Dict[str, Any]:
     perms = body.permissions.dict() if body.permissions is not None else None
-    return update_user(
+    updated = update_user(
         target_username=username,
         role=body.role,
         permissions=perms,
         new_password=body.password,
         create_files_root=body.create_files_root,
     )
+    if body.password or (updated.get("role") != "admin" and not (updated.get("permissions") or {}).get("vault")):
+        vault.lock_all_for_user(username)
+    return updated
 
 
 @app.delete("/api/users/{username}")
@@ -342,7 +364,7 @@ def api_delete_user(
     admin: Dict[str, Any] = Depends(require_admin),
 ) -> Dict[str, Any]:
     res = delete_user(username, actor_username=admin["username"])
-    vault.lock_vault(username)
+    vault.lock_all_for_user(username)
     return res
 
 
@@ -654,13 +676,14 @@ def files_delete(
 
 @app.get("/api/downloader/status")
 def downloader_status(
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("downloader")),
 ) -> Dict[str, Any]:
     st = get_engine_status()
     can_vault = has_permission(user, "vault")
     st["can_vault"] = can_vault
     if can_vault:
-        vs = vault.get_status(user["username"])
+        vs = vault.get_status(user["username"], _vault_sid(request))
         st["vault_unlocked"] = bool(vs.get("unlocked"))
         st["vault_configured"] = bool(vs.get("configured"))
     else:
@@ -676,14 +699,16 @@ def downloader_probe(body: DownloadProbeRequest) -> Dict[str, Any]:
 
 @app.get("/api/downloader/jobs")
 def downloader_list_jobs(
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("downloader")),
 ) -> List[Dict[str, Any]]:
-    return download_manager.list_jobs(include_vault=_user_vault_unlocked(user))
+    return download_manager.list_jobs(include_vault=_user_vault_unlocked(request, user))
 
 
 @app.post("/api/downloader/jobs")
 def downloader_create_job(
     body: DownloadJobCreate,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("downloader")),
 ) -> Dict[str, Any]:
     data = body.dict()
@@ -697,7 +722,7 @@ def downloader_create_job(
     if vault_mode in ("open", "encrypted"):
         if not has_permission(user, "vault"):
             raise HTTPException(status_code=403, detail="Você não tem permissão para acessar o Cofre.")
-        vault_key = vault.require_unlocked_key(user["username"])
+        vault_key = vault.require_unlocked_key(user["username"], _vault_sid(request))
     else:
         dest_raw = data.get("destination")
         if dest_raw and str(dest_raw).strip():
@@ -723,9 +748,10 @@ def downloader_create_job(
 @app.post("/api/downloader/jobs/{job_id}/cancel")
 def downloader_cancel_job(
     job_id: str,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("downloader")),
 ) -> Dict[str, Any]:
-    if download_manager.is_job_in_vault(job_id) and not _user_vault_unlocked(user):
+    if download_manager.is_job_in_vault(job_id) and not _user_vault_unlocked(request, user):
         raise HTTPException(status_code=404, detail="Download não encontrado.")
     return download_manager.cancel_job(job_id)
 
@@ -733,18 +759,20 @@ def downloader_cancel_job(
 @app.delete("/api/downloader/jobs/{job_id}")
 def downloader_delete_job(
     job_id: str,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("downloader")),
 ) -> Dict[str, Any]:
-    if download_manager.is_job_in_vault(job_id) and not _user_vault_unlocked(user):
+    if download_manager.is_job_in_vault(job_id) and not _user_vault_unlocked(request, user):
         raise HTTPException(status_code=404, detail="Download não encontrado.")
     return download_manager.delete_job(job_id)
 
 
 @app.delete("/api/downloader/jobs")
 def downloader_clear_history(
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("downloader")),
 ) -> Dict[str, Any]:
-    return download_manager.clear_history(include_vault=_user_vault_unlocked(user))
+    return download_manager.clear_history(include_vault=_user_vault_unlocked(request, user))
 
 
 @app.post("/api/downloader/update-engine", dependencies=[Depends(require_permission("downloader"))])
@@ -755,6 +783,7 @@ def downloader_update_engine() -> Dict[str, Any]:
 # --- Torrents (Transmission RPC com controle de permissão e segurança da porta 9091) ---
 
 def _resolve_torrent_download_dir(
+    request: Request,
     user: Dict[str, Any],
     download_dir: Optional[str],
     to_vault: bool = False,
@@ -766,7 +795,7 @@ def _resolve_torrent_download_dir(
                 status_code=403,
                 detail="Você não tem permissão para salvar torrents no Cofre.",
             )
-        vault.require_unlocked_key(user["username"])
+        vault.require_unlocked_key(user["username"], _vault_sid(request))
         target_dir = vault._resolve_open_path(vault_subpath)
         target_dir.mkdir(parents=True, exist_ok=True)
         try:
@@ -783,20 +812,27 @@ def _resolve_torrent_download_dir(
                     status_code=403,
                     detail="Para baixar direto no Cofre, selecione a opção Cofre (Opção A).",
                 )
+            if _is_forbidden(cand):
+                raise HTTPException(status_code=403, detail="Pasta de destino protegida.")
         except HTTPException:
             raise
         except OSError:
             pass
+        scope, root = _user_files_access(user)
+        if scope != "full":
+            resolved = _resolve_path(download_dir, scope=scope, custom_root=root)
+            return str(resolved)
     return download_dir
 
 
 @app.get("/api/torrents")
 def api_torrents_overview(
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("torrents")),
 ) -> Dict[str, Any]:
     can_v = has_permission(user, "vault")
     if can_v:
-        vs = vault.get_status(user["username"])
+        vs = vault.get_status(user["username"], _vault_sid(request))
         v_unlocked = bool(vs.get("unlocked"))
         v_configured = bool(vs.get("configured"))
     else:
@@ -812,9 +848,11 @@ def api_torrents_overview(
 @app.post("/api/torrents/add")
 def api_torrents_add(
     body: TorrentAddRequest,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("torrents")),
 ) -> Dict[str, Any]:
     ddir = _resolve_torrent_download_dir(
+        request,
         user,
         body.download_dir,
         to_vault=body.to_vault,
@@ -836,6 +874,7 @@ async def api_torrents_upload(
     user: Dict[str, Any] = Depends(require_permission("torrents")),
 ) -> Dict[str, Any]:
     ddir = _resolve_torrent_download_dir(
+        request,
         user,
         download_dir,
         to_vault=to_vault,
@@ -852,10 +891,13 @@ async def api_torrents_upload(
 def api_torrents_action(
     torrent_id: int,
     body: TorrentActionRequest,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("torrents")),
 ) -> Dict[str, Any]:
     if torrents.is_torrent_in_vault(torrent_id):
-        if not has_permission(user, "vault") or not vault.get_status(user["username"]).get("unlocked"):
+        if not has_permission(user, "vault") or not vault.get_status(
+            user["username"], _vault_sid(request)
+        ).get("unlocked"):
             raise HTTPException(status_code=404, detail="Torrent não encontrado.")
     return torrents.torrent_action(torrent_id, body.action)
 
@@ -883,73 +925,90 @@ def api_torrents_configure_security(body: TorrentSecurityRequest) -> Dict[str, A
 # --- Cofre Seguro (Opção A: Espaço Isolado + Opção B: AES-256-GCM) ---
 
 @app.get("/api/vault/status")
-def api_vault_status(user: Dict[str, Any] = Depends(require_permission("vault"))) -> Dict[str, Any]:
-    return vault.get_status(user["username"])
+def api_vault_status(
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    return vault.get_status(user["username"], _vault_sid(request))
 
 
 @app.post("/api/vault/setup")
 def api_vault_setup(
     body: VaultSetupRequest,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    return vault.setup_vault(user["username"], body.password, body.auto_lock_minutes)
+    return vault.setup_vault(
+        user["username"], body.password, body.auto_lock_minutes, _vault_sid(request)
+    )
 
 
 @app.post("/api/vault/unlock")
 def api_vault_unlock(
     body: VaultUnlockRequest,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    st = vault.unlock_vault(user["username"], body.password)
+    st = vault.unlock_vault(user["username"], body.password, _vault_sid(request))
     torrents.trigger_auto_encrypt_async()
     return st
 
 
 @app.post("/api/vault/lock")
-def api_vault_lock(user: Dict[str, Any] = Depends(require_permission("vault"))) -> Dict[str, Any]:
-    return vault.lock_vault(user["username"])
+def api_vault_lock(
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    return vault.lock_vault(user["username"], _vault_sid(request))
 
 
 @app.post("/api/vault/settings")
 def api_vault_settings(
     body: VaultSettingsRequest,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    return vault.update_settings(user["username"], body.auto_lock_minutes)
+    return vault.update_settings(user["username"], body.auto_lock_minutes, _vault_sid(request))
 
 
 @app.post("/api/vault/change-password")
 def api_vault_change_password(
     body: VaultChangePasswordRequest,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    return vault.change_vault_password(user["username"], body.current_password, body.new_password)
+    return vault.change_vault_password(
+        user["username"], body.current_password, body.new_password, _vault_sid(request)
+    )
 
 
 # Vault Option A (Espaço Isolado)
 @app.get("/api/vault/open/list")
 def api_vault_open_list(
+    request: Request,
     path: Optional[str] = Query(default=""),
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    vault.require_unlocked_key(user["username"])
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
     return vault.open_list(path)
 
 
 @app.get("/api/vault/open/dirs")
 def api_vault_open_dirs(
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> List[str]:
-    vault.require_unlocked_key(user["username"])
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
     return vault.open_list_dirs()
 
 
 @app.post("/api/vault/open/mkdir")
 def api_vault_open_mkdir(
     body: MkdirRequest,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    vault.require_unlocked_key(user["username"])
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
     return vault.open_mkdir(body.path, body.name)
 
 
@@ -960,17 +1019,18 @@ async def api_vault_open_upload(
     filename: str = Query(...),
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    vault.require_unlocked_key(user["username"])
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
     return await vault.open_upload(path, filename, request)
 
 
 @app.get("/api/vault/open/thumb")
 def api_vault_open_thumb(
+    request: Request,
     path: str = Query(...),
     w: int = Query(default=480, ge=120, le=960),
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> FileResponse:
-    vault.require_unlocked_key(user["username"])
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
     thumb_path = vault.open_generate_thumb(path, width=w)
     return FileResponse(
         str(thumb_path),
@@ -981,10 +1041,11 @@ def api_vault_open_thumb(
 
 @app.get("/api/vault/open/video-preview")
 def api_vault_open_video_preview(
+    request: Request,
     path: str = Query(...),
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> FileResponse:
-    vault.require_unlocked_key(user["username"])
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
     sprite = vault.open_generate_video_preview(path)
     return FileResponse(
         str(sprite.path),
@@ -1000,11 +1061,12 @@ def api_vault_open_video_preview(
 
 @app.get("/api/vault/open/download")
 def api_vault_open_download(
+    request: Request,
     path: str = Query(...),
     inline: bool = Query(default=False),
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> FileResponse:
-    vault.require_unlocked_key(user["username"])
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
     target = vault.open_resolve_download(path)
     media_type = guess_media_type(target)
     if inline:
@@ -1014,46 +1076,51 @@ def api_vault_open_download(
 
 @app.get("/api/vault/open/content")
 def api_vault_open_read_content(
+    request: Request,
     path: str = Query(...),
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    vault.require_unlocked_key(user["username"])
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
     return vault.open_read_content(path)
 
 
 @app.put("/api/vault/open/content")
 def api_vault_open_write_content(
     body: FileContentUpdate,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    vault.require_unlocked_key(user["username"])
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
     return vault.open_write_content(body.path, body.content)
 
 
 @app.post("/api/vault/open/move")
 def api_vault_open_move(
     body: MoveRequest,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    vault.require_unlocked_key(user["username"])
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
     return vault.open_move(body.source, body.destination)
 
 
 @app.delete("/api/vault/open/delete")
 def api_vault_open_delete(
+    request: Request,
     path: str = Query(...),
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    vault.require_unlocked_key(user["username"])
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
     return vault.open_delete(path)
 
 
 # Vault Option B (Criptografado AES-256-GCM)
 @app.get("/api/vault/encrypted/list")
 def api_vault_enc_list(
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> List[Dict[str, Any]]:
-    key = vault.require_unlocked_key(user["username"])
+    key = vault.require_unlocked_key(user["username"], _vault_sid(request))
     return vault.enc_list(key)
 
 
@@ -1063,7 +1130,7 @@ async def api_vault_enc_upload(
     filename: str = Query(...),
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    key = vault.require_unlocked_key(user["username"])
+    key = vault.require_unlocked_key(user["username"], _vault_sid(request))
     return await vault.enc_upload_stream(filename, request, key)
 
 
@@ -1074,16 +1141,17 @@ def api_vault_enc_file(
     inline: bool = Query(default=False),
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> StreamingResponse:
-    key = vault.require_unlocked_key(user["username"])
+    key = vault.require_unlocked_key(user["username"], _vault_sid(request))
     return vault.stream_decrypted_response(file_id, key, request.headers.get("range"), inline=inline)
 
 
 @app.get("/api/vault/encrypted/content/{file_id}")
 def api_vault_enc_read_content(
     file_id: str,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    key = vault.require_unlocked_key(user["username"])
+    key = vault.require_unlocked_key(user["username"], _vault_sid(request))
     return vault.enc_read_content(file_id, key)
 
 
@@ -1091,9 +1159,10 @@ def api_vault_enc_read_content(
 def api_vault_enc_write_content(
     file_id: str,
     body: FileContentUpdate,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    key = vault.require_unlocked_key(user["username"])
+    key = vault.require_unlocked_key(user["username"], _vault_sid(request))
     return vault.enc_write_content(file_id, body.content, key)
 
 
@@ -1101,18 +1170,20 @@ def api_vault_enc_write_content(
 def api_vault_enc_rename(
     file_id: str,
     body: VaultRenameEncryptedRequest,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    key = vault.require_unlocked_key(user["username"])
+    key = vault.require_unlocked_key(user["username"], _vault_sid(request))
     return vault.enc_rename(file_id, body.name, key)
 
 
 @app.delete("/api/vault/encrypted/file/{file_id}")
 def api_vault_enc_delete(
     file_id: str,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    vault.require_unlocked_key(user["username"])
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
     return vault.enc_delete(file_id)
 
 
@@ -1120,18 +1191,20 @@ def api_vault_enc_delete(
 @app.post("/api/vault/encrypt-from-open")
 def api_vault_encrypt_from_open(
     body: VaultEncryptFromOpenRequest,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    key = vault.require_unlocked_key(user["username"])
+    key = vault.require_unlocked_key(user["username"], _vault_sid(request))
     return vault.encrypt_from_open(body.path, key, delete_original=body.delete_original)
 
 
 @app.post("/api/vault/decrypt-to-open")
 def api_vault_decrypt_to_open(
     body: VaultDecryptToOpenRequest,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    key = vault.require_unlocked_key(user["username"])
+    key = vault.require_unlocked_key(user["username"], _vault_sid(request))
     return vault.decrypt_to_open(
         body.file_id,
         key,
@@ -1144,13 +1217,14 @@ def api_vault_decrypt_to_open(
 @app.post("/api/vault/import-from-server")
 def api_vault_import_from_server(
     body: VaultImportFromServerRequest,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
     if not has_permission(user, "files"):
         raise HTTPException(
             status_code=403, detail="Você não tem permissão para acessar arquivos do servidor."
         )
-    key = vault.require_unlocked_key(user["username"])
+    key = vault.require_unlocked_key(user["username"], _vault_sid(request))
     scope, root_str = _user_files_access(user)
     src = _resolve_path(body.source_path, scope=scope, custom_root=root_str)
     eff_root = _effective_root(scope, root_str)
@@ -1173,13 +1247,14 @@ def api_vault_import_from_server(
 @app.post("/api/vault/export-to-server")
 def api_vault_export_to_server(
     body: VaultExportToServerRequest,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
     if not has_permission(user, "files"):
         raise HTTPException(
             status_code=403, detail="Você não tem permissão para acessar arquivos do servidor."
         )
-    key = vault.require_unlocked_key(user["username"])
+    key = vault.require_unlocked_key(user["username"], _vault_sid(request))
     scope, root_str = _user_files_access(user)
     dest_dir = _resolve_path(body.dest_dir, scope=scope, custom_root=root_str)
     return vault.export_to_server(
@@ -1219,12 +1294,13 @@ def api_system_cache_prewarm_status(
 @app.post("/api/system/cache/prewarm")
 def api_system_cache_prewarm_start(
     body: CachePrewarmRequest,
+    request: Request,
     user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
 ) -> Dict[str, Any]:
     if body.source == "vault":
         if not has_permission(user, "vault"):
             raise HTTPException(status_code=403, detail="Você não tem permissão para acessar o Cofre.")
-        vault.require_unlocked_key(user["username"])
+        vault.require_unlocked_key(user["username"], _vault_sid(request))
         root_dir = vault._resolve_open_path(body.path)
         cache_dir = vault.VAULT_CACHE_DIR
         display_path = body.path or "/"

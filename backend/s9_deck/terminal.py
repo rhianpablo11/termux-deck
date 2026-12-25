@@ -9,6 +9,7 @@ import signal
 import struct
 import termios
 import time
+import urllib.parse
 from pathlib import Path
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -91,6 +92,14 @@ async def terminal_websocket(websocket: WebSocket) -> None:
     if not has_permission(user, "terminal"):
         await websocket.close(code=4403)
         return
+    # Proteção contra Cross-Site WebSocket Hijacking (CSWSH)
+    origin = websocket.headers.get("origin")
+    if origin:
+        host = (websocket.headers.get("host") or "").lower()
+        origin_host = (urllib.parse.urlparse(origin).netloc or "").lower()
+        if not host or origin_host != host:
+            await websocket.close(code=4403)
+            return
 
     async with _SESSION_LOCK:
         if _ACTIVE_SESSIONS >= MAX_SESSIONS:

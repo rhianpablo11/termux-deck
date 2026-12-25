@@ -219,10 +219,13 @@ def is_configured() -> bool:
 
 
 def _client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for")
-    if fwd:
-        return fwd.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    peer = request.client.host if request.client else "unknown"
+    # Só confia em X-Forwarded-For quando a conexão vem de um proxy reverso local
+    if peer in ("127.0.0.1", "::1"):
+        fwd = request.headers.get("x-forwarded-for")
+        if fwd:
+            return fwd.split(",")[0].strip()
+    return peer
 
 
 def check_rate_limit(request: Request) -> None:
@@ -280,10 +283,12 @@ def create_session_token(username: Optional[str] = None) -> str:
             username = next(iter(data["users"].values()))["username"]
     if not username:
         raise RuntimeError("Nenhum usuário configurado para criar sessão")
+    found = _find_user(data, username)
+    tv = int(found[1].get("token_version", 1)) if found else 1
     secret = data["session_secret"].encode("utf-8")
     exp = int(time.time()) + SESSION_TTL_SECONDS
     nonce = secrets.token_hex(8)
-    payload = f"{exp}.{username}.{nonce}".encode("utf-8")
+    payload = f"{exp}.{username}.{nonce}.{tv}".encode("utf-8")
     b64_payload = base64.urlsafe_b64encode(payload).rstrip(b"=").decode("ascii")
     sig = hmac.new(secret, b64_payload.encode("ascii"), hashlib.sha256).hexdigest()
     return f"{b64_payload}.{sig}"
@@ -303,14 +308,18 @@ def verify_session_token(token: str) -> Optional[str]:
             return None
         padded = b64_payload + "=" * (-len(b64_payload) % 4)
         payload = base64.urlsafe_b64decode(padded).decode("utf-8")
-        parts = payload.split(".", 2)
+        parts = payload.split(".")
         if len(parts) < 3:
             return None
-        exp_str, username, _nonce = parts
+        exp_str, username, _nonce = parts[0], parts[1], parts[2]
+        token_tv = int(parts[3]) if len(parts) >= 4 else 1
         if int(exp_str) <= int(time.time()):
             return None
         found = _find_user(data, username)
         if not found:
+            return None
+        user_tv = int(found[1].get("token_version", 1))
+        if token_tv != user_tv:
             return None
         return found[1]["username"]
     except Exception:
@@ -504,6 +513,7 @@ def update_user(
         salt_hex = secrets.token_hex(16)
         u["salt"] = salt_hex
         u["password_hash"] = _hash_password(clean_pass, salt_hex)
+        u["token_version"] = int(u.get("token_version", 1)) + 1
 
     data["users"][key] = u
     save_json_atomic(AUTH_FILE, data, mode=0o600)
@@ -558,6 +568,7 @@ def update_own_credentials(
         new_salt = secrets.token_hex(16)
         u["salt"] = new_salt
         u["password_hash"] = _hash_password(clean_pass, new_salt)
+        u["token_version"] = int(u.get("token_version", 1)) + 1
 
     data["users"][old_key] = u
     data["session_secret"] = secrets.token_hex(32)

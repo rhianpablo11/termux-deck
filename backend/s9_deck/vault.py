@@ -53,7 +53,7 @@ _META_AAD = b"S9VT1-META"
 _SAFE_FILE_ID_RE = re.compile(r"^[a-f0-9]{12,64}$")
 
 _LOCK = threading.RLock()
-_SESSIONS: Dict[str, Dict[str, Any]] = {}  # username -> {"key": bytes, "last_activity": float}
+_SESSIONS: Dict[str, Dict[str, Any]] = {}  # session_id -> {"username": str, "key": bytes, "last_activity": float}
 _FAILED_UNLOCKS: Dict[str, List[float]] = {}
 _MAX_UNLOCK_FAILS = 8
 _UNLOCK_WINDOW = 300.0
@@ -138,7 +138,7 @@ def _clear_unlock_fail(key: str) -> None:
         _FAILED_UNLOCKS.pop(key, None)
 
 
-def get_status(username: str) -> Dict[str, Any]:
+def get_status(username: str, session_id: str = "") -> Dict[str, Any]:
     _ensure_vault_dirs()
     cfg = _load_config()
     if not cfg:
@@ -153,12 +153,13 @@ def get_status(username: str) -> Dict[str, Any]:
     auto_lock_min = int(cfg.get("auto_lock_minutes", 10))
     timeout_sec = max(60, auto_lock_min * 60)
     now = time.monotonic()
+    uname_low = username.lower()
     with _LOCK:
-        sess = _SESSIONS.get(username.lower())
-        if sess:
+        sess = _SESSIONS.get(session_id) if session_id else None
+        if sess and sess.get("username") == uname_low:
             elapsed = now - sess["last_activity"]
             if elapsed >= timeout_sec:
-                _SESSIONS.pop(username.lower(), None)
+                _SESSIONS.pop(session_id, None)
                 unlocked = False
                 expires = 0
             else:
@@ -190,12 +191,19 @@ def get_status(username: str) -> Dict[str, Any]:
     }
 
 
-def setup_vault(username: str, password: str, auto_lock_minutes: int = 10) -> Dict[str, Any]:
+def setup_vault(
+    username: str,
+    password: str,
+    auto_lock_minutes: int = 10,
+    session_id: str = "",
+) -> Dict[str, Any]:
     _ensure_vault_dirs()
     if _load_config() is not None:
         raise HTTPException(status_code=409, detail="Cofre já configurado.")
     if len(password or "") < 4:
         raise HTTPException(status_code=400, detail="A senha do Cofre deve ter pelo menos 4 caracteres.")
+    if not session_id:
+        raise HTTPException(status_code=401, detail="Sessão inválida para abrir o Cofre.")
     v_salt = secrets.token_hex(16)
     e_salt = secrets.token_hex(16)
     cfg = {
@@ -207,14 +215,20 @@ def setup_vault(username: str, password: str, auto_lock_minutes: int = 10) -> Di
     _save_config(cfg)
     key = _derive_bytes(password, e_salt)
     with _LOCK:
-        _SESSIONS[username.lower()] = {"key": key, "last_activity": time.monotonic()}
-    return get_status(username)
+        _SESSIONS[session_id] = {
+            "username": username.lower(),
+            "key": key,
+            "last_activity": time.monotonic(),
+        }
+    return get_status(username, session_id)
 
 
-def unlock_vault(username: str, password: str) -> Dict[str, Any]:
+def unlock_vault(username: str, password: str, session_id: str = "") -> Dict[str, Any]:
     cfg = _load_config()
     if not cfg:
         raise HTTPException(status_code=400, detail="Cofre ainda não configurado.")
+    if not session_id:
+        raise HTTPException(status_code=401, detail="Sessão inválida para destrancar o Cofre.")
     rate_key = username.lower()
     _check_unlock_rate(rate_key)
     actual = _derive_bytes(password, cfg["verifier_salt"]).hex()
@@ -224,28 +238,47 @@ def unlock_vault(username: str, password: str) -> Dict[str, Any]:
     _clear_unlock_fail(rate_key)
     key = _derive_bytes(password, cfg["enc_salt"])
     with _LOCK:
-        _SESSIONS[rate_key] = {"key": key, "last_activity": time.monotonic()}
-    return get_status(username)
+        _SESSIONS[session_id] = {
+            "username": rate_key,
+            "key": key,
+            "last_activity": time.monotonic(),
+        }
+    return get_status(username, session_id)
 
 
-def lock_vault(username: str) -> Dict[str, Any]:
+def lock_all_for_user(username: str) -> None:
+    uname_low = username.lower()
     with _LOCK:
-        _SESSIONS.pop(username.lower(), None)
-    return get_status(username)
+        to_remove = [sid for sid, s in _SESSIONS.items() if s.get("username") == uname_low]
+        for sid in to_remove:
+            _SESSIONS.pop(sid, None)
 
 
-def require_unlocked_key(username: str) -> bytes:
+def lock_vault(username: str, session_id: Optional[str] = None) -> Dict[str, Any]:
+    uname_low = username.lower()
+    if session_id:
+        with _LOCK:
+            sess = _SESSIONS.get(session_id)
+            if sess and sess.get("username") == uname_low:
+                _SESSIONS.pop(session_id, None)
+        return get_status(username, session_id)
+    lock_all_for_user(username)
+    return get_status(username, "")
+
+
+def require_unlocked_key(username: str, session_id: str = "") -> bytes:
     cfg = _load_config()
     if not cfg:
         raise HTTPException(status_code=423, detail="Cofre ainda não configurado.")
     timeout_sec = max(60, int(cfg.get("auto_lock_minutes", 10)) * 60)
     now = time.monotonic()
+    uname_low = username.lower()
     with _LOCK:
-        sess = _SESSIONS.get(username.lower())
-        if not sess:
-            raise HTTPException(status_code=423, detail="Cofre trancado.")
+        sess = _SESSIONS.get(session_id) if session_id else None
+        if not sess or sess.get("username") != uname_low:
+            raise HTTPException(status_code=423, detail="Cofre trancado neste dispositivo.")
         if (now - sess["last_activity"]) >= timeout_sec:
-            _SESSIONS.pop(username.lower(), None)
+            _SESSIONS.pop(session_id, None)
             raise HTTPException(status_code=423, detail="Cofre trancado por inatividade.")
         sess["last_activity"] = now
         return sess["key"]
@@ -258,15 +291,16 @@ def get_active_key_passive(username: Optional[str] = None) -> Optional[bytes]:
         return None
     timeout_sec = max(60, int(cfg.get("auto_lock_minutes", 10)) * 60)
     now = time.monotonic()
+    uname_low = username.lower() if username else None
     with _LOCK:
         # Remove sessões expiradas
-        expired = [u for u, s in _SESSIONS.items() if (now - s["last_activity"]) >= timeout_sec]
-        for u in expired:
-            _SESSIONS.pop(u, None)
-        if username:
-            sess = _SESSIONS.get(username.lower())
-            if sess:
-                return sess["key"]
+        expired = [sid for sid, s in _SESSIONS.items() if (now - s["last_activity"]) >= timeout_sec]
+        for sid in expired:
+            _SESSIONS.pop(sid, None)
+        if uname_low:
+            for sess in _SESSIONS.values():
+                if sess.get("username") == uname_low:
+                    return sess["key"]
         for sess in _SESSIONS.values():
             return sess["key"]
     return None
@@ -331,13 +365,13 @@ def encrypt_path_tree(source_path: Path, key: bytes, delete_original: bool = Tru
     return encrypted_names
 
 
-def update_settings(username: str, auto_lock_minutes: int) -> Dict[str, Any]:
-    require_unlocked_key(username)
+def update_settings(username: str, auto_lock_minutes: int, session_id: str = "") -> Dict[str, Any]:
+    require_unlocked_key(username, session_id)
     cfg = _load_config()
     assert cfg is not None
     cfg["auto_lock_minutes"] = max(1, min(240, int(auto_lock_minutes)))
     _save_config(cfg)
-    return get_status(username)
+    return get_status(username, session_id)
 
 
 # --- Option A: Espaço Isolado (~/.s9-deck/vault/open) ---
@@ -1178,7 +1212,12 @@ def export_to_server(
     raise HTTPException(status_code=400, detail="Modo de origem do Cofre inválido.")
 
 
-def change_vault_password(username: str, current_password: str, new_password: str) -> Dict[str, Any]:
+def change_vault_password(
+    username: str,
+    current_password: str,
+    new_password: str,
+    session_id: str = "",
+) -> Dict[str, Any]:
     cfg = _load_config()
     if not cfg:
         raise HTTPException(status_code=400, detail="Cofre ainda não configurado.")
@@ -1244,5 +1283,10 @@ def change_vault_password(username: str, current_password: str, new_password: st
 
     with _LOCK:
         _SESSIONS.clear()
-        _SESSIONS[username.lower()] = {"key": new_key, "last_activity": time.monotonic()}
-    return get_status(username)
+        if session_id:
+            _SESSIONS[session_id] = {
+                "username": username.lower(),
+                "key": new_key,
+                "last_activity": time.monotonic(),
+            }
+    return get_status(username, session_id)
