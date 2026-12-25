@@ -538,9 +538,11 @@ export interface UpscaleEstimateResult {
 export interface UpscalePreviewStatus {
   preview_id: string;
   source_name?: string;
+  source_path?: string;
   vault?: boolean;
+  vault_rel_path?: string;
   created_at?: number;
-  status: 'running' | 'done' | 'error' | 'cancelled';
+  status: 'queued' | 'running' | 'done' | 'error' | 'cancelled';
   progress_pct: number;
   fps: number;
   eta_seconds: number | null;

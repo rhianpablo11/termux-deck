@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Clock,
   Download,
+  Eye,
   File as FileIcon,
   FileCode,
   Film,
@@ -38,7 +39,7 @@ import { formatBytes } from '../lib/format';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
 import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
 import { clearVaultPreviewCache, VideoHoverThumb } from '../components/VideoHoverThumb';
-import type { FileBookmark, FileEntry, SubtitleTrack, UpscaleStatus, VaultEncryptedEntry, VaultStatus } from '../lib/types';
+import type { FileBookmark, FileEntry, SubtitleTrack, UpscalePreviewStatus, UpscaleStatus, VaultEncryptedEntry, VaultStatus } from '../lib/types';
 
 interface Props {
   canFiles?: boolean;
@@ -111,8 +112,14 @@ export function VaultView({
   const [extractMode, setExtractMode] = useState<'subfolder' | 'here'>('subfolder');
   const [extractPass, setExtractPass] = useState('');
   const [extracting, setExtracting] = useState(false);
-  const [upscaleTarget, setUpscaleTarget] = useState<FileEntry | null>(null);
+  const [upscaleTarget, setUpscaleTarget] = useState<{
+    path: string;
+    name: string;
+    size: number;
+  } | null>(null);
+  const [upscaleInitPreviewId, setUpscaleInitPreviewId] = useState<string | null>(null);
   const [upscaleStatus, setUpscaleStatus] = useState<UpscaleStatus | null>(null);
+  const [upscalePreviews, setUpscalePreviews] = useState<UpscalePreviewStatus[]>([]);
   const prevVaultUpscaleRef = useRef<Set<string>>(new Set());
   const [viewMode, setViewMode] = useState<'list' | 'grid'>(() => {
     try {
@@ -231,7 +238,9 @@ export function VaultView({
     if (status && !status.unlocked) {
       clearVaultPreviewCache();
       setUpscaleTarget(null);
+      setUpscaleInitPreviewId(null);
       setUpscaleStatus(null);
+      setUpscalePreviews([]);
     }
   }, [status]);
 
@@ -255,9 +264,20 @@ export function VaultView({
     }
   }, [status?.unlocked, loadOpen, openPath]);
 
+  const refreshVaultPreviews = useCallback(async () => {
+    if (!status?.unlocked) return;
+    try {
+      const list = await api.listUpscalePreviews(undefined, true);
+      setUpscalePreviews(list.filter((p) => p.vault));
+    } catch {
+      // ignore
+    }
+  }, [status?.unlocked]);
+
   useEffect(() => {
     if (!status?.unlocked) return;
     refreshVaultUpscaler();
+    refreshVaultPreviews();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status?.unlocked]);
 
@@ -270,6 +290,26 @@ export function VaultView({
     const t = setInterval(refreshVaultUpscaler, 3000);
     return () => clearInterval(t);
   }, [status?.unlocked, upscaleStatus, refreshVaultUpscaler]);
+
+  useEffect(() => {
+    if (!status?.unlocked) return;
+    const hasActive = upscalePreviews.some(
+      (p) => p.status === 'running' || p.status === 'queued'
+    );
+    if (!hasActive) return;
+    const t = setInterval(refreshVaultPreviews, 3000);
+    return () => clearInterval(t);
+  }, [status?.unlocked, upscalePreviews, refreshVaultPreviews]);
+
+  const openVaultPreviewItem = (pv: UpscalePreviewStatus) => {
+    if (!pv.vault_rel_path) return;
+    setUpscaleInitPreviewId(pv.preview_id);
+    setUpscaleTarget({
+      path: pv.vault_rel_path,
+      name: pv.source_name || pv.vault_rel_path.split('/').pop() || 'vídeo',
+      size: pv.src_size_bytes || 0,
+    });
+  };
 
   useEffect(() => {
     return () => {
@@ -1169,6 +1209,137 @@ export function VaultView({
             );
           })()}
 
+          {/* Live Vault Previews Banner (somente quando Cofre está destrancado) */}
+          {(() => {
+            const activePv = upscalePreviews.filter(
+              (p) => p.status === 'running' || p.status === 'queued'
+            );
+            const recentPv = upscalePreviews
+              .filter((p) => p.status === 'done' || p.status === 'error')
+              .slice(0, 3);
+            if (activePv.length === 0 && recentPv.length === 0) return null;
+            const mainPv = activePv.find((p) => p.status === 'running') || activePv[0] || null;
+            const queuedPvCount = activePv.filter((p) => p.status === 'queued').length;
+            return (
+              <div className="border-b border-sky-500/25 bg-sky-500/[0.06] px-4 py-2.5 space-y-2">
+                {mainPv && (
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {mainPv.status === 'running' ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-300 shrink-0" />
+                        ) : (
+                          <Eye className="h-3.5 w-3.5 text-sky-300 shrink-0" />
+                        )}
+                        <span className="truncate font-medium text-zinc-100">
+                          {mainPv.status === 'running'
+                            ? `Prévia: ${mainPv.source_name || 'vídeo'}`
+                            : `Prévia na fila: ${mainPv.source_name || 'vídeo'}`}
+                        </span>
+                        <span className="rounded bg-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 shrink-0">
+                          {mainPv.dst_res} · {mainPv.profile}
+                        </span>
+                        {queuedPvCount > (mainPv.status === 'queued' ? 1 : 0) && (
+                          <span className="text-[11px] text-zinc-400 shrink-0">
+                            +{queuedPvCount - (mainPv.status === 'queued' ? 1 : 0)} na fila
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 font-mono text-[11px] text-zinc-300">
+                        {mainPv.status === 'running' && (
+                          <>
+                            <span>{mainPv.progress_pct.toFixed(0)}%</span>
+                            {mainPv.eta_seconds !== null && mainPv.eta_seconds > 0 && (
+                              <span className="text-violet-200">
+                                ETA {formatUpscaleEta(mainPv.eta_seconds)}
+                              </span>
+                            )}
+                          </>
+                        )}
+                        {mainPv.vault_rel_path && (
+                          <button
+                            type="button"
+                            onClick={() => openVaultPreviewItem(mainPv)}
+                            className="text-sky-200 hover:underline font-sans"
+                          >
+                            Abrir
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await api.cancelUpscalePreview(mainPv.preview_id);
+                              refreshVaultPreviews();
+                            } catch (err) {
+                              handleVaultErr(err);
+                            }
+                          }}
+                          className="text-red-300 hover:underline font-sans"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    </div>
+                    {mainPv.status === 'running' && (
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                        <div
+                          className="h-full rounded-full bg-violet-400 transition-all duration-500"
+                          style={{ width: `${Math.max(3, mainPv.progress_pct)}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {recentPv.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="text-zinc-400 mr-1">Prévias:</span>
+                    {recentPv.map((pv) => (
+                      <div
+                        key={pv.preview_id}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 ${
+                          pv.status === 'error'
+                            ? 'border-red-500/30 bg-red-500/10 text-red-200'
+                            : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                        }`}
+                      >
+                        <span className="max-w-[160px] truncate">{pv.source_name || 'vídeo'}</span>
+                        <span className="font-mono text-[10px] opacity-80">
+                          {pv.dst_res} {pv.profile}
+                        </span>
+                        {pv.vault_rel_path && (
+                          <button
+                            type="button"
+                            onClick={() => openVaultPreviewItem(pv)}
+                            className="font-semibold underline hover:opacity-80"
+                          >
+                            {pv.status === 'error' ? 'Ver erro' : 'Ver prévia'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await api.deleteUpscalePreview(pv.preview_id);
+                              refreshVaultPreviews();
+                            } catch (err) {
+                              handleVaultErr(err);
+                            }
+                          }}
+                          className="opacity-70 hover:opacity-100"
+                          title="Dispensar prévia"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {viewMode === 'grid' ? (
             <div className="p-3 sm:p-4">
               {openEntries.length === 0 ? (
@@ -2029,11 +2200,17 @@ export function VaultView({
         fileSize={upscaleTarget?.size || 0}
         aiAvailable={upscaleStatus?.ai_available}
         aiDevice={upscaleStatus?.ai_device}
-        onClose={() => setUpscaleTarget(null)}
+        initialPreviewId={upscaleInitPreviewId}
+        onClose={() => {
+          setUpscaleTarget(null);
+          setUpscaleInitPreviewId(null);
+          refreshVaultPreviews();
+        }}
         onEnqueued={() => {
           bumpTimer();
           refreshVaultUpscaler();
         }}
+        onPreviewChanged={() => refreshVaultPreviews()}
         onNotify={onNotify}
         onError={handleVaultErr}
       />

@@ -19,6 +19,7 @@ from .telemetry import _get_battery_info
 
 UPSCALE_CONFIG_FILE = DECK_DIR / "upscale_config.json"
 UPSCALE_JOBS_FILE = DECK_DIR / "upscale_jobs.json"
+UPSCALE_PREVIEWS_FILE = DECK_DIR / "upscale_previews.json"
 UPSCALE_PREVIEW_DIR = (DECK_DIR / "cache" / "upscale_previews").resolve()
 VAULT_OPEN_DIR = (DECK_DIR / "vault" / "open").resolve()
 AI_MODEL_DIR = DECK_DIR / "models" / "upscaler"
@@ -146,13 +147,16 @@ _MAX_JOBS_KEPT = 60
 _MAX_PREVIEWS_KEPT = 10
 _PREVIEW_TTL_SEC = 2 * 3600
 _LOCK = threading.RLock()
+_GPU_LOCK = threading.Lock()
 _WAKE_EVENT = threading.Event()
+_PREVIEW_WAKE = threading.Event()
 _WORKER_STARTED = False
 _ACTIVE_PROC: Optional[subprocess.Popen] = None
 _ACTIVE_JOB_ID: Optional[str] = None
 _THERMAL_PAUSED = False
 _CONFIG_CACHE: Optional[Dict[str, Any]] = None
 _JOBS_CACHE: Optional[List[Dict[str, Any]]] = None
+_PREVIEWS_LOADED = False
 _AI_INFO_CACHE: Optional[Dict[str, Any]] = None
 _ALREADY_TARGET_CACHE: Dict[Tuple[str, float, str], bool] = {}
 
@@ -383,7 +387,7 @@ def probe_video(path: Path) -> Dict[str, Any]:
         "-v",
         "error",
         "-show_entries",
-        "format=duration,bit_rate,size:stream=codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,bit_rate",
+        "format=duration,bit_rate,size:stream=codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,bit_rate:stream_side_data=rotation:stream_tags=rotate",
         "-of",
         "json",
         str(path),
@@ -410,6 +414,20 @@ def probe_video(path: Path) -> Dict[str, Any]:
         if ctype == "video" and not src_w:
             src_w = int(st.get("width") or 0)
             src_h = int(st.get("height") or 0)
+            rot = 0
+            try:
+                for sd in st.get("side_data_list") or []:
+                    if "rotation" in sd:
+                        rot = int(round(float(sd["rotation"])))
+                        break
+                if rot == 0:
+                    tag_rot = (st.get("tags") or {}).get("rotate")
+                    if tag_rot is not None:
+                        rot = int(round(float(tag_rot)))
+            except (TypeError, ValueError):
+                rot = 0
+            if abs(rot) % 180 == 90:
+                src_w, src_h = src_h, src_w
             video_codec = str(st.get("codec_name") or "")
             fps = _parse_fps(st.get("avg_frame_rate") or st.get("r_frame_rate") or "")
             try:
@@ -856,33 +874,72 @@ def get_status(include_config: bool = True, include_vault: bool = False) -> Dict
     return resp
 
 
+def _load_previews_unlocked() -> Dict[str, Dict[str, Any]]:
+    global _PREVIEWS_LOADED
+    if not _PREVIEWS_LOADED:
+        _PREVIEWS_LOADED = True
+        raw = load_json(UPSCALE_PREVIEWS_FILE, [])
+        if isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, dict) and _SAFE_PREVIEW_ID_RE.match(str(item.get("preview_id") or "")):
+                    _PREVIEW_TASKS[item["preview_id"]] = item
+        # Also import legacy meta.json completed entries if absent
+        if UPSCALE_PREVIEW_DIR.is_dir():
+            for d in UPSCALE_PREVIEW_DIR.iterdir():
+                if not d.is_dir() or d.name in _PREVIEW_TASKS or not _SAFE_PREVIEW_ID_RE.match(d.name):
+                    continue
+                mf = d / "meta.json"
+                if mf.is_file() and (d / "orig.mp4").is_file() and (d / "up.mp4").is_file():
+                    meta = load_json(mf, {})
+                    if meta.get("status") == "done":
+                        _PREVIEW_TASKS[d.name] = meta
+    return _PREVIEW_TASKS
+
+
+def _save_previews_unlocked() -> None:
+    tasks = _load_previews_unlocked()
+    ordered = sorted(tasks.values(), key=lambda x: float(x.get("created_at") or 0.0), reverse=True)
+    save_json_atomic(UPSCALE_PREVIEWS_FILE, ordered[:30], mode=0o600)
+
+
 def _cleanup_old_previews() -> None:
-    if not UPSCALE_PREVIEW_DIR.is_dir():
-        return
     now = time.time()
-    dirs: List[Tuple[float, Path]] = []
-    for d in UPSCALE_PREVIEW_DIR.iterdir():
-        if not d.is_dir():
-            continue
-        with _LOCK:
-            task = _PREVIEW_TASKS.get(d.name)
-            if task and task.get("status") == "running":
+    removed_ids: List[str] = []
+    with _LOCK:
+        tasks = _load_previews_unlocked()
+        active_ids = [
+            pid for pid, t in tasks.items() if t.get("status") in ("queued", "running")
+        ]
+        finished = sorted(
+            [
+                (float(t.get("created_at") or 0.0), pid, t)
+                for pid, t in tasks.items()
+                if t.get("status") not in ("queued", "running")
+            ],
+            reverse=True,
+        )
+        kept_finished = 0
+        for created, pid, t in finished:
+            ttl = _PREVIEW_TTL_SEC if t.get("status") == "done" else 30 * 60
+            if (now - created) > ttl or kept_finished >= _MAX_PREVIEWS_KEPT:
+                tasks.pop(pid, None)
+                removed_ids.append(pid)
+            else:
+                kept_finished += 1
+        if removed_ids:
+            _save_previews_unlocked()
+        known_ids = set(tasks.keys()) | set(active_ids)
+
+    for pid in removed_ids:
+        shutil.rmtree(UPSCALE_PREVIEW_DIR / pid, ignore_errors=True)
+
+    # Remove orphaned directories left behind on disk (e.g. from aborted runs)
+    if UPSCALE_PREVIEW_DIR.is_dir():
+        for d in UPSCALE_PREVIEW_DIR.iterdir():
+            if not d.is_dir():
                 continue
-        try:
-            mt = d.stat().st_mtime
-        except OSError:
-            continue
-        if (now - mt) > _PREVIEW_TTL_SEC:
-            shutil.rmtree(d, ignore_errors=True)
-            with _LOCK:
-                _PREVIEW_TASKS.pop(d.name, None)
-        else:
-            dirs.append((mt, d))
-    dirs.sort(reverse=True)
-    for _, old_dir in dirs[_MAX_PREVIEWS_KEPT:]:
-        shutil.rmtree(old_dir, ignore_errors=True)
-        with _LOCK:
-            _PREVIEW_TASKS.pop(old_dir.name, None)
+            if d.name not in known_ids:
+                shutil.rmtree(d, ignore_errors=True)
 
 
 def clear_vault_previews() -> None:
@@ -917,10 +974,13 @@ def clear_vault_previews() -> None:
 
 
 def _public_preview_task(t: Dict[str, Any]) -> Dict[str, Any]:
+    is_v = bool(t.get("vault", False))
     out: Dict[str, Any] = {
         "preview_id": t["preview_id"],
         "source_name": str(t.get("source_name") or Path(str(t.get("source_path") or "")).name),
-        "vault": bool(t.get("vault", False)),
+        "source_path": "" if is_v else str(t.get("source_path") or ""),
+        "vault": is_v,
+        "vault_rel_path": str(t.get("vault_rel_path") or "") if is_v else "",
         "created_at": t.get("created_at", 0),
         "status": t["status"],
         "progress_pct": round(float(t.get("progress_pct") or 0.0), 1),
@@ -952,24 +1012,33 @@ def _public_preview_task(t: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def _run_preview_task(
-    preview_id: str,
-    src: Path,
-    info: Dict[str, Any],
-    dims: Dict[str, Any],
-    target: str,
-    profile: str,
-    codec: str,
-    enc: Dict[str, Any],
-    threads: int,
-    st: float,
-    clip_sec: float,
-) -> None:
+def _run_preview_task(preview_id: str) -> None:
+    with _LOCK:
+        task = _load_previews_unlocked().get(preview_id)
+        if not task or task.get("cancel_requested"):
+            if task and task.get("cancel_requested"):
+                task["status"] = "cancelled"
+                task["eta_seconds"] = None
+                _save_previews_unlocked()
+            return
+        src = Path(task["source_path"])
+        is_vault = bool(task.get("vault", False))
+        target = str(task["target"])
+        profile = str(task["profile"])
+        codec = str(task["codec"])
+        st = float(task.get("start_seconds") or 0.0)
+        clip_sec = float(task.get("clip_seconds") or 5.0)
+        task["status"] = "running"
+        task["progress_pct"] = 0.0
+        task["fps"] = 0.0
+        task["error"] = None
+        _save_previews_unlocked()
+
     pdir = UPSCALE_PREVIEW_DIR / preview_id
+    pdir.mkdir(parents=True, exist_ok=True)
     orig_out = pdir / "orig.mp4"
     up_out = pdir / "up.mp4"
-    dur = float(info.get("duration") or 0.0)
-    src_fps = float(info.get("fps") or 24.0)
+    err_log = pdir / "ffmpeg.err"
 
     def _lower_prio() -> None:
         try:
@@ -978,16 +1047,40 @@ def _run_preview_task(
             pass
 
     def _finish_error(msg: str) -> None:
-        shutil.rmtree(pdir, ignore_errors=True)
+        # Remove heavy broken media files, but keep entry persisted so user sees the error.
+        for f in (orig_out, up_out, pdir / "up_view.mp4", err_log):
+            try:
+                f.unlink(missing_ok=True)
+            except OSError:
+                pass
         with _LOCK:
             _PREVIEW_PROCS.pop(preview_id, None)
-            task = _PREVIEW_TASKS.get(preview_id)
-            if task:
-                task["status"] = "cancelled" if task.get("cancel_requested") else "error"
-                task["error"] = None if task.get("cancel_requested") else msg
-                task["eta_seconds"] = None
+            t = _load_previews_unlocked().get(preview_id)
+            if t:
+                t["status"] = "cancelled" if t.get("cancel_requested") else "error"
+                t["error"] = None if t.get("cancel_requested") else msg
+                t["eta_seconds"] = None
+                _save_previews_unlocked()
 
+    is_ai = profile == "ai"
+    gpu_acquired = False
     try:
+        _check_source_allowed(src, is_vault)
+        if not src.is_file():
+            _finish_error("Arquivo de vídeo não encontrado.")
+            return
+        info = probe_video(src)
+        dims = compute_target_dims(info["width"], info["height"], target)
+        enc = _compute_encode_params(codec, profile, target, info["bitrate_kbps"])
+        dur = float(info.get("duration") or 0.0)
+        src_fps = float(info.get("fps") or 24.0)
+        cfg = load_config()
+        threads = int(cfg["threads"])
+        if not is_ai:
+            with _LOCK:
+                if _ACTIVE_JOB_ID is not None:
+                    threads = min(2, threads)
+
         orig_cmd = [
             "ffmpeg",
             "-y",
@@ -1022,19 +1115,35 @@ def _run_preview_task(
             "+faststart",
             str(orig_out),
         ]
-        subprocess.run(orig_cmd, timeout=60.0, check=False, preexec_fn=_lower_prio)
+        res_orig = subprocess.run(
+            orig_cmd,
+            capture_output=True,
+            text=True,
+            timeout=90.0,
+            check=False,
+            preexec_fn=_lower_prio,
+        )
         with _LOCK:
-            task = _PREVIEW_TASKS.get(preview_id)
-            if not task or task.get("cancel_requested"):
+            t = _load_previews_unlocked().get(preview_id)
+            if not t or t.get("cancel_requested"):
                 _finish_error("Cancelado.")
                 return
 
-        if not orig_out.is_file():
-            _finish_error("Falha ao extrair trecho original do vídeo.")
+        if res_orig.returncode != 0 or not orig_out.is_file() or orig_out.stat().st_size < 500:
+            detail = (res_orig.stderr or "").strip()[-240:]
+            _finish_error(f"Falha ao extrair trecho original: {detail or 'erro ffmpeg'}")
             return
 
+        if is_ai:
+            _GPU_LOCK.acquire()
+            gpu_acquired = True
+            with _LOCK:
+                t = _load_previews_unlocked().get(preview_id)
+                if not t or t.get("cancel_requested"):
+                    _finish_error("Cancelado.")
+                    return
+
         env = os.environ.copy()
-        is_ai = profile == "ai"
         if is_ai:
             backend_dir = str(Path(__file__).resolve().parent.parent)
             env["PYTHONPATH"] = backend_dir + (
@@ -1073,92 +1182,109 @@ def _run_preview_task(
                 clip_sec=clip_sec,
             )
 
+        last_ai_error = ""
         t0 = time.monotonic()
-        proc = subprocess.Popen(
-            up_cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            bufsize=1,
-            env=env,
-            preexec_fn=_lower_prio,
-        )
-        with _LOCK:
-            _PREVIEW_PROCS[preview_id] = proc
-            if (_PREVIEW_TASKS.get(preview_id) or {}).get("cancel_requested"):
-                try:
-                    proc.send_signal(signal.SIGTERM)
-                except Exception:
-                    pass
-
-        assert proc.stdout is not None
-        for raw_line in proc.stdout:
-            line = raw_line.strip()
-            if not line:
-                continue
+        with open(err_log, "wb") as err_fh:
+            proc = subprocess.Popen(
+                up_cmd,
+                stdout=subprocess.PIPE,
+                stderr=err_fh,
+                text=True,
+                bufsize=1,
+                env=env,
+                preexec_fn=_lower_prio,
+            )
             with _LOCK:
-                task = _PREVIEW_TASKS.get(preview_id)
-                if not task or task.get("cancel_requested"):
+                _PREVIEW_PROCS[preview_id] = proc
+                if (_load_previews_unlocked().get(preview_id) or {}).get("cancel_requested"):
                     try:
                         proc.send_signal(signal.SIGTERM)
                     except Exception:
                         pass
-                    break
-                if is_ai and line.startswith("PROGRESS "):
-                    parts = line.split()
-                    if len(parts) >= 4:
-                        try:
-                            done_f = int(parts[1])
-                            total_f = max(1, int(parts[2]))
-                            cur_fps = float(parts[3])
-                            task["progress_pct"] = min(99.0, (done_f / total_f) * 100.0)
-                            task["fps"] = cur_fps
-                            task["eta_seconds"] = (
-                                int((total_f - done_f) / cur_fps)
-                                if cur_fps > 0 and total_f > done_f
-                                else None
-                            )
-                        except ValueError:
-                            pass
-                elif "=" in line:
-                    key, val = line.split("=", 1)
-                    if key == "out_time_us" and clip_sec > 0:
-                        try:
-                            cur_s = max(0.0, int(val) / 1_000_000.0)
-                            pct = min(99.0, (cur_s / clip_sec) * 100.0)
-                            elapsed_now = max(0.1, time.monotonic() - t0)
-                            task["progress_pct"] = pct
-                            if cur_s > 0.05:
-                                task["eta_seconds"] = max(
-                                    0, int(elapsed_now * (clip_sec - cur_s) / cur_s)
-                                )
-                        except ValueError:
-                            pass
-                    elif key == "fps":
-                        try:
-                            task["fps"] = float(val)
-                        except ValueError:
-                            pass
 
-        try:
-            rc = proc.wait(timeout=6.0)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            rc = proc.wait(timeout=3.0)
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                if is_ai and line.startswith("ERROR "):
+                    last_ai_error = line[6:].strip()
+                    continue
+                with _LOCK:
+                    t = _load_previews_unlocked().get(preview_id)
+                    if not t or t.get("cancel_requested"):
+                        try:
+                            proc.send_signal(signal.SIGTERM)
+                        except Exception:
+                            pass
+                        break
+                    if is_ai and line.startswith("PROGRESS "):
+                        parts = line.split()
+                        if len(parts) >= 4:
+                            try:
+                                done_f = int(parts[1])
+                                total_f = max(1, int(parts[2]))
+                                cur_fps = float(parts[3])
+                                t["progress_pct"] = min(99.0, (done_f / total_f) * 100.0)
+                                t["fps"] = cur_fps
+                                t["eta_seconds"] = (
+                                    int((total_f - done_f) / cur_fps)
+                                    if cur_fps > 0 and total_f > done_f
+                                    else None
+                                )
+                            except ValueError:
+                                pass
+                    elif "=" in line:
+                        key, val = line.split("=", 1)
+                        if key == "out_time_us" and clip_sec > 0:
+                            try:
+                                cur_s = max(0.0, int(val) / 1_000_000.0)
+                                pct = min(99.0, (cur_s / clip_sec) * 100.0)
+                                elapsed_now = max(0.1, time.monotonic() - t0)
+                                t["progress_pct"] = pct
+                                if cur_s > 0.05:
+                                    t["eta_seconds"] = max(
+                                        0, int(elapsed_now * (clip_sec - cur_s) / cur_s)
+                                    )
+                            except ValueError:
+                                pass
+                        elif key == "fps":
+                            try:
+                                t["fps"] = float(val)
+                            except ValueError:
+                                pass
+
+            try:
+                rc = proc.wait(timeout=8.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                rc = proc.wait(timeout=4.0)
         elapsed = max(0.1, time.monotonic() - t0)
+
+        err_detail = last_ai_error
+        if not err_detail and err_log.is_file():
+            try:
+                err_detail = err_log.read_text(encoding="utf-8", errors="ignore").strip()[-280:]
+            except OSError:
+                err_detail = ""
+        try:
+            err_log.unlink(missing_ok=True)
+        except OSError:
+            pass
 
         with _LOCK:
             _PREVIEW_PROCS.pop(preview_id, None)
-            task = _PREVIEW_TASKS.get(preview_id)
-            if not task or task.get("cancel_requested"):
+            t = _load_previews_unlocked().get(preview_id)
+            if not t or t.get("cancel_requested"):
                 shutil.rmtree(pdir, ignore_errors=True)
-                if task:
-                    task["status"] = "cancelled"
-                    task["eta_seconds"] = None
+                if t:
+                    t["status"] = "cancelled"
+                    t["eta_seconds"] = None
+                    _save_previews_unlocked()
                 return
 
         if rc != 0 or not up_out.is_file() or up_out.stat().st_size < 500:
-            _finish_error(f"Falha ao processar prévia (código {rc}).")
+            _finish_error(err_detail or f"Falha ao processar prévia (código {rc}).")
             return
 
         clip_orig_bytes = orig_out.stat().st_size
@@ -1196,7 +1322,7 @@ def _run_preview_task(
                         "+faststart",
                         str(up_view),
                     ],
-                    timeout=45.0,
+                    timeout=60.0,
                     check=False,
                     preexec_fn=_lower_prio,
                 )
@@ -1204,9 +1330,9 @@ def _run_preview_task(
                 pass
 
         with _LOCK:
-            task = _PREVIEW_TASKS.get(preview_id)
-            if task:
-                task.update(
+            t = _load_previews_unlocked().get(preview_id)
+            if t:
+                t.update(
                     {
                         "status": "done",
                         "progress_pct": 100.0,
@@ -1220,12 +1346,37 @@ def _run_preview_task(
                     }
                 )
                 persisted = {
-                    **_public_preview_task(task),
-                    "source_path": task["source_path"],
+                    **_public_preview_task(t),
+                    "source_path": t["source_path"],
+                    "vault_rel_path": t.get("vault_rel_path", ""),
                 }
                 save_json_atomic(pdir / "meta.json", persisted, mode=0o600)
+                _save_previews_unlocked()
+    except HTTPException as exc:
+        _finish_error(str(exc.detail))
     except Exception as exc:
         _finish_error(f"Erro ao gerar prévia: {exc}")
+    finally:
+        if gpu_acquired:
+            _GPU_LOCK.release()
+
+
+def _preview_worker_loop() -> None:
+    while True:
+        next_id: Optional[str] = None
+        with _LOCK:
+            tasks = _load_previews_unlocked()
+            queued = sorted(
+                [t for t in tasks.values() if t.get("status") == "queued" and not t.get("cancel_requested")],
+                key=lambda x: float(x.get("created_at") or 0.0),
+            )
+            if queued:
+                next_id = queued[0]["preview_id"]
+        if next_id is None:
+            _PREVIEW_WAKE.wait(timeout=15.0)
+            _PREVIEW_WAKE.clear()
+            continue
+        _run_preview_task(next_id)
 
 
 def start_preview(
@@ -1235,6 +1386,7 @@ def start_preview(
     codec: str = "h264",
     start_sec: Optional[float] = None,
     is_vault: bool = False,
+    vault_rel_path: str = "",
 ) -> Dict[str, Any]:
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise HTTPException(status_code=500, detail="ffmpeg/ffprobe não está instalado no servidor.")
@@ -1251,6 +1403,18 @@ def start_preview(
     info = probe_video(src)
     dims = compute_target_dims(info["width"], info["height"], target)
     _validate_request_combo(info, dims, target, profile, codec)
+
+    # Deduplicate if identical preview is already queued or running
+    with _LOCK:
+        for existing in _load_previews_unlocked().values():
+            if (
+                existing.get("source_path") == str(src)
+                and existing.get("target") == target
+                and existing.get("profile") == profile
+                and existing.get("codec") == codec
+                and existing.get("status") in ("queued", "running")
+            ):
+                return _public_preview_task(existing)
 
     dur = float(info["duration"] or 0.0)
     clip_sec = _choose_preview_clip_seconds(info, profile)
@@ -1275,6 +1439,7 @@ def start_preview(
         "source_path": str(src),
         "source_name": src.name,
         "vault": bool(is_vault),
+        "vault_rel_path": vault_rel_path if is_vault else "",
         "created_at": created_at,
     }
     save_json_atomic(pdir / "meta.json", meta, mode=0o600)
@@ -1284,8 +1449,9 @@ def start_preview(
         "source_path": str(src),
         "source_name": src.name,
         "vault": bool(is_vault),
+        "vault_rel_path": vault_rel_path if is_vault else "",
         "created_at": created_at,
-        "status": "running",
+        "status": "queued",
         "progress_pct": 0.0,
         "fps": 0.0,
         "eta_seconds": est_prev_sec,
@@ -1302,14 +1468,10 @@ def start_preview(
         "error": None,
     }
     with _LOCK:
-        _PREVIEW_TASKS[preview_id] = task
+        _load_previews_unlocked()[preview_id] = task
+        _save_previews_unlocked()
         snapshot = _public_preview_task(task)
-
-    threading.Thread(
-        target=_run_preview_task,
-        args=(preview_id, src, info, dims, target, profile, codec, enc, threads, st, clip_sec),
-        daemon=True,
-    ).start()
+    _PREVIEW_WAKE.set()
     return snapshot
 
 
@@ -1317,9 +1479,13 @@ def get_preview_meta(preview_id: str) -> Dict[str, Any]:
     if not _SAFE_PREVIEW_ID_RE.match(preview_id or ""):
         raise HTTPException(status_code=400, detail="Prévia inválida.")
     with _LOCK:
-        task = _PREVIEW_TASKS.get(preview_id)
+        task = _load_previews_unlocked().get(preview_id)
         if task:
-            return {"source_path": task["source_path"], "vault": bool(task.get("vault"))}
+            return {
+                "source_path": task["source_path"],
+                "vault": bool(task.get("vault")),
+                "vault_rel_path": task.get("vault_rel_path", ""),
+            }
     meta_file = (UPSCALE_PREVIEW_DIR / preview_id / "meta.json").resolve()
     try:
         meta_file.relative_to(UPSCALE_PREVIEW_DIR)
@@ -1334,20 +1500,9 @@ def get_preview_status(preview_id: str) -> Dict[str, Any]:
     if not _SAFE_PREVIEW_ID_RE.match(preview_id or ""):
         raise HTTPException(status_code=400, detail="Prévia inválida.")
     with _LOCK:
-        task = _PREVIEW_TASKS.get(preview_id)
+        task = _load_previews_unlocked().get(preview_id)
         if task:
             return _public_preview_task(task)
-    # Disk fallback so saved previews survive backend restarts
-    pdir = (UPSCALE_PREVIEW_DIR / preview_id).resolve()
-    try:
-        pdir.relative_to(UPSCALE_PREVIEW_DIR)
-    except ValueError:
-        raise HTTPException(status_code=403, detail="Acesso bloqueado.")
-    meta_file = pdir / "meta.json"
-    if meta_file.is_file() and (pdir / "orig.mp4").is_file() and (pdir / "up.mp4").is_file():
-        meta = load_json(meta_file, {})
-        if meta.get("status") == "done":
-            return {k: v for k, v in meta.items() if k != "source_path"}
     raise HTTPException(status_code=404, detail="Prévia expirada ou não encontrada.")
 
 
@@ -1357,42 +1512,23 @@ def list_previews(
     source_path: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     _cleanup_old_previews()
-    items_by_id: Dict[str, Dict[str, Any]] = {}
-    with _LOCK:
-        for pid, task in _PREVIEW_TASKS.items():
-            if task.get("status") not in ("running", "done"):
-                continue
-            items_by_id[pid] = {
-                **_public_preview_task(task),
-                "_source_path": str(task.get("source_path") or ""),
-            }
-    if UPSCALE_PREVIEW_DIR.is_dir():
-        for d in UPSCALE_PREVIEW_DIR.iterdir():
-            if not d.is_dir() or d.name in items_by_id:
-                continue
-            mf = d / "meta.json"
-            if not mf.is_file() or not (d / "orig.mp4").is_file() or not (d / "up.mp4").is_file():
-                continue
-            meta = load_json(mf, {})
-            if meta.get("status") != "done":
-                continue
-            sp = str(meta.get("source_path") or "")
-            pub = {k: v for k, v in meta.items() if k != "source_path"}
-            pub["_source_path"] = sp
-            items_by_id[d.name] = pub
-
     result: List[Dict[str, Any]] = []
     norm_src = str(Path(source_path).resolve()) if source_path else None
-    for it in items_by_id.values():
-        is_v = bool(it.get("vault", False))
-        if only_vault and not is_v:
-            continue
-        if is_v and not include_vault:
-            continue
-        if norm_src and it.get("_source_path") != norm_src:
-            continue
-        clean = {k: v for k, v in it.items() if k != "_source_path"}
-        result.append(clean)
+    with _LOCK:
+        for task in _load_previews_unlocked().values():
+            if task.get("status") not in ("queued", "running", "done", "error"):
+                continue
+            is_v = bool(task.get("vault", False))
+            if only_vault and not is_v:
+                continue
+            if is_v and not include_vault:
+                continue
+            if norm_src and str(task.get("source_path") or "") != norm_src:
+                continue
+            pub = _public_preview_task(task)
+            if not is_v:
+                pub["source_path"] = str(task.get("source_path") or "")
+            result.append(pub)
     result.sort(key=lambda x: float(x.get("created_at") or 0), reverse=True)
     return result
 
@@ -1402,10 +1538,11 @@ def delete_preview(preview_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="Prévia inválida.")
     proc: Optional[subprocess.Popen] = None
     with _LOCK:
-        task = _PREVIEW_TASKS.pop(preview_id, None)
+        task = _load_previews_unlocked().pop(preview_id, None)
         if task:
             task["cancel_requested"] = True
             proc = _PREVIEW_PROCS.pop(preview_id, None)
+            _save_previews_unlocked()
     if proc is not None:
         try:
             proc.send_signal(signal.SIGTERM)
@@ -1425,10 +1562,15 @@ def cancel_preview(preview_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="Prévia inválida.")
     proc: Optional[subprocess.Popen] = None
     with _LOCK:
-        task = _PREVIEW_TASKS.get(preview_id)
+        task = _load_previews_unlocked().get(preview_id)
         if not task:
             raise HTTPException(status_code=404, detail="Prévia não encontrada.")
         task["cancel_requested"] = True
+        if task.get("status") == "queued":
+            task["status"] = "cancelled"
+            task["eta_seconds"] = None
+            _save_previews_unlocked()
+            return _public_preview_task(task)
         if task.get("status") == "running":
             proc = _PREVIEW_PROCS.get(preview_id)
         else:
@@ -1770,8 +1912,17 @@ def _run_job(job: Dict[str, Any]) -> None:
     cancelled = False
     last_temp_check = time.monotonic()
     crit_temp = float(cfg["max_temp_c"]) + 4.0
+    gpu_acquired = False
 
     try:
+        if is_ai:
+            _GPU_LOCK.acquire()
+            gpu_acquired = True
+            with _LOCK:
+                if job.get("cancel_requested"):
+                    cancelled = True
+            if cancelled:
+                return
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
@@ -1871,6 +2022,8 @@ def _run_job(job: Dict[str, Any]) -> None:
             _save_jobs_unlocked()
         return
     finally:
+        if gpu_acquired:
+            _GPU_LOCK.release()
         with _LOCK:
             _ACTIVE_PROC = None
             _ACTIVE_JOB_ID = None
@@ -1996,8 +2149,24 @@ def start_worker() -> None:
                 changed = True
         if changed:
             _save_jobs_unlocked()
-    t = threading.Thread(target=_worker_loop, name="s9-upscaler", daemon=True)
-    t.start()
+
+        pv_changed = False
+        for t in _load_previews_unlocked().values():
+            if t.get("status") == "running":
+                sp = Path(str(t.get("source_path") or ""))
+                if sp.is_file():
+                    t["status"] = "queued"
+                    t["progress_pct"] = 0.0
+                    t["fps"] = 0.0
+                else:
+                    t["status"] = "error"
+                    t["error"] = "Arquivo de origem não encontrado após reinício."
+                pv_changed = True
+        if pv_changed:
+            _save_previews_unlocked()
+    _cleanup_old_previews()
+    threading.Thread(target=_worker_loop, name="s9-upscaler", daemon=True).start()
+    threading.Thread(target=_preview_worker_loop, name="s9-upscaler-preview", daemon=True).start()
 
 
 def scan_watch_folders(force: bool = False) -> Dict[str, int]:

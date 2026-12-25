@@ -228,7 +228,7 @@ def main() -> int:
             in_args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, preexec_fn=_lower_prio
         )
         enc_proc = subprocess.Popen(
-            enc_args, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, preexec_fn=_lower_prio
+            enc_args, stdin=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=_lower_prio
         )
         assert dec_proc.stdout is not None and enc_proc.stdin is not None
 
@@ -253,6 +253,12 @@ def main() -> int:
         except Exception:
             pass
         enc_rc = enc_proc.wait(timeout=30.0)
+        enc_err = ""
+        if enc_rc != 0 and enc_proc.stderr is not None:
+            try:
+                enc_err = enc_proc.stderr.read().decode("utf-8", errors="ignore").strip()[-300:]
+            except Exception:
+                pass
         dec_proc.wait(timeout=5.0)
 
         if _STOP:
@@ -261,7 +267,13 @@ def main() -> int:
             except Exception:
                 pass
             return 143
-        return 0 if enc_rc == 0 and done > 0 else (enc_rc or 1)
+        if enc_rc != 0:
+            print(f"ERROR Encoder falhou ({enc_rc}): {enc_err or 'sem detalhes'}", flush=True)
+            return enc_rc
+        if done == 0:
+            print("ERROR Nenhum quadro foi decodificado do vídeo.", flush=True)
+            return 1
+        return 0
     except Exception as exc:
         print(f"ERROR {exc}", flush=True)
         return 1

@@ -48,6 +48,7 @@ import type {
   FileEntry,
   NavTab,
   SubtitleTrack,
+  UpscalePreviewStatus,
   UpscaleStatus,
   VaultStatus,
   VideoInfo,
@@ -135,8 +136,14 @@ export function FilesView({
   const [extractMode, setExtractMode] = useState<'subfolder' | 'here'>('subfolder');
   const [extractPass, setExtractPass] = useState('');
   const [extracting, setExtracting] = useState(false);
-  const [upscaleTarget, setUpscaleTarget] = useState<FileEntry | null>(null);
+  const [upscaleTarget, setUpscaleTarget] = useState<{
+    path: string;
+    name: string;
+    size: number;
+  } | null>(null);
+  const [upscaleInitPreviewId, setUpscaleInitPreviewId] = useState<string | null>(null);
   const [upscaleStatus, setUpscaleStatus] = useState<UpscaleStatus | null>(null);
+  const [upscalePreviews, setUpscalePreviews] = useState<UpscalePreviewStatus[]>([]);
   const prevActiveUpscaleRef = useRef<Set<string>>(new Set());
   const [viewMode, setViewMode] = useState<'list' | 'grid'>(() => {
     try {
@@ -558,8 +565,18 @@ export function FilesView({
     }
   }, [currentPath, loadDir]);
 
+  const refreshUpscalePreviews = useCallback(async () => {
+    try {
+      const list = await api.listUpscalePreviews(undefined, false);
+      setUpscalePreviews(list.filter((p) => !p.vault));
+    } catch {
+      // silent
+    }
+  }, []);
+
   useEffect(() => {
     refreshUpscaler();
+    refreshUpscalePreviews();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -572,8 +589,28 @@ export function FilesView({
     return () => clearInterval(t);
   }, [upscaleStatus, refreshUpscaler]);
 
+  useEffect(() => {
+    const hasActive = upscalePreviews.some(
+      (p) => p.status === 'running' || p.status === 'queued'
+    );
+    if (!hasActive) return;
+    const t = setInterval(refreshUpscalePreviews, 3000);
+    return () => clearInterval(t);
+  }, [upscalePreviews, refreshUpscalePreviews]);
+
   const openUpscaleModal = (entry: FileEntry) => {
-    setUpscaleTarget(entry);
+    setUpscaleInitPreviewId(null);
+    setUpscaleTarget({ path: entry.path, name: entry.name, size: entry.size });
+  };
+
+  const openUpscalePreviewItem = (pv: UpscalePreviewStatus) => {
+    if (!pv.source_path) return;
+    setUpscaleInitPreviewId(pv.preview_id);
+    setUpscaleTarget({
+      path: pv.source_path,
+      name: pv.source_name || pv.source_path.split('/').pop() || 'vídeo',
+      size: pv.src_size_bytes || 0,
+    });
   };
 
   const handleExtract = async (e: FormEvent) => {
@@ -796,6 +833,137 @@ export function FilesView({
                 style={{ width: `${Math.max(main.status === 'running' ? 3 : 0, main.progress_pct)}%` }}
               />
             </div>
+          </div>
+        );
+      })()}
+
+      {/* Live Upscaler Previews Banner */}
+      {(() => {
+        const activePv = upscalePreviews.filter(
+          (p) => p.status === 'running' || p.status === 'queued'
+        );
+        const recentPv = upscalePreviews
+          .filter((p) => p.status === 'done' || p.status === 'error')
+          .slice(0, 3);
+        if (activePv.length === 0 && recentPv.length === 0) return null;
+        const mainPv = activePv.find((p) => p.status === 'running') || activePv[0] || null;
+        const queuedPvCount = activePv.filter((p) => p.status === 'queued').length;
+        return (
+          <div className="glass-card border-sky-500/25 bg-sky-500/[0.05] p-3 space-y-2">
+            {mainPv && (
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {mainPv.status === 'running' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-300 shrink-0" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5 text-sky-300 shrink-0" />
+                    )}
+                    <span className="truncate font-medium text-zinc-100">
+                      {mainPv.status === 'running'
+                        ? `Prévia: ${mainPv.source_name || 'vídeo'}`
+                        : `Prévia na fila: ${mainPv.source_name || 'vídeo'}`}
+                    </span>
+                    <span className="rounded bg-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 shrink-0">
+                      {mainPv.dst_res} · {mainPv.profile}
+                    </span>
+                    {queuedPvCount > (mainPv.status === 'queued' ? 1 : 0) && (
+                      <span className="text-[11px] text-zinc-400 shrink-0">
+                        +{queuedPvCount - (mainPv.status === 'queued' ? 1 : 0)} na fila
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 text-[11px] font-mono text-zinc-300">
+                    {mainPv.status === 'running' && (
+                      <>
+                        <span>{mainPv.progress_pct.toFixed(0)}%</span>
+                        {mainPv.eta_seconds !== null && mainPv.eta_seconds > 0 && (
+                          <span className="text-violet-200">
+                            ETA {formatUpscaleEta(mainPv.eta_seconds)}
+                          </span>
+                        )}
+                      </>
+                    )}
+                    {mainPv.source_path && (
+                      <button
+                        type="button"
+                        onClick={() => openUpscalePreviewItem(mainPv)}
+                        className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[11px] font-sans text-sky-200 hover:bg-sky-500/20"
+                      >
+                        Abrir
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await api.cancelUpscalePreview(mainPv.preview_id);
+                          await refreshUpscalePreviews();
+                        } catch (err) {
+                          handleError(err);
+                        }
+                      }}
+                      className="rounded-lg border border-red-500/30 bg-red-500/10 px-2 py-0.5 text-[11px] font-sans text-red-300 hover:bg-red-500/20"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+                {mainPv.status === 'running' && (
+                  <div className="h-1 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                    <div
+                      className="h-full rounded-full bg-violet-400 transition-all duration-500"
+                      style={{ width: `${Math.max(3, mainPv.progress_pct)}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {recentPv.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="text-zinc-400 mr-1">Prévias:</span>
+                {recentPv.map((pv) => (
+                  <div
+                    key={pv.preview_id}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 ${
+                      pv.status === 'error'
+                        ? 'border-red-500/30 bg-red-500/10 text-red-200'
+                        : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                    }`}
+                  >
+                    <span className="max-w-[160px] truncate">{pv.source_name || 'vídeo'}</span>
+                    <span className="font-mono text-[10px] opacity-80">
+                      {pv.dst_res} {pv.profile}
+                    </span>
+                    {pv.source_path && (
+                      <button
+                        type="button"
+                        onClick={() => openUpscalePreviewItem(pv)}
+                        className="font-semibold underline hover:opacity-80"
+                      >
+                        {pv.status === 'error' ? 'Ver erro' : 'Ver prévia'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await api.deleteUpscalePreview(pv.preview_id);
+                          await refreshUpscalePreviews();
+                        } catch (err) {
+                          handleError(err);
+                        }
+                      }}
+                      className="opacity-70 hover:opacity-100"
+                      title="Dispensar prévia"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         );
       })()}
@@ -1440,8 +1608,14 @@ export function FilesView({
         fileSize={upscaleTarget?.size || 0}
         aiAvailable={upscaleStatus?.ai_available}
         aiDevice={upscaleStatus?.ai_device}
-        onClose={() => setUpscaleTarget(null)}
+        initialPreviewId={upscaleInitPreviewId}
+        onClose={() => {
+          setUpscaleTarget(null);
+          setUpscaleInitPreviewId(null);
+          refreshUpscalePreviews();
+        }}
         onEnqueued={() => refreshUpscaler()}
+        onPreviewChanged={() => refreshUpscalePreviews()}
         onNotify={onNotify}
         onError={handleError}
       />

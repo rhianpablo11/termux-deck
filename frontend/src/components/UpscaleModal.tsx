@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Eye, History, Loader2, Lock, Trash2, Wand2, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatBytes } from '../lib/format';
@@ -21,8 +21,10 @@ interface Props {
   fileSize: number;
   aiAvailable?: boolean;
   aiDevice?: string;
+  initialPreviewId?: string | null;
   onClose: () => void;
   onEnqueued: (job: UpscaleJob) => void;
+  onPreviewChanged?: () => void;
   onNotify: (type: 'ok' | 'err', text: string) => void;
   onError: (err: unknown) => void;
 }
@@ -54,8 +56,10 @@ export function UpscaleModal({
   fileSize,
   aiAvailable = false,
   aiDevice = '',
+  initialPreviewId = null,
   onClose,
   onEnqueued,
+  onPreviewChanged,
   onNotify,
   onError,
 }: Props) {
@@ -72,19 +76,22 @@ export function UpscaleModal({
   const [preview, setPreview] = useState<UpscalePreviewStatus | null>(null);
   const [savedPreviews, setSavedPreviews] = useState<UpscalePreviewStatus[]>([]);
   const [previewErr, setPreviewErr] = useState('');
+  const autoSelectedRef = useRef(false);
 
   const refreshSavedPreviews = useCallback(async () => {
-    if (!filePath) return;
+    if (!filePath) return [];
     try {
       const list = await api.listUpscalePreviews(filePath, source === 'vault');
       setSavedPreviews(list);
+      return list;
     } catch {
-      // ignore
+      return [];
     }
   }, [filePath, source]);
 
   useEffect(() => {
     if (!open || !filePath) return;
+    autoSelectedRef.current = false;
     setTarget('1080p');
     setProfile('cinema');
     setCodec('hevc');
@@ -94,8 +101,22 @@ export function UpscaleModal({
     setEstimate(null);
     setEstErr('');
     setEstLoading(true);
-    refreshSavedPreviews();
     let alive = true;
+    refreshSavedPreviews().then((list) => {
+      if (!alive || autoSelectedRef.current || list.length === 0) return;
+      const pick =
+        (initialPreviewId && list.find((p) => p.preview_id === initialPreviewId)) ||
+        list.find((p) => p.status === 'running' || p.status === 'queued') ||
+        null;
+      if (pick) {
+        autoSelectedRef.current = true;
+        setTarget(pick.target);
+        setProfile(pick.profile);
+        setCodec(pick.codec);
+        setPreview(pick);
+        if (pick.status === 'error' && pick.error) setPreviewErr(pick.error);
+      }
+    });
     const req =
       source === 'vault'
         ? api.vaultOpenEstimateUpscale(filePath)
@@ -104,12 +125,14 @@ export function UpscaleModal({
       .then((res) => {
         if (!alive) return;
         setEstimate(res);
-        // Auto-select first non-already-target resolution
-        const targets: UpscaleTarget[] = ['1080p', '1440p', '4k'];
-        const firstValid = targets.find(
-          (t) => !res.estimates_by_codec.hevc[t].already_target
-        );
-        if (firstValid) setTarget(firstValid);
+        // Only auto-select first non-already-target resolution if user hasn't opened a specific preview
+        if (!autoSelectedRef.current) {
+          const targets: UpscaleTarget[] = ['1080p', '1440p', '4k'];
+          const firstValid = targets.find(
+            (t) => !res.estimates_by_codec.hevc[t].already_target
+          );
+          if (firstValid) setTarget(firstValid);
+        }
       })
       .catch((err) => {
         if (!alive) return;
@@ -121,30 +144,32 @@ export function UpscaleModal({
     return () => {
       alive = false;
     };
-  }, [open, source, filePath]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, source, filePath, initialPreviewId]);
 
-  // Poll async preview in background while running
+  // Poll async preview in background while queued or running
   const pollPreview = useCallback(
     async (id: string) => {
       try {
         const st = await api.getUpscalePreviewStatus(id);
         setPreview(st);
-        if (st.status === 'done') {
+        if (st.status === 'done' || st.status === 'error' || st.status === 'cancelled') {
           refreshSavedPreviews();
-        }
-        if (st.status === 'error' && st.error) {
-          setPreviewErr(st.error);
+          onPreviewChanged?.();
+          if (st.status === 'error' && st.error) {
+            setPreviewErr(st.error);
+          }
         }
       } catch (err) {
         setPreviewErr(err instanceof Error ? err.message : 'Erro ao consultar prévia.');
         setPreview(null);
       }
     },
-    []
+    [refreshSavedPreviews, onPreviewChanged]
   );
 
   useEffect(() => {
-    if (!open || !preview || preview.status !== 'running') return;
+    if (!open || !preview || (preview.status !== 'running' && preview.status !== 'queued')) return;
     const t = setInterval(() => pollPreview(preview.preview_id), 1500);
     return () => clearInterval(t);
   }, [open, preview, pollPreview]);
@@ -182,6 +207,13 @@ export function UpscaleModal({
             });
       setPreview(started);
       refreshSavedPreviews();
+      onPreviewChanged?.();
+      onNotify(
+        'ok',
+        started.status === 'queued'
+          ? 'Prévia adicionada à fila! Você pode fechar e voltar depois.'
+          : 'Prévia já está em andamento em 2º plano.'
+      );
     } catch (err) {
       setPreviewErr(err instanceof Error ? err.message : 'Erro ao iniciar prévia.');
     }
@@ -195,14 +227,20 @@ export function UpscaleModal({
       // ignore
     }
     setPreview(null);
+    setPreviewErr('');
     refreshSavedPreviews();
+    onPreviewChanged?.();
   };
 
   const handleDeleteSavedPreview = async (id: string) => {
     try {
       await api.deleteUpscalePreview(id);
-      if (preview?.preview_id === id) setPreview(null);
+      if (preview?.preview_id === id) {
+        setPreview(null);
+        setPreviewErr('');
+      }
       refreshSavedPreviews();
+      onPreviewChanged?.();
     } catch (err) {
       onError(err);
     }
@@ -244,7 +282,9 @@ export function UpscaleModal({
 
   if (!open) return null;
 
+  const isPreviewQueued = preview?.status === 'queued';
   const isPreviewRunning = preview?.status === 'running';
+  const isPreviewActive = isPreviewQueued || isPreviewRunning;
   const isPreviewDone = preview?.status === 'done';
   const profileItems: { id: UpscaleProfile; label: string; sub: string }[] = [
     { id: 'restore', label: 'Restauração SD', sub: 'Deblock + Denoise' },
@@ -517,22 +557,35 @@ export function UpscaleModal({
                     <button
                       type="button"
                       onClick={() => {
+                        autoSelectedRef.current = true;
                         setTarget(pv.target);
                         setProfile(pv.profile);
                         setCodec(pv.codec);
                         setPreview(pv);
-                        setPreviewErr('');
+                        setPreviewErr(pv.status === 'error' && pv.error ? pv.error : '');
                       }}
                       className="inline-flex items-center gap-1.5 font-mono"
                     >
+                      {pv.status === 'queued' && (
+                        <span className="h-2 w-2 rounded-full bg-sky-400 shrink-0" title="Na fila" />
+                      )}
                       {pv.status === 'running' && (
-                        <Loader2 className="h-3 w-3 animate-spin text-violet-300" />
+                        <Loader2 className="h-3 w-3 animate-spin text-violet-300 shrink-0" />
+                      )}
+                      {pv.status === 'done' && (
+                        <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" title="Pronta" />
+                      )}
+                      {pv.status === 'error' && (
+                        <span className="h-2 w-2 rounded-full bg-red-400 shrink-0" title="Erro" />
                       )}
                       <span>{pv.dst_res}</span>
                       <span className="text-zinc-400">{pv.profile}</span>
                       <span className="text-emerald-300">{pv.codec.toUpperCase()}</span>
                       {pv.status === 'running' && (
                         <span className="text-violet-200">{Math.round(pv.progress_pct)}%</span>
+                      )}
+                      {pv.status === 'queued' && (
+                        <span className="text-sky-300">fila</span>
                       )}
                     </button>
                     <button
@@ -557,12 +610,33 @@ export function UpscaleModal({
           </div>
         )}
 
+        {isPreviewQueued && preview && (
+          <div className="rounded-xl border border-sky-500/30 bg-sky-500/[0.07] p-3 space-y-1.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-sky-200 font-medium">
+                <Clock className="h-3.5 w-3.5 shrink-0" />
+                Na fila de prévias ({preview.clip_seconds}s) — pode fechar e voltar depois
+              </span>
+              <button
+                type="button"
+                onClick={handleCancelPreview}
+                className="text-red-300 hover:underline font-sans shrink-0"
+              >
+                Cancelar
+              </button>
+            </div>
+            <p className="text-[11px] text-zinc-400">
+              As prévias são geradas 1 por vez em 2º plano e ficam salvas por 2h quando terminarem.
+            </p>
+          </div>
+        )}
+
         {isPreviewRunning && preview && (
           <div className="rounded-xl border border-violet-500/30 bg-violet-500/[0.07] p-3 space-y-2 text-xs">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-violet-200 font-medium">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Gerando prévia ({preview.clip_seconds}s) em 2º plano...
+                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                Gerando prévia ({preview.clip_seconds}s) — pode fechar e voltar depois
               </span>
               <div className="flex items-center gap-2 font-mono text-[11px] text-zinc-300">
                 <span>{preview.progress_pct.toFixed(0)}%</span>
@@ -588,6 +662,19 @@ export function UpscaleModal({
           </div>
         )}
 
+        {preview?.status === 'error' && (
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="text-zinc-400">Esta prévia falhou e ficará registrada por 30 min para consulta.</span>
+            <button
+              type="button"
+              onClick={() => handleDeleteSavedPreview(preview.preview_id)}
+              className="text-red-300 hover:underline shrink-0"
+            >
+              Remover
+            </button>
+          </div>
+        )}
+
         {isPreviewDone && preview && preview.orig_url && preview.up_url && (
           <UpscalePreviewCompare preview={preview} />
         )}
@@ -601,7 +688,7 @@ export function UpscaleModal({
         <div className="flex flex-wrap justify-between gap-2">
           <button
             type="button"
-            disabled={isPreviewRunning || busy || isBlocked}
+            disabled={isPreviewActive || busy || isBlocked}
             onClick={handleStartPreview}
             className="btn-secondary text-xs border-violet-500/35 text-violet-200 hover:bg-violet-500/15"
           >

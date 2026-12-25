@@ -1046,7 +1046,8 @@ def api_vault_lock(
     request: Request,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
-    upscaler.clear_vault_previews()
+    # Vault upscale jobs and previews continue running safely in background,
+    # staying strictly inaccessible (423 Locked) until the Vault is unlocked again.
     return vault.lock_vault(user["username"], _vault_sid(request))
 
 
@@ -1677,7 +1678,12 @@ def api_upscaler_previews_list(
     if path:
         scope, root_str = _user_files_access(user)
         resolved_str = str(_resolve_path(path, scope=scope, custom_root=root_str))
-    return upscaler.list_previews(include_vault=False, only_vault=False, source_path=resolved_str)
+    items = upscaler.list_previews(include_vault=False, only_vault=False, source_path=resolved_str)
+    if not can_adv:
+        items = [
+            it for it in items if _upscale_path_in_scope(str(it.get("source_path") or ""), user)
+        ]
+    return items
 
 
 @app.delete("/api/upscaler/preview/{preview_id}")
@@ -1753,6 +1759,7 @@ def api_vault_upscaler_preview(
         codec=body.codec,
         start_sec=body.start_sec,
         is_vault=True,
+        vault_rel_path=body.path,
     )
 
 
