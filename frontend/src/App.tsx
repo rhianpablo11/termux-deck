@@ -81,7 +81,14 @@ const NAV_ITEMS: { id: NavTab; label: string; icon: typeof LayoutDashboard }[] =
 ];
 
 export default function App() {
-  const { preference: themePref, resolved: themeResolved, setTheme, cycleTheme } = useTheme();
+  const {
+    preference: themePref,
+    resolved: themeResolved,
+    setTheme,
+    cycleTheme,
+    accent,
+    setAccent,
+  } = useTheme();
   const [tab, setTab] = useState<NavTab>('dashboard');
   const [telemetry, setTelemetry] = useState<TelemetryData | null>(null);
   const [services, setServices] = useState<ServiceItem[]>([]);
@@ -568,6 +575,8 @@ export default function App() {
               themePref={themePref}
               themeResolved={themeResolved}
               onThemeChange={setTheme}
+              accent={accent}
+              onAccentChange={setAccent}
             />
           )}
           </Suspense>

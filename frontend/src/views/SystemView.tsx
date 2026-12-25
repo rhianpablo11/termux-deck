@@ -32,7 +32,8 @@ import {
 import { api } from '../lib/api';
 import { formatBytes } from '../lib/format';
 import { applyMediaPlaybackSettings, clearAllPreviewCache } from '../components/VideoHoverThumb';
-import type { ResolvedTheme, ThemePreference } from '../lib/theme';
+import { ACCENT_THEMES } from '../lib/theme';
+import type { AccentTheme, ResolvedTheme, ThemePreference } from '../lib/theme';
 import type {
   AuthStatus,
   CachePrewarmStatus,
@@ -56,6 +57,8 @@ interface Props {
   themePref?: ThemePreference;
   themeResolved?: ResolvedTheme;
   onThemeChange?: (pref: ThemePreference) => void;
+  accent?: AccentTheme;
+  onAccentChange?: (accent: AccentTheme) => void;
 }
 
 const ADMIN_PERMS: UserPermissions = {
@@ -125,6 +128,8 @@ export function SystemView({
   themePref = 'system',
   themeResolved = 'dark',
   onThemeChange,
+  accent = 'emerald',
+  onAccentChange,
 }: Props) {
   const isAdmin = auth.role === 'admin';
   const [copiedIp, setCopiedIp] = useState<string | null>(null);
@@ -719,54 +724,94 @@ export function SystemView({
       </div>
 
       {/* Aparência / Tema */}
-      {onThemeChange && (
-        <div className="glass-card p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/10 border border-amber-500/20">
-              {themeResolved === 'light' ? (
-                <Sun className="h-4 w-4 text-amber-500" />
-              ) : (
-                <Moon className="h-4 w-4 text-sky-400" />
-              )}
-            </div>
-            <div>
-              <h3 className="text-sm font-semibold text-zinc-100">Aparência</h3>
-              <p className="text-xs text-zinc-400">
-                Modo ativo:{' '}
-                <span className="font-medium text-zinc-200">
-                  {themeResolved === 'dark' ? 'Escuro' : 'Claro'}
-                </span>
-                {themePref === 'system' ? ' (seguindo o sistema)' : ''}
-              </p>
-            </div>
-          </div>
+      {(onThemeChange || onAccentChange) && (
+        <div className="glass-card p-6 space-y-5">
+          {onThemeChange && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/10 border border-amber-500/20">
+                  {themeResolved === 'light' ? (
+                    <Sun className="h-4 w-4 text-amber-500" />
+                  ) : (
+                    <Moon className="h-4 w-4 text-sky-400" />
+                  )}
+                </div>
+                <div>
+                  <h3 className="text-sm font-semibold text-zinc-100">Aparência</h3>
+                  <p className="text-xs text-zinc-400">
+                    Modo ativo:{' '}
+                    <span className="font-medium text-zinc-200">
+                      {themeResolved === 'dark' ? 'Escuro' : 'Claro'}
+                    </span>
+                    {themePref === 'system' ? ' (seguindo o sistema)' : ''}
+                  </p>
+                </div>
+              </div>
 
-          <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.04] p-1">
-            {(
-              [
-                { id: 'system', label: 'Sistema', icon: Monitor },
-                { id: 'light', label: 'Claro', icon: Sun },
-                { id: 'dark', label: 'Escuro', icon: Moon },
-              ] as const
-            ).map(({ id, label, icon: Icon }) => {
-              const active = themePref === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => onThemeChange(id)}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                    active
-                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
-                      : 'text-zinc-400 border border-transparent hover:text-zinc-100'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
-          </div>
+              <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.04] p-1">
+                {(
+                  [
+                    { id: 'system', label: 'Sistema', icon: Monitor },
+                    { id: 'light', label: 'Claro', icon: Sun },
+                    { id: 'dark', label: 'Escuro', icon: Moon },
+                  ] as const
+                ).map(({ id, label, icon: Icon }) => {
+                  const active = themePref === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => onThemeChange(id)}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                        active
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                          : 'text-zinc-400 border border-transparent hover:text-zinc-100'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {onAccentChange && (
+            <div className={onThemeChange ? 'pt-4 border-t border-white/[0.06] space-y-2.5' : 'space-y-2.5'}>
+              <div>
+                <h4 className="text-xs font-medium text-zinc-200">Cor de destaque (Tema)</h4>
+                <p className="text-[11px] text-zinc-500">
+                  Personaliza botões, abas ativas, barras de progresso e linha do tempo do player.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {ACCENT_THEMES.map((item) => {
+                  const active = accent === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onAccentChange(item.id)}
+                      className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                        active
+                          ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                          : 'border-white/[0.08] bg-white/[0.04] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100'
+                      }`}
+                    >
+                      <span
+                        className="flex h-4 w-4 items-center justify-center rounded-full ring-1 ring-white/20"
+                        style={{ backgroundColor: item.swatch }}
+                      >
+                        {active && <Check className="h-2.5 w-2.5 text-zinc-950" strokeWidth={3} />}
+                      </span>
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

@@ -3,12 +3,109 @@
 @tailwind utilities;
 
 @layer base {
+  /* ---- Paletas de destaque personalizáveis (RGB channels para Tailwind <alpha-value>) ---- */
+  :root,
+  [data-accent='emerald'] {
+    --accent-100: 209 250 229;
+    --accent-200: 167 243 208;
+    --accent-300: 110 231 183;
+    --accent-400: 52 211 153;
+    --accent-500: 16 185 129;
+    --accent-600: 5 150 105;
+    --accent-700: 4 120 87;
+    --accent-900: 6 78 59;
+    --accent-950: 2 44 34;
+    --accent-on-primary: 3 20 14;
+    --accent-glow: 16 185 129;
+  }
+
+  [data-accent='sky'] {
+    --accent-100: 224 242 254;
+    --accent-200: 186 230 253;
+    --accent-300: 125 211 252;
+    --accent-400: 56 189 248;
+    --accent-500: 14 165 233;
+    --accent-600: 2 132 199;
+    --accent-700: 3 105 161;
+    --accent-900: 12 74 110;
+    --accent-950: 8 47 73;
+    --accent-on-primary: 4 18 28;
+    --accent-glow: 14 165 233;
+  }
+
+  [data-accent='violet'] {
+    --accent-100: 237 233 254;
+    --accent-200: 221 214 254;
+    --accent-300: 196 181 253;
+    --accent-400: 167 139 250;
+    --accent-500: 139 92 246;
+    --accent-600: 124 58 237;
+    --accent-700: 109 40 217;
+    --accent-900: 76 29 149;
+    --accent-950: 46 16 101;
+    --accent-on-primary: 255 255 255;
+    --accent-glow: 139 92 246;
+  }
+
+  [data-accent='amber'] {
+    --accent-100: 254 243 199;
+    --accent-200: 253 230 138;
+    --accent-300: 252 211 77;
+    --accent-400: 251 191 36;
+    --accent-500: 245 158 11;
+    --accent-600: 217 119 6;
+    --accent-700: 180 83 9;
+    --accent-900: 120 53 15;
+    --accent-950: 69 26 3;
+    --accent-on-primary: 24 14 2;
+    --accent-glow: 245 158 11;
+  }
+
+  [data-accent='rose'] {
+    --accent-100: 255 228 230;
+    --accent-200: 254 205 211;
+    --accent-300: 253 164 175;
+    --accent-400: 251 113 133;
+    --accent-500: 244 63 94;
+    --accent-600: 225 29 72;
+    --accent-700: 190 18 60;
+    --accent-900: 136 19 55;
+    --accent-950: 76 5 25;
+    --accent-on-primary: 255 255 255;
+    --accent-glow: 244 63 94;
+  }
+
+  [data-accent='mono'] {
+    --accent-100: 244 244 245;
+    --accent-200: 228 228 231;
+    --accent-300: 212 212 216;
+    --accent-400: 244 244 245;
+    --accent-500: 228 228 231;
+    --accent-600: 161 161 170;
+    --accent-700: 113 113 122;
+    --accent-900: 39 39 42;
+    --accent-950: 24 24 27;
+    --accent-on-primary: 9 11 16;
+    --accent-glow: 161 161 170;
+  }
+
+  html.light[data-accent='mono'] {
+    --accent-300: 82 82 91;
+    --accent-400: 63 63 70;
+    --accent-500: 24 24 27;
+    --accent-600: 9 9 11;
+    --accent-700: 9 9 11;
+    --accent-950: 244 244 245;
+    --accent-on-primary: 255 255 255;
+    --accent-glow: 63 63 70;
+  }
+
   html.dark body,
   html:not(.light) body {
     background-color: #090b10;
     color: #f4f4f5;
     background-image:
-      radial-gradient(ellipse 65% 45% at 15% -5%, rgba(16, 185, 129, 0.11), transparent 60%),
+      radial-gradient(ellipse 65% 45% at 15% -5%, rgb(var(--accent-glow) / 0.12), transparent 60%),
       radial-gradient(ellipse 55% 40% at 88% 5%, rgba(56, 189, 248, 0.08), transparent 60%),
       radial-gradient(ellipse 50% 45% at 50% 105%, rgba(139, 92, 246, 0.07), transparent 60%);
     background-attachment: fixed;
@@ -27,7 +124,7 @@
     background-color: #f3f5f9;
     color: #0f172a;
     background-image:
-      radial-gradient(ellipse 65% 45% at 15% -5%, rgba(16, 185, 129, 0.08), transparent 60%),
+      radial-gradient(ellipse 65% 45% at 15% -5%, rgb(var(--accent-glow) / 0.08), transparent 60%),
       radial-gradient(ellipse 55% 40% at 88% 5%, rgba(56, 189, 248, 0.07), transparent 60%),
       radial-gradient(ellipse 50% 45% at 50% 105%, rgba(139, 92, 246, 0.05), transparent 60%);
     background-attachment: fixed;
@@ -65,7 +162,9 @@
     @apply glass-card transition-all duration-200 hover:border-white/[0.15] hover:bg-[#151924]/85;
   }
   .btn-primary {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-sm font-medium text-zinc-950 transition hover:bg-emerald-400 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed;
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-sm font-medium transition hover:bg-emerald-400 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed;
+    color: rgb(var(--accent-on-primary));
+    box-shadow: 0 0 24px -6px rgb(var(--accent-500) / 0.55);
   }
   .btn-secondary {
     @apply inline-flex items-center justify-center gap-2 rounded-xl bg-white/[0.06] border border-white/[0.08] px-3.5 py-2 text-sm font-medium text-zinc-200 transition hover:bg-white/[0.11] hover:border-white/[0.15] active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed;
@@ -88,11 +187,12 @@
     border-color: rgba(15, 23, 42, 0.16);
   }
   html.light .btn-primary {
-    background-color: #059669;
+    background-color: rgb(var(--accent-600));
     color: #ffffff;
+    box-shadow: 0 6px 18px -6px rgb(var(--accent-600) / 0.45);
   }
   html.light .btn-primary:hover {
-    background-color: #047857;
+    background-color: rgb(var(--accent-700));
   }
   html.light .btn-secondary {
     background-color: rgba(15, 23, 42, 0.045);
@@ -142,7 +242,10 @@
   html.light .text-emerald-200:not(.preserve-dark):not(.preserve-dark *),
   html.light .text-emerald-300:not(.preserve-dark):not(.preserve-dark *),
   html.light .text-emerald-400:not(.preserve-dark):not(.preserve-dark *) {
-    color: #047857;
+    color: rgb(var(--accent-700));
+  }
+  html.light .text-green-300:not(.preserve-dark):not(.preserve-dark *) {
+    color: #15803d;
   }
   html.light .text-sky-200:not(.preserve-dark):not(.preserve-dark *),
   html.light .text-sky-300:not(.preserve-dark):not(.preserve-dark *) {
@@ -225,9 +328,9 @@
 
   /* Toast contrast in light mode */
   html.light .bg-emerald-950\/90:not(.preserve-dark):not(.preserve-dark *) {
-    background-color: rgba(236, 253, 245, 0.96);
-    border-color: rgba(16, 185, 129, 0.40);
-    color: #065f46;
+    background-color: rgb(var(--accent-100) / 0.96);
+    border-color: rgb(var(--accent-500) / 0.40);
+    color: rgb(var(--accent-900));
   }
   html.light .bg-red-950\/90:not(.preserve-dark):not(.preserve-dark *) {
     background-color: rgba(254, 242, 242, 0.96);

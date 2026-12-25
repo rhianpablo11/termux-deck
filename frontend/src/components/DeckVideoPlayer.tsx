@@ -88,6 +88,14 @@ export function DeckVideoPlayer({
   const skipFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTapRef = useRef<{ time: number; side: 'left' | 'center' | 'right' } | null>(null);
   const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTouchTimeRef = useRef<number>(0);
+  const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
+  const isTouchDeviceRef = useRef(false);
+  const playAttemptedSrcRef = useRef<string | null>(null);
+  const playingRef = useRef(false);
+  const draggingRef = useRef(false);
+  const speedOpenRef = useRef(false);
+  const bufferingRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const loadingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -99,6 +107,7 @@ export function DeckVideoPlayer({
   const [bufferedPct, setBufferedPct] = useState(0);
   const [volume, setVolume] = useState<number>(() => loadSavedVolume());
   const [muted, setMuted] = useState<boolean>(() => loadSavedMuted());
+  const [autoplayMutedNotice, setAutoplayMutedNotice] = useState(false);
   const [speed, setSpeed] = useState(1);
   const [speedOpen, setSpeedOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -119,6 +128,22 @@ export function DeckVideoPlayer({
   const pipSupported =
     typeof document !== 'undefined' && Boolean((document as Document & { pictureInPictureEnabled?: boolean }).pictureInPictureEnabled);
 
+  const isRecentTouch = useCallback(() => Date.now() - lastTouchTimeRef.current < 800, []);
+
+  // Mantém refs sincronizadas para callbacks de timer/toque sem closures obsoletas
+  useEffect(() => {
+    playingRef.current = playing;
+  }, [playing]);
+  useEffect(() => {
+    draggingRef.current = dragging;
+  }, [dragging]);
+  useEffect(() => {
+    speedOpenRef.current = speedOpen;
+  }, [speedOpen]);
+  useEffect(() => {
+    bufferingRef.current = buffering;
+  }, [buffering]);
+
   const clearHideTimer = useCallback(() => {
     if (hideTimerRef.current) {
       clearTimeout(hideTimerRef.current);
@@ -130,13 +155,16 @@ export function DeckVideoPlayer({
     (autoHide = true) => {
       setHudVisible(true);
       clearHideTimer();
-      if (autoHide && playing && !dragging && !speedOpen) {
+      if (autoHide && playingRef.current && !draggingRef.current && !speedOpenRef.current && !bufferingRef.current) {
+        const delay = isTouchDeviceRef.current ? 4500 : 2800;
         hideTimerRef.current = setTimeout(() => {
-          setHudVisible(false);
-        }, 2800);
+          if (playingRef.current && !draggingRef.current && !speedOpenRef.current && !bufferingRef.current) {
+            setHudVisible(false);
+          }
+        }, delay);
       }
     },
-    [clearHideTimer, playing, dragging, speedOpen]
+    [clearHideTimer]
   );
 
   useEffect(() => {
@@ -145,9 +173,12 @@ export function DeckVideoPlayer({
       setHudVisible(true);
       return;
     }
+    const delay = isTouchDeviceRef.current ? 4500 : 2800;
     hideTimerRef.current = setTimeout(() => {
-      setHudVisible(false);
-    }, 2800);
+      if (playingRef.current && !draggingRef.current && !speedOpenRef.current && !bufferingRef.current) {
+        setHudVisible(false);
+      }
+    }, delay);
     return clearHideTimer;
   }, [playing, dragging, buffering, speedOpen, clearHideTimer]);
 
@@ -177,13 +208,39 @@ export function DeckVideoPlayer({
 
   // Reset timeline/error states when switching source
   useEffect(() => {
+    playAttemptedSrcRef.current = null;
     setLocalTime(0);
     if (!compatMode) setLocalDuration(0);
     setBufferedPct(0);
     setBuffering(true);
     setSpeedOpen(false);
+    setAutoplayMutedNotice(false);
     setHudVisible(true);
   }, [src, compatMode]);
+
+  const tryAutoPlay = useCallback(
+    (v: HTMLVideoElement) => {
+      if (playAttemptedSrcRef.current === src) return;
+      playAttemptedSrcRef.current = src;
+      v.volume = volume;
+      v.muted = muted;
+      v.playbackRate = speed;
+      const p = v.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch((err: unknown) => {
+          const name = (err as { name?: string } | null)?.name;
+          if (name === 'NotAllowedError' && !v.muted) {
+            // Navegadores mobile/desktop bloqueiam autoplay com som sem gesto direto
+            v.muted = true;
+            setMuted(true);
+            setAutoplayMutedNotice(true);
+            v.play().catch(() => {});
+          }
+        });
+      }
+    },
+    [src, volume, muted, speed]
+  );
 
   // Reset sprite cache reference when previewUrl changes
   useEffect(() => {
@@ -264,10 +321,60 @@ export function DeckVideoPlayer({
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
     if (!v) return;
-    if (v.paused) v.play().catch(() => {});
-    else v.pause();
+    if (v.paused) {
+      playAttemptedSrcRef.current = src;
+      v.play().catch(() => {});
+    } else {
+      v.pause();
+    }
     revealHud(true);
-  }, [revealHud]);
+  }, [revealHud, src]);
+
+  const toggleMute = useCallback(() => {
+    const v = videoRef.current;
+    const currentlyMuted = muted || volume === 0;
+    const nextMuted = !currentlyMuted;
+    const nextVol = !nextMuted && volume === 0 ? 0.8 : volume;
+    if (v) {
+      // Aplica de forma síncrona dentro do gesto do usuário (exigido por navegadores mobile)
+      v.volume = nextVol;
+      v.muted = nextMuted;
+    }
+    setVolume(nextVol);
+    setMuted(nextMuted);
+    if (!nextMuted) setAutoplayMutedNotice(false);
+    revealHud(true);
+  }, [muted, volume, revealHud]);
+
+  const handleVolumeChange = useCallback(
+    (val: number) => {
+      const clamped = Math.max(0, Math.min(1, val));
+      const nextMuted = clamped === 0;
+      const v = videoRef.current;
+      if (v) {
+        v.volume = clamped;
+        v.muted = nextMuted;
+      }
+      setVolume(clamped);
+      setMuted(nextMuted);
+      if (clamped > 0) setAutoplayMutedNotice(false);
+      revealHud(true);
+    },
+    [revealHud]
+  );
+
+  const handleUnmutePill = useCallback(() => {
+    const nextVol = volume > 0 ? volume : 0.8;
+    const v = videoRef.current;
+    if (v) {
+      v.volume = nextVol;
+      v.muted = false;
+    }
+    setVolume(nextVol);
+    setMuted(false);
+    setAutoplayMutedNotice(false);
+    revealHud(true);
+  }, [volume, revealHud]);
 
   const seekTo = useCallback(
     (targetSec: number) => {
@@ -360,8 +467,7 @@ export function DeckVideoPlayer({
         togglePlay();
       } else if (k === 'm') {
         e.preventDefault();
-        setMuted((m) => !m);
-        revealHud(true);
+        toggleMute();
       } else if (k === 'f') {
         e.preventDefault();
         toggleFullscreen();
@@ -373,13 +479,10 @@ export function DeckVideoPlayer({
         skipBy(10);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setMuted(false);
-        setVolume((v) => Math.min(1, Math.round((v + 0.1) * 10) / 10));
-        revealHud(true);
+        handleVolumeChange(Math.round((volume + 0.1) * 10) / 10);
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setVolume((v) => Math.max(0, Math.round((v - 0.1) * 10) / 10));
-        revealHud(true);
+        handleVolumeChange(Math.round((volume - 0.1) * 10) / 10);
       } else if (duration > 0 && k >= '0' && k <= '9') {
         e.preventDefault();
         seekTo((Number(k) / 10) * duration);
@@ -387,25 +490,52 @@ export function DeckVideoPlayer({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [togglePlay, toggleFullscreen, skipBy, seekTo, duration, revealHud]);
+  }, [togglePlay, toggleMute, handleVolumeChange, volume, toggleFullscreen, skipBy, seekTo, duration]);
 
   const handleVideoClick = (e: ReactMouseEvent<HTMLVideoElement>) => {
-    // No touch o fluxo de toque simples / duplo é tratado em onTouchEnd
-    if ((e.nativeEvent as PointerEvent).pointerType === 'touch') return;
+    // Ignora cliques sintéticos gerados após toque em navegadores mobile
+    if (isRecentTouch() || (e.nativeEvent as PointerEvent).pointerType === 'touch') return;
     togglePlay();
+  };
+
+  const handleVideoDoubleClick = () => {
+    if (isRecentTouch()) return;
+    toggleFullscreen();
+  };
+
+  const handleVideoTouchStart = (e: ReactTouchEvent<HTMLVideoElement>) => {
+    isTouchDeviceRef.current = true;
+    lastTouchTimeRef.current = Date.now();
+    const touch = e.touches[0];
+    touchStartPosRef.current = touch ? { x: touch.clientX, y: touch.clientY } : null;
   };
 
   const handleVideoTouchEnd = (e: ReactTouchEvent<HTMLVideoElement>) => {
     e.stopPropagation();
+    lastTouchTimeRef.current = Date.now();
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest('[data-hud="true"], button, input')) {
+      touchStartPosRef.current = null;
+      return;
+    }
     const touch = e.changedTouches[0];
     if (!touch) return;
+
+    const start = touchStartPosRef.current;
+    touchStartPosRef.current = null;
+    if (start) {
+      const dx = Math.abs(touch.clientX - start.x);
+      const dy = Math.abs(touch.clientY - start.y);
+      if (dx > 16 || dy > 16) return; // Ignora arraste/scroll
+    }
+
     const rect = e.currentTarget.getBoundingClientRect();
     const relX = rect.width > 0 ? (touch.clientX - rect.left) / rect.width : 0.5;
-    const side: 'left' | 'center' | 'right' = relX < 0.33 ? 'left' : relX > 0.67 ? 'right' : 'center';
+    const side: 'left' | 'center' | 'right' = relX < 0.35 ? 'left' : relX > 0.65 ? 'right' : 'center';
     const now = Date.now();
     const prev = lastTapRef.current;
 
-    if (prev && now - prev.time < 290 && prev.side === side) {
+    if (prev && now - prev.time < 280 && prev.side === side) {
       if (tapTimerRef.current) {
         clearTimeout(tapTimerRef.current);
         tapTimerRef.current = null;
@@ -425,12 +555,20 @@ export function DeckVideoPlayer({
       setHudVisible((vis) => {
         const next = !vis;
         clearHideTimer();
-        if (next && playing && !dragging && !speedOpen) {
-          hideTimerRef.current = setTimeout(() => setHudVisible(false), 2800);
+        if (next) {
+          if (playingRef.current && !draggingRef.current && !speedOpenRef.current && !bufferingRef.current) {
+            hideTimerRef.current = setTimeout(() => {
+              if (playingRef.current && !draggingRef.current && !speedOpenRef.current && !bufferingRef.current) {
+                setHudVisible(false);
+              }
+            }, 4500);
+          }
+        } else {
+          setSpeedOpen(false);
         }
         return next;
       });
-    }, 240);
+    }, 260);
   };
 
   // Timeline handlers
@@ -510,12 +648,26 @@ export function DeckVideoPlayer({
   return (
     <div
       ref={containerRef}
-      onMouseMove={() => revealHud(true)}
-      onMouseLeave={() => {
-        if (playing && !dragging && !speedOpen) setHudVisible(false);
+      data-deck-player="true"
+      onMouseMove={() => {
+        if (isRecentTouch()) return;
+        revealHud(true);
       }}
-      onTouchStart={(e) => e.stopPropagation()}
-      onTouchEnd={(e) => e.stopPropagation()}
+      onMouseLeave={() => {
+        if (isRecentTouch()) return;
+        if (playingRef.current && !draggingRef.current && !speedOpenRef.current) {
+          setHudVisible(false);
+        }
+      }}
+      onTouchStart={(e) => {
+        isTouchDeviceRef.current = true;
+        lastTouchTimeRef.current = Date.now();
+        e.stopPropagation();
+      }}
+      onTouchEnd={(e) => {
+        lastTouchTimeRef.current = Date.now();
+        e.stopPropagation();
+      }}
       className={`relative w-full overflow-hidden bg-black select-none ${
         isFullscreen ? 'h-screen w-screen flex items-center justify-center rounded-none' : 'max-w-4xl rounded-xl border border-white/[0.08]'
       } ${!hudVisible && playing ? 'cursor-none' : ''}`}
@@ -523,11 +675,11 @@ export function DeckVideoPlayer({
       <video
         ref={videoRef}
         src={src}
-        autoPlay
         playsInline
         preload="metadata"
         onClick={handleVideoClick}
-        onDoubleClick={toggleFullscreen}
+        onDoubleClick={handleVideoDoubleClick}
+        onTouchStart={handleVideoTouchStart}
         onTouchEnd={handleVideoTouchEnd}
         onPlay={() => setPlaying(true)}
         onPause={() => {
@@ -536,7 +688,10 @@ export function DeckVideoPlayer({
         }}
         onWaiting={() => setBuffering(true)}
         onSeeking={() => setBuffering(true)}
-        onCanPlay={() => setBuffering(false)}
+        onCanPlay={(e) => {
+          setBuffering(false);
+          tryAutoPlay(e.currentTarget);
+        }}
         onPlaying={() => setBuffering(false)}
         onLoadedMetadata={(e) => {
           setBuffering(false);
@@ -546,6 +701,7 @@ export function DeckVideoPlayer({
           e.currentTarget.volume = volume;
           e.currentTarget.muted = muted;
           e.currentTarget.playbackRate = speed;
+          tryAutoPlay(e.currentTarget);
         }}
         onDurationChange={(e) => {
           if (!compatMode && Number.isFinite(e.currentTarget.duration)) {
@@ -576,6 +732,7 @@ export function DeckVideoPlayer({
       {/* Barra superior (título em tela cheia / modo compatível) */}
       {(title || compatMode) && (
         <div
+          data-hud="true"
           className={`pointer-events-none absolute inset-x-0 top-0 bg-gradient-to-b from-black/80 via-black/35 to-transparent px-4 pt-3 pb-8 transition-opacity duration-200 ${
             hudVisible ? 'opacity-100' : 'opacity-0'
           }`}
@@ -593,6 +750,30 @@ export function DeckVideoPlayer({
         </div>
       )}
 
+      {/* Aviso quando autoplay começou mudo por política do navegador */}
+      {autoplayMutedNotice && (muted || volume === 0) && (
+        <button
+          type="button"
+          data-hud="true"
+          onTouchStart={(e) => {
+            lastTouchTimeRef.current = Date.now();
+            e.stopPropagation();
+          }}
+          onTouchEnd={(e) => {
+            lastTouchTimeRef.current = Date.now();
+            e.stopPropagation();
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            handleUnmutePill();
+          }}
+          className="absolute left-1/2 top-3 z-20 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/25 bg-black/80 px-3.5 py-1.5 text-xs font-medium text-white shadow-lg backdrop-blur-md transition hover:bg-emerald-500 hover:text-zinc-950 active:scale-95"
+        >
+          <VolumeX className="h-3.5 w-3.5" />
+          <span>Toque para ativar o som</span>
+        </button>
+      )}
+
       {/* Spinner central / Play / Flash ±10s */}
       {buffering && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
@@ -602,14 +783,33 @@ export function DeckVideoPlayer({
         </div>
       )}
 
-      {!playing && !buffering && (
+      {!buffering && (!playing || (isTouchDeviceRef.current && hudVisible)) && (
         <button
           type="button"
-          onClick={togglePlay}
-          aria-label="Reproduzir"
-          className="absolute inset-0 m-auto flex h-16 w-16 items-center justify-center rounded-full border border-white/25 bg-black/60 text-white backdrop-blur-sm transition hover:scale-105 hover:bg-emerald-500/80"
+          data-hud="true"
+          onTouchStart={(e) => {
+            lastTouchTimeRef.current = Date.now();
+            e.stopPropagation();
+          }}
+          onTouchEnd={(e) => {
+            lastTouchTimeRef.current = Date.now();
+            e.stopPropagation();
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            togglePlay();
+            revealHud(true);
+          }}
+          aria-label={playing ? 'Pausar' : 'Reproduzir'}
+          className={`absolute inset-0 m-auto flex h-16 w-16 items-center justify-center rounded-full border border-white/25 text-white backdrop-blur-sm transition hover:scale-105 hover:bg-emerald-500/80 active:scale-95 ${
+            playing ? 'bg-black/45' : 'bg-black/60'
+          }`}
         >
-          <Play className="h-7 w-7 fill-current ml-1" />
+          {playing ? (
+            <Pause className="h-7 w-7 fill-current" />
+          ) : (
+            <Play className="h-7 w-7 fill-current ml-1" />
+          )}
         </button>
       )}
 
@@ -625,9 +825,20 @@ export function DeckVideoPlayer({
 
       {/* HUD inferior: timeline com prévia flutuante + controles */}
       <div
-        onClick={(e) => e.stopPropagation()}
-        onTouchStart={(e) => e.stopPropagation()}
-        onTouchEnd={(e) => e.stopPropagation()}
+        data-hud="true"
+        onClick={(e) => {
+          e.stopPropagation();
+          revealHud(true);
+        }}
+        onTouchStart={(e) => {
+          lastTouchTimeRef.current = Date.now();
+          e.stopPropagation();
+          revealHud(true);
+        }}
+        onTouchEnd={(e) => {
+          lastTouchTimeRef.current = Date.now();
+          e.stopPropagation();
+        }}
         className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/65 to-transparent px-3 pt-10 pb-2.5 sm:px-4 sm:pb-3 transition-opacity duration-200 ${
           hudVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
@@ -718,7 +929,7 @@ export function DeckVideoPlayer({
               onClick={() => skipBy(-10)}
               aria-label="Voltar 10 segundos"
               title="Voltar 10s (J / ←)"
-              className="rounded-lg p-1.5 hover:bg-white/15 active:scale-95"
+              className="hidden sm:inline-flex rounded-lg p-1.5 hover:bg-white/15 active:scale-95"
             >
               <RotateCcw className="h-4 w-4" />
             </button>
@@ -727,7 +938,7 @@ export function DeckVideoPlayer({
               onClick={() => skipBy(10)}
               aria-label="Avançar 10 segundos"
               title="Avançar 10s (L / →)"
-              className="rounded-lg p-1.5 hover:bg-white/15 active:scale-95"
+              className="hidden sm:inline-flex rounded-lg p-1.5 hover:bg-white/15 active:scale-95"
             >
               <RotateCw className="h-4 w-4" />
             </button>
@@ -735,8 +946,8 @@ export function DeckVideoPlayer({
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => setMuted((m) => !m)}
-                aria-label={muted ? 'Ativar som' : 'Silenciar'}
+                onClick={toggleMute}
+                aria-label={muted || volume === 0 ? 'Ativar som' : 'Silenciar'}
                 title="Silenciar (M)"
                 className="rounded-lg p-1.5 hover:bg-white/15 active:scale-95"
               >
@@ -748,13 +959,9 @@ export function DeckVideoPlayer({
                 max={1}
                 step={0.05}
                 value={muted ? 0 : volume}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  setVolume(val);
-                  if (val > 0 && muted) setMuted(false);
-                }}
+                onChange={(e) => handleVolumeChange(Number(e.target.value))}
                 aria-label="Volume"
-                className="hidden sm:block w-16 md:w-20 accent-emerald-400 cursor-pointer"
+                className="w-14 sm:w-20 accent-emerald-400 cursor-pointer touch-none"
               />
             </div>
 

@@ -19,6 +19,10 @@
           root.classList.remove('light', 'dark');
           root.classList.add(theme);
           root.setAttribute('data-theme', theme);
+          var allowedAcc = ['emerald', 'sky', 'violet', 'amber', 'rose', 'mono'];
+          var acc = localStorage.getItem('termux_deck_accent') || 'emerald';
+          if (allowedAcc.indexOf(acc) === -1) acc = 'emerald';
+          root.setAttribute('data-accent', acc);
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) {
             meta.setAttribute('content', isDark ? '#090B10' : '#F3F5F9');

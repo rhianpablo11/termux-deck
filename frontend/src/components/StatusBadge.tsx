@@ -10,9 +10,9 @@ const CONFIG: Record<
 > = {
   running: {
     label: 'Rodando',
-    dot: 'bg-emerald-400',
-    ping: 'bg-emerald-400/75 animate-ping',
-    badge: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25',
+    dot: 'bg-green-400',
+    ping: 'bg-green-400/75 animate-ping',
+    badge: 'bg-green-500/10 text-green-300 border-green-500/25',
   },
   starting: {
     label: 'Iniciando',

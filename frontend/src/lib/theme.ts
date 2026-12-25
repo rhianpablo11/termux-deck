@@ -2,8 +2,43 @@ import { useCallback, useEffect, useState } from 'react';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
+export type AccentTheme = 'emerald' | 'sky' | 'violet' | 'amber' | 'rose' | 'mono';
 
 export const STORAGE_KEY = 'termux_deck_theme';
+export const ACCENT_STORAGE_KEY = 'termux_deck_accent';
+
+export const ACCENT_THEMES: { id: AccentTheme; label: string; swatch: string }[] = [
+  { id: 'emerald', label: 'Esmeralda', swatch: '#10b981' },
+  { id: 'sky', label: 'Oceano', swatch: '#0ea5e9' },
+  { id: 'violet', label: 'Violeta', swatch: '#8b5cf6' },
+  { id: 'amber', label: 'Âmbar', swatch: '#f59e0b' },
+  { id: 'rose', label: 'Rosa', swatch: '#f43f5e' },
+  { id: 'mono', label: 'Grafite', swatch: '#a1a1aa' },
+];
+
+export function getStoredAccent(): AccentTheme {
+  try {
+    const raw = localStorage.getItem(ACCENT_STORAGE_KEY);
+    if (
+      raw === 'emerald' ||
+      raw === 'sky' ||
+      raw === 'violet' ||
+      raw === 'amber' ||
+      raw === 'rose' ||
+      raw === 'mono'
+    ) {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'emerald';
+}
+
+export function applyAccent(accent: AccentTheme): AccentTheme {
+  document.documentElement.setAttribute('data-accent', accent);
+  return accent;
+}
 
 export function getStoredTheme(): ThemePreference {
   try {
@@ -49,6 +84,13 @@ export function useTheme() {
   const [resolved, setResolved] = useState<ResolvedTheme>(() =>
     resolveTheme(getStoredTheme())
   );
+  const [accent, setAccentState] = useState<AccentTheme>(() =>
+    getStoredAccent()
+  );
+
+  useEffect(() => {
+    applyAccent(accent);
+  }, [accent]);
 
   useEffect(() => {
     setResolved(applyTheme(preference));
@@ -77,6 +119,15 @@ export function useTheme() {
     setResolved(applyTheme(next));
   }, []);
 
+  const setAccent = useCallback((next: AccentTheme) => {
+    try {
+      localStorage.setItem(ACCENT_STORAGE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+    setAccentState(applyAccent(next));
+  }, []);
+
   const cycleTheme = useCallback(() => {
     setPreference((prev) => {
       const next: ThemePreference =
@@ -91,5 +142,5 @@ export function useTheme() {
     });
   }, []);
 
-  return { preference, resolved, setTheme, cycleTheme };
+  return { preference, resolved, setTheme, cycleTheme, accent, setAccent };
 }

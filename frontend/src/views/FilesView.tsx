@@ -111,6 +111,7 @@ export function FilesView({
   const [savingEdit, setSavingEdit] = useState(false);
   const [activeMediaPath, setActiveMediaPath] = useState<string | null>(null);
   const [videoError, setVideoError] = useState(false);
+  const [autoCompatTried, setAutoCompatTried] = useState(false);
   const [compatMode, setCompatMode] = useState(false);
   const [compatStart, setCompatStart] = useState(0);
   const [playerTime, setPlayerTime] = useState(0);
@@ -212,6 +213,7 @@ export function FilesView({
 
   useEffect(() => {
     setVideoError(false);
+    setAutoCompatTried(false);
     setCompatMode(false);
     setCompatStart(0);
     setPlayerTime(0);
@@ -304,10 +306,18 @@ export function FilesView({
   }, [activeMedia, mediaEntries, activeMediaIndex]);
 
   const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement | null)?.closest('[data-deck-player]')) {
+      touchStartX.current = null;
+      return;
+    }
     touchStartX.current = e.touches[0]?.clientX ?? null;
   };
 
   const handleTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement | null)?.closest('[data-deck-player]')) {
+      touchStartX.current = null;
+      return;
+    }
     if (touchStartX.current === null || mediaEntries.length < 2) return;
     const endX = e.changedTouches[0]?.clientX ?? touchStartX.current;
     const delta = endX - touchStartX.current;
@@ -917,25 +927,69 @@ export function FilesView({
                         )}
                       </button>
 
-                      <div className="flex items-center justify-between gap-1 px-2.5 py-2">
+                      <div className="flex flex-col">
                         <button
                           type="button"
                           onClick={() => handleOpenEntry(entry)}
-                          className="min-w-0 flex-1 truncate text-left text-[11px] font-medium text-zinc-200 group-hover:text-emerald-300"
+                          className="w-full truncate px-2.5 pt-2 pb-1 text-left text-[11px] font-medium text-zinc-200 group-hover:text-emerald-300"
                           title={entry.name}
                         >
                           {entry.name}
                         </button>
-                        {!entry.protected && canVault && (
-                          <button
-                            type="button"
-                            onClick={() => openSendToVaultModal(entry)}
-                            className="rounded p-1 text-amber-300 hover:bg-amber-500/15 shrink-0"
-                            title="Enviar para o Cofre"
-                          >
-                            <Lock className="h-3 w-3" />
-                          </button>
-                        )}
+                        <div className="flex items-center justify-end gap-0.5 border-t border-white/[0.05] px-1.5 py-1">
+                          {!entry.is_dir && (
+                            <a
+                              href={api.downloadUrl(entry.path)}
+                              onClick={(e) => e.stopPropagation()}
+                              className="rounded-md p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                              title="Download"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </a>
+                          )}
+                          {!entry.protected ? (
+                            <>
+                              {canVault && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openSendToVaultModal(entry);
+                                  }}
+                                  className="rounded-md p-1 text-amber-300 hover:bg-amber-500/15"
+                                  title="Enviar para o Cofre Seguro"
+                                >
+                                  <Lock className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setMoving(entry);
+                                  setMoveDest(entry.path);
+                                }}
+                                className="rounded-md p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                                title="Renomear / Mover"
+                              >
+                                <FolderInput className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDelete(entry);
+                                }}
+                                className="rounded-md p-1 text-zinc-400 hover:bg-red-500/15 hover:text-red-300"
+                                title="Excluir"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          ) : (
+                            <span className="px-1 text-[10px] text-zinc-500">Protegido</span>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );
@@ -1552,7 +1606,17 @@ export function FilesView({
                     setCompatStart(sec);
                   }}
                   onTimeChange={(sec) => setPlayerTime(sec)}
-                  onError={() => setVideoError(true)}
+                  onError={() => {
+                    if (!compatMode && !autoCompatTried) {
+                      setAutoCompatTried(true);
+                      setVideoError(false);
+                      setCompatStart(Math.floor(playerTime) || 0);
+                      setCompatMode(true);
+                      onNotify('ok', 'Codec incompatível — ativando Modo Compatível (ffmpeg)...');
+                      return;
+                    }
+                    setVideoError(true);
+                  }}
                 />
               )}
 

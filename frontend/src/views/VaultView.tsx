@@ -682,9 +682,17 @@ export function VaultView({
   }, [activeMedia, mediaItems, activeIdx]);
 
   const onTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement | null)?.closest('[data-deck-player]')) {
+      touchStartX.current = null;
+      return;
+    }
     touchStartX.current = e.touches[0]?.clientX ?? null;
   };
   const onTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement | null)?.closest('[data-deck-player]')) {
+      touchStartX.current = null;
+      return;
+    }
     if (touchStartX.current === null || mediaItems.length < 2) return;
     const delta = (e.changedTouches[0]?.clientX ?? touchStartX.current) - touchStartX.current;
     touchStartX.current = null;
@@ -1088,39 +1096,68 @@ export function VaultView({
                             </>
                           )}
                         </button>
-                        <div className="flex items-center justify-between gap-1 px-2 py-1.5">
+                        <div className="flex flex-col">
                           <button
                             type="button"
                             onClick={openItem}
-                            className="min-w-0 flex-1 truncate text-left text-[11px] font-medium text-zinc-200 group-hover:text-emerald-300"
+                            className="w-full truncate px-2.5 pt-2 pb-1 text-left text-[11px] font-medium text-zinc-200 group-hover:text-emerald-300"
                             title={e.name}
                           >
                             {e.name}
                           </button>
-                          <div className="flex items-center shrink-0">
+                          <div className="flex items-center justify-end gap-0.5 border-t border-white/[0.05] px-1.5 py-1">
                             {!e.is_dir && (
-                              <button
-                                type="button"
-                                onClick={() => openTransferModal('to_encrypted', e.path, e.name)}
-                                className="rounded p-1 text-amber-300 hover:bg-amber-500/15"
-                                title="Mover ou copiar para AES-256"
-                              >
-                                <ArrowLeftRight className="h-3 w-3" />
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    openTransferModal('to_encrypted', e.path, e.name);
+                                  }}
+                                  className="rounded-md p-1 text-amber-300 hover:bg-amber-500/15"
+                                  title="Mover ou copiar para AES-256 (Opção B)"
+                                >
+                                  <ArrowLeftRight className="h-3.5 w-3.5" />
+                                </button>
+                                <a
+                                  href={api.vaultOpenDownloadUrl(e.path, false)}
+                                  onClick={(ev) => ev.stopPropagation()}
+                                  className="rounded-md p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                                  title="Baixar"
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                </a>
+                              </>
                             )}
                             {canFiles && (
                               <button
                                 type="button"
-                                onClick={() => openExportModal('open', e.path, e.name, e.is_dir)}
-                                className="rounded p-1 text-sky-300 hover:bg-sky-500/15"
-                                title="Retirar para o servidor"
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  openExportModal('open', e.path, e.name, e.is_dir);
+                                }}
+                                className="rounded-md p-1 text-sky-300 hover:bg-sky-500/15"
+                                title="Retirar para pasta do servidor"
                               >
-                                <FolderOutput className="h-3 w-3" />
+                                <FolderOutput className="h-3.5 w-3.5" />
                               </button>
                             )}
                             <button
                               type="button"
-                              onClick={async () => {
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                setRenameTarget({ mode: 'open', id: e.path, name: e.name });
+                                setRenameVal(e.name);
+                              }}
+                              className="rounded-md p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                              title="Renomear"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async (ev) => {
+                                ev.stopPropagation();
                                 if (!window.confirm(`Excluir '${e.name}' do Cofre?`)) return;
                                 try {
                                   await api.vaultOpenDelete(e.path);
@@ -1130,10 +1167,10 @@ export function VaultView({
                                   handleVaultErr(err);
                                 }
                               }}
-                              className="rounded p-1 text-zinc-400 hover:bg-red-500/15 hover:text-red-300"
+                              className="rounded-md p-1 text-zinc-400 hover:bg-red-500/15 hover:text-red-300"
                               title="Excluir"
                             >
-                              <Trash2 className="h-3 w-3" />
+                              <Trash2 className="h-3.5 w-3.5" />
                             </button>
                           </div>
                         </div>
@@ -1387,37 +1424,64 @@ export function VaultView({
                             {formatBytes(e.size)}
                           </span>
                         </button>
-                        <div className="flex items-center justify-between gap-1 px-2 py-1.5">
+                        <div className="flex flex-col">
                           <button
                             type="button"
                             onClick={openEncItem}
-                            className="min-w-0 flex-1 truncate text-left text-[11px] font-medium text-zinc-200 group-hover:text-amber-300"
+                            className="w-full truncate px-2.5 pt-2 pb-1 text-left text-[11px] font-medium text-zinc-200 group-hover:text-amber-300"
                             title={e.name}
                           >
                             {e.name}
                           </button>
-                          <div className="flex items-center shrink-0">
+                          <div className="flex items-center justify-end gap-0.5 border-t border-white/[0.05] px-1.5 py-1">
                             <button
                               type="button"
-                              onClick={() => openTransferModal('to_open', e.id, e.name)}
-                              className="rounded p-1 text-emerald-300 hover:bg-emerald-500/15"
-                              title="Mover ou copiar para Espaço Isolado"
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                openTransferModal('to_open', e.id, e.name);
+                              }}
+                              className="rounded-md p-1 text-emerald-300 hover:bg-emerald-500/15"
+                              title="Mover ou copiar para Espaço Isolado (Opção A)"
                             >
-                              <ArrowLeftRight className="h-3 w-3" />
+                              <ArrowLeftRight className="h-3.5 w-3.5" />
                             </button>
                             {canFiles && (
                               <button
                                 type="button"
-                                onClick={() => openExportModal('encrypted', e.id, e.name, false)}
-                                className="rounded p-1 text-sky-300 hover:bg-sky-500/15"
-                                title="Retirar para o servidor"
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  openExportModal('encrypted', e.id, e.name, false);
+                                }}
+                                className="rounded-md p-1 text-sky-300 hover:bg-sky-500/15"
+                                title="Retirar para pasta do servidor"
                               >
-                                <FolderOutput className="h-3 w-3" />
+                                <FolderOutput className="h-3.5 w-3.5" />
                               </button>
                             )}
+                            <a
+                              href={api.vaultEncFileUrl(e.id, false)}
+                              onClick={(ev) => ev.stopPropagation()}
+                              className="rounded-md p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                              title="Baixar descriptografado"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </a>
                             <button
                               type="button"
-                              onClick={async () => {
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                setRenameTarget({ mode: 'encrypted', id: e.id, name: e.name });
+                                setRenameVal(e.name);
+                              }}
+                              className="rounded-md p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                              title="Renomear"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async (ev) => {
+                                ev.stopPropagation();
                                 if (!window.confirm(`Excluir permanentemente '${e.name}'?`)) return;
                                 try {
                                   await api.vaultEncDelete(e.id);
@@ -1427,10 +1491,10 @@ export function VaultView({
                                   handleVaultErr(err);
                                 }
                               }}
-                              className="rounded p-1 text-zinc-400 hover:bg-red-500/15 hover:text-red-300"
+                              className="rounded-md p-1 text-zinc-400 hover:bg-red-500/15 hover:text-red-300"
                               title="Excluir"
                             >
-                              <Trash2 className="h-3 w-3" />
+                              <Trash2 className="h-3.5 w-3.5" />
                             </button>
                           </div>
                         </div>
