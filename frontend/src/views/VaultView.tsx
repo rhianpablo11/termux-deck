@@ -28,6 +28,7 @@ import {
   Trash2,
   Unlock,
   Upload,
+  Wand2,
   X,
   ZoomIn,
   ZoomOut,
@@ -35,8 +36,9 @@ import {
 import { api, ApiError } from '../lib/api';
 import { formatBytes } from '../lib/format';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
+import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
 import { clearVaultPreviewCache, VideoHoverThumb } from '../components/VideoHoverThumb';
-import type { FileBookmark, FileEntry, SubtitleTrack, VaultEncryptedEntry, VaultStatus } from '../lib/types';
+import type { FileBookmark, FileEntry, SubtitleTrack, UpscaleStatus, VaultEncryptedEntry, VaultStatus } from '../lib/types';
 
 interface Props {
   canFiles?: boolean;
@@ -109,6 +111,9 @@ export function VaultView({
   const [extractMode, setExtractMode] = useState<'subfolder' | 'here'>('subfolder');
   const [extractPass, setExtractPass] = useState('');
   const [extracting, setExtracting] = useState(false);
+  const [upscaleTarget, setUpscaleTarget] = useState<FileEntry | null>(null);
+  const [upscaleStatus, setUpscaleStatus] = useState<UpscaleStatus | null>(null);
+  const prevVaultUpscaleRef = useRef<Set<string>>(new Set());
   const [viewMode, setViewMode] = useState<'list' | 'grid'>(() => {
     try {
       return localStorage.getItem('termux_deck_vault_view') === 'grid' ? 'grid' : 'list';
@@ -225,8 +230,46 @@ export function VaultView({
   useEffect(() => {
     if (status && !status.unlocked) {
       clearVaultPreviewCache();
+      setUpscaleTarget(null);
+      setUpscaleStatus(null);
     }
   }, [status]);
+
+  const refreshVaultUpscaler = useCallback(async () => {
+    if (!status?.unlocked) return;
+    try {
+      const st = await api.getUpscalerStatus();
+      const vaultJobs = st.jobs.filter((j) => j.vault);
+      const prev = prevVaultUpscaleRef.current;
+      const nowActive = new Set(
+        vaultJobs.filter((j) => j.status === 'running' || j.status === 'queued').map((j) => j.id)
+      );
+      const justFinished = vaultJobs.some((j) => prev.has(j.id) && j.status === 'done');
+      prevVaultUpscaleRef.current = nowActive;
+      setUpscaleStatus({ ...st, jobs: vaultJobs });
+      if (justFinished) {
+        loadOpen(openPath);
+      }
+    } catch {
+      // ignore
+    }
+  }, [status?.unlocked, loadOpen, openPath]);
+
+  useEffect(() => {
+    if (!status?.unlocked) return;
+    refreshVaultUpscaler();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status?.unlocked]);
+
+  useEffect(() => {
+    if (!status?.unlocked) return;
+    const hasActive = Boolean(
+      upscaleStatus?.jobs.some((j) => j.status === 'running' || j.status === 'queued')
+    );
+    if (!hasActive) return;
+    const t = setInterval(refreshVaultUpscaler, 3000);
+    return () => clearInterval(t);
+  }, [status?.unlocked, upscaleStatus, refreshVaultUpscaler]);
 
   useEffect(() => {
     return () => {
@@ -1066,6 +1109,66 @@ export function VaultView({
             </div>
           </div>
 
+          {/* Live Vault Upscaler Banner (somente quando Cofre está destrancado) */}
+          {(() => {
+            const activeJobs = (upscaleStatus?.jobs || []).filter(
+              (j) => j.status === 'running' || j.status === 'queued'
+            );
+            if (activeJobs.length === 0) return null;
+            const main = activeJobs.find((j) => j.status === 'running') || activeJobs[0];
+            return (
+              <div className="border-b border-violet-500/25 bg-violet-500/[0.08] px-4 py-2.5 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Wand2 className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+                    <span className="truncate font-medium text-zinc-100">
+                      {upscaleStatus?.thermal_paused
+                        ? 'Pausado (bateria aquecida)'
+                        : main.status === 'running'
+                        ? `Upscaling: ${main.source_name}`
+                        : `Na fila: ${main.source_name}`}
+                    </span>
+                    <span className="rounded bg-violet-500/20 px-1.5 py-0.5 font-mono text-[10px] text-violet-200 shrink-0">
+                      {main.src_res} → {main.dst_res}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 font-mono text-[11px] text-zinc-300">
+                    {main.status === 'running' && (
+                      <>
+                        <span>{main.progress_pct.toFixed(1)}%</span>
+                        {main.eta_seconds !== null && main.eta_seconds > 0 && (
+                          <span className="text-violet-200">ETA {formatUpscaleEta(main.eta_seconds)}</span>
+                        )}
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await api.cancelUpscaleJob(main.id);
+                          refreshVaultUpscaler();
+                        } catch (err) {
+                          handleVaultErr(err);
+                        }
+                      }}
+                      className="text-red-300 hover:underline font-sans"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                  <div
+                    className={`h-full rounded-full transition-all duration-500 ${
+                      upscaleStatus?.thermal_paused ? 'bg-amber-400' : 'bg-violet-400'
+                    }`}
+                    style={{ width: `${Math.max(main.status === 'running' ? 3 : 0, main.progress_pct)}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })()}
+
           {viewMode === 'grid' ? (
             <div className="p-3 sm:p-4">
               {openEntries.length === 0 ? (
@@ -1161,6 +1264,19 @@ export function VaultView({
                           <div className="flex items-center justify-end gap-0.5 border-t border-white/[0.05] px-1.5 py-1">
                             {!e.is_dir && (
                               <>
+                                {e.is_video && (
+                                  <button
+                                    type="button"
+                                    onClick={(ev) => {
+                                      ev.stopPropagation();
+                                      setUpscaleTarget(e);
+                                    }}
+                                    className="rounded-md p-1 text-violet-300 hover:bg-violet-500/15"
+                                    title="Upscale HD+ / 4K dentro do Cofre"
+                                  >
+                                    <Wand2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
                                 {e.is_archive && (
                                   <button
                                     type="button"
@@ -1305,6 +1421,16 @@ export function VaultView({
                 <div className="flex items-center gap-1 shrink-0">
                   {!e.is_dir && (
                     <>
+                      {e.is_video && (
+                        <button
+                          type="button"
+                          onClick={() => setUpscaleTarget(e)}
+                          className="rounded-lg p-1.5 text-violet-300 hover:bg-violet-500/15"
+                          title="Upscale HD+ / 4K dentro do Cofre"
+                        >
+                          <Wand2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       {e.is_archive && (
                         <button
                           type="button"
@@ -1751,6 +1877,21 @@ export function VaultView({
                     {imgZoom ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}
                   </button>
                 )}
+                {mode === 'open' && activeMedia.is_video && activeMedia.key.startsWith('open:') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rel = activeMedia.key.slice(5);
+                      const found = openEntries.find((x) => x.path === rel);
+                      if (found) setUpscaleTarget(found);
+                    }}
+                    className="btn-secondary py-1.5 px-2.5 text-xs text-violet-300 hover:bg-violet-500/15"
+                    title="Upscale HD+ / 4K dentro do Cofre"
+                  >
+                    <Wand2 className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Upscale</span>
+                  </button>
+                )}
                 <a href={activeMedia.downloadUrl} className="btn-secondary py-1.5 px-3 text-xs">
                   <Download className="h-3.5 w-3.5" />
                   Baixar
@@ -1878,6 +2019,24 @@ export function VaultView({
           </div>
         </div>
       )}
+
+      {/* Modal Upscaling dentro do Cofre (Opção A) */}
+      <UpscaleModal
+        open={Boolean(upscaleTarget && status?.unlocked)}
+        source="vault"
+        filePath={upscaleTarget?.path || ''}
+        fileName={upscaleTarget?.name || ''}
+        fileSize={upscaleTarget?.size || 0}
+        aiAvailable={upscaleStatus?.ai_available}
+        aiDevice={upscaleStatus?.ai_device}
+        onClose={() => setUpscaleTarget(null)}
+        onEnqueued={() => {
+          bumpTimer();
+          refreshVaultUpscaler();
+        }}
+        onNotify={onNotify}
+        onError={handleVaultErr}
+      />
 
       {/* Modal Mover / Copiar entre Espaço Isolado (A) e AES-256 (B) */}
       {extractTarget && (

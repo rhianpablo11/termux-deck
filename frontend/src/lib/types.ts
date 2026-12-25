@@ -483,6 +483,8 @@ export interface UpscaleJob {
   codec?: UpscaleCodec;
   output_mode: UpscaleOutputMode;
   origin: 'manual' | 'watch';
+  vault?: boolean;
+  vault_rel_path?: string;
   status: 'queued' | 'running' | 'done' | 'error' | 'cancelled';
   progress_pct: number;
   fps: number;
@@ -509,22 +511,51 @@ export interface UpscaleStatus {
   config?: UpscaleConfig;
 }
 
-export interface UpscalePreviewResult {
+export interface UpscaleProfileEstimate {
+  seconds: number;
+  preview_seconds: number;
+  preview_clip_seconds: number;
+  blocked: string | null;
+}
+
+export interface UpscaleTargetEstimate {
+  dst_res: string;
+  already_target: boolean;
+  profiles: Record<UpscaleProfile, UpscaleProfileEstimate>;
+}
+
+export interface UpscaleEstimateResult {
+  width: number;
+  height: number;
+  orig_res: string;
+  duration: number;
+  fps: number;
+  file_size: number;
+  bitrate_kbps: number;
+  estimates_by_codec: Record<UpscaleCodec, Record<UpscaleTarget, UpscaleTargetEstimate>>;
+}
+
+export interface UpscalePreviewStatus {
   preview_id: string;
-  orig_url: string;
-  up_url: string;
+  status: 'running' | 'done' | 'error' | 'cancelled';
+  progress_pct: number;
+  fps: number;
+  eta_seconds: number | null;
   clip_seconds: number;
   start_seconds: number;
-  elapsed_seconds: number;
   orig_res: string;
   dst_res: string;
   src_size_bytes: number;
-  clip_orig_bytes: number;
-  clip_up_bytes: number;
-  est_output_bytes: number;
-  est_total_seconds: number;
   maxrate_kbps: number;
   codec: UpscaleCodec;
   profile: UpscaleProfile;
   target: UpscaleTarget;
+  error: string | null;
+  orig_url?: string;
+  up_url?: string;
+  elapsed_seconds?: number;
+  clip_orig_bytes?: number;
+  clip_up_bytes?: number;
+  est_output_bytes?: number;
+  est_total_seconds?: number;
 }

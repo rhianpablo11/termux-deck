@@ -96,6 +96,7 @@ from .models import (
     TorrentSecurityRequest,
     UpscaleConfigUpdate,
     UpscaleEnqueueRequest,
+    UpscaleEstimateRequest,
     UpscalePreviewRequest,
     UserCreateRequest,
     UserUpdateRequest,
@@ -1045,6 +1046,7 @@ def api_vault_lock(
     request: Request,
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
+    upscaler.clear_vault_previews()
     return vault.lock_vault(user["username"], _vault_sid(request))
 
 
@@ -1554,19 +1556,48 @@ def _upscale_path_in_scope(path_str: str, user: Dict[str, Any]) -> bool:
         return False
 
 
+def _assert_preview_access(meta: Dict[str, Any], request: Request, user: Dict[str, Any]) -> None:
+    if meta.get("vault"):
+        if not has_permission(user, "vault"):
+            raise HTTPException(status_code=403, detail="Você não tem permissão para acessar o Cofre.")
+        vault.require_unlocked_key(user["username"], _vault_sid(request))
+        return
+    if not has_permission(user, "files"):
+        raise HTTPException(status_code=403, detail="Sem permissão para acessar Arquivos.")
+    if not _upscale_path_in_scope(str(meta.get("source_path") or ""), user):
+        raise HTTPException(status_code=403, detail="Sem permissão para acessar esta prévia.")
+
+
 @app.get("/api/upscaler/status")
 def api_upscaler_status(
+    request: Request,
     user: Dict[str, Any] = Depends(require_auth),
 ) -> Dict[str, Any]:
     can_adv = has_permission(user, "advanced_settings")
-    if not can_adv and not has_permission(user, "files"):
+    can_files = has_permission(user, "files")
+    can_vault = has_permission(user, "vault")
+    if not can_adv and not can_files and not can_vault:
         raise HTTPException(status_code=403, detail="Sem permissão para acessar o upscaler.")
-    st = upscaler.get_status(include_config=can_adv)
+    vault_unlocked = _user_vault_unlocked(request, user)
+    st = upscaler.get_status(include_config=can_adv, include_vault=vault_unlocked)
     if not can_adv:
         st["jobs"] = [
-            j for j in st["jobs"] if _upscale_path_in_scope(j["source_path"], user)
+            j
+            for j in st["jobs"]
+            if (j.get("vault") and vault_unlocked)
+            or (not j.get("vault") and can_files and _upscale_path_in_scope(j["source_path"], user))
         ]
     return st
+
+
+@app.post("/api/upscaler/estimate")
+def api_upscaler_estimate(
+    body: UpscaleEstimateRequest,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root_str = _user_files_access(user)
+    target_path = _resolve_path(body.path, scope=scope, custom_root=root_str)
+    return upscaler.estimate_video(target_path, is_vault=False)
 
 
 @app.post("/api/upscaler/enqueue")
@@ -1583,6 +1614,7 @@ def api_upscaler_enqueue(
         codec=body.codec,
         output_mode=body.output_mode,
         origin="manual",
+        is_vault=False,
     )
 
 
@@ -1593,62 +1625,147 @@ def api_upscaler_preview(
 ) -> Dict[str, Any]:
     scope, root_str = _user_files_access(user)
     target_path = _resolve_path(body.path, scope=scope, custom_root=root_str)
-    return upscaler.generate_preview(
+    return upscaler.start_preview(
         target_path,
         target=body.target,
         profile=body.profile,
         codec=body.codec,
         start_sec=body.start_sec,
+        is_vault=False,
     )
+
+
+@app.get("/api/upscaler/preview/{preview_id}/status")
+def api_upscaler_preview_status(
+    preview_id: str,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_auth),
+) -> Dict[str, Any]:
+    meta = upscaler.get_preview_meta(preview_id)
+    _assert_preview_access(meta, request, user)
+    return upscaler.get_preview_status(preview_id)
+
+
+@app.post("/api/upscaler/preview/{preview_id}/cancel")
+def api_upscaler_preview_cancel(
+    preview_id: str,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_auth),
+) -> Dict[str, Any]:
+    meta = upscaler.get_preview_meta(preview_id)
+    _assert_preview_access(meta, request, user)
+    return upscaler.cancel_preview(preview_id)
 
 
 @app.get("/api/upscaler/preview/{preview_id}/{side}")
 def api_upscaler_preview_file(
     preview_id: str,
     side: str,
-    user: Dict[str, Any] = Depends(require_permission("files")),
+    request: Request,
+    user: Dict[str, Any] = Depends(require_auth),
 ):
     meta, vid_file = upscaler.get_preview_meta_and_file(preview_id, side)
-    if not _upscale_path_in_scope(str(meta.get("source_path") or ""), user):
-        raise HTTPException(status_code=403, detail="Sem permissão para acessar esta prévia.")
+    _assert_preview_access(meta, request, user)
     return FastFileResponse(
         str(vid_file),
         media_type="video/mp4",
-        headers={"Cache-Control": "private, max-age=600"},
+        headers={"Cache-Control": "private, no-store" if meta.get("vault") else "private, max-age=600"},
+    )
+
+
+@app.post("/api/vault/open/upscaler/estimate")
+def api_vault_upscaler_estimate(
+    body: UpscaleEstimateRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    target_path = vault._resolve_open_path(body.path)
+    return upscaler.estimate_video(target_path, is_vault=True)
+
+
+@app.post("/api/vault/open/upscaler/enqueue")
+def api_vault_upscaler_enqueue(
+    body: UpscaleEnqueueRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    target_path = vault._resolve_open_path(body.path)
+    return upscaler.enqueue_job(
+        target_path,
+        target=body.target,
+        profile=body.profile,
+        codec=body.codec,
+        output_mode=body.output_mode,
+        origin="manual",
+        is_vault=True,
+        vault_rel_path=body.path,
+    )
+
+
+@app.post("/api/vault/open/upscaler/preview")
+def api_vault_upscaler_preview(
+    body: UpscalePreviewRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    target_path = vault._resolve_open_path(body.path)
+    return upscaler.start_preview(
+        target_path,
+        target=body.target,
+        profile=body.profile,
+        codec=body.codec,
+        start_sec=body.start_sec,
+        is_vault=True,
     )
 
 
 @app.post("/api/upscaler/jobs/{job_id}/cancel")
 def api_upscaler_cancel(
     job_id: str,
-    user: Dict[str, Any] = Depends(require_permission("files")),
+    request: Request,
+    user: Dict[str, Any] = Depends(require_auth),
 ) -> Dict[str, Any]:
     job = upscaler.get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
-    if not _upscale_path_in_scope(job["source_path"], user):
-        raise HTTPException(status_code=403, detail="Sem permissão para cancelar esta tarefa.")
+    if job.get("vault"):
+        if not has_permission(user, "vault"):
+            raise HTTPException(status_code=403, detail="Sem permissão para o Cofre.")
+        vault.require_unlocked_key(user["username"], _vault_sid(request))
+    else:
+        if not has_permission(user, "files") or not _upscale_path_in_scope(job["source_path"], user):
+            raise HTTPException(status_code=403, detail="Sem permissão para cancelar esta tarefa.")
     return upscaler.cancel_job(job_id)
 
 
 @app.delete("/api/upscaler/jobs/{job_id}")
 def api_upscaler_delete(
     job_id: str,
-    user: Dict[str, Any] = Depends(require_permission("files")),
+    request: Request,
+    user: Dict[str, Any] = Depends(require_auth),
 ) -> Dict[str, Any]:
     job = upscaler.get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
-    if not _upscale_path_in_scope(job["source_path"], user):
-        raise HTTPException(status_code=403, detail="Sem permissão para remover esta tarefa.")
+    if job.get("vault"):
+        if not has_permission(user, "vault"):
+            raise HTTPException(status_code=403, detail="Sem permissão para o Cofre.")
+        vault.require_unlocked_key(user["username"], _vault_sid(request))
+    else:
+        if not has_permission(user, "files") or not _upscale_path_in_scope(job["source_path"], user):
+            raise HTTPException(status_code=403, detail="Sem permissão para remover esta tarefa.")
     return upscaler.delete_job(job_id)
 
 
 @app.delete("/api/upscaler/jobs")
 def api_upscaler_clear(
-    _user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
 ) -> Dict[str, Any]:
-    return upscaler.clear_finished_jobs()
+    return upscaler.clear_finished_jobs(include_vault=_user_vault_unlocked(request, user))
 
 
 @app.put("/api/upscaler/config")

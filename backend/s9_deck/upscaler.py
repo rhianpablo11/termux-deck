@@ -20,6 +20,7 @@ from .telemetry import _get_battery_info
 UPSCALE_CONFIG_FILE = DECK_DIR / "upscale_config.json"
 UPSCALE_JOBS_FILE = DECK_DIR / "upscale_jobs.json"
 UPSCALE_PREVIEW_DIR = (DECK_DIR / "cache" / "upscale_previews").resolve()
+VAULT_OPEN_DIR = (DECK_DIR / "vault" / "open").resolve()
 AI_MODEL_DIR = DECK_DIR / "models" / "upscaler"
 AI_MODEL_PARAM = AI_MODEL_DIR / "realesr-animevideov3-x2.param"
 AI_MODEL_BIN = AI_MODEL_DIR / "realesr-animevideov3-x2.bin"
@@ -122,6 +123,16 @@ PROFILE_SPECS: Dict[str, Dict[str, Any]] = {
     },
 }
 
+# Calibrated S9 throughput (output px/s for DSP h264 @ 4 threads; input px/s for AI Adreno 630)
+_DSP_OUT_PXS_H264: Dict[str, float] = {
+    "fast": 45_000_000.0,
+    "cinema": 30_000_000.0,
+    "restore": 22_000_000.0,
+    "detail": 18_000_000.0,
+}
+_HEVC_SPEED_MULT = 0.62
+_AI_IN_PXS = 90_000.0
+
 DEFAULT_UPSCALE_CONFIG: Dict[str, Any] = {
     "enabled": False,
     "threads": 4,
@@ -135,7 +146,6 @@ _MAX_JOBS_KEPT = 60
 _MAX_PREVIEWS_KEPT = 5
 _PREVIEW_TTL_SEC = 20 * 60
 _LOCK = threading.RLock()
-_PREVIEW_LOCK = threading.Lock()
 _WAKE_EVENT = threading.Event()
 _WORKER_STARTED = False
 _ACTIVE_PROC: Optional[subprocess.Popen] = None
@@ -145,6 +155,26 @@ _CONFIG_CACHE: Optional[Dict[str, Any]] = None
 _JOBS_CACHE: Optional[List[Dict[str, Any]]] = None
 _AI_INFO_CACHE: Optional[Dict[str, Any]] = None
 _ALREADY_TARGET_CACHE: Dict[Tuple[str, float, str], bool] = {}
+
+_PREVIEW_TASKS: Dict[str, Dict[str, Any]] = {}
+_PREVIEW_PROCS: Dict[str, subprocess.Popen] = {}
+
+
+def _is_inside_vault_open(path: Path) -> bool:
+    try:
+        path.resolve().relative_to(VAULT_OPEN_DIR)
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def _check_source_allowed(src: Path, is_vault: bool) -> None:
+    if is_vault:
+        if not _is_inside_vault_open(src):
+            raise HTTPException(status_code=403, detail="Acesso restrito ao Espaço Isolado do Cofre.")
+    else:
+        if _is_forbidden(src):
+            raise HTTPException(status_code=403, detail="Acesso a este caminho é bloqueado.")
 
 
 def ai_info() -> Dict[str, Any]:
@@ -462,45 +492,137 @@ def _compute_encode_params(
     return {"crf": crf, "maxrate_kbps": maxrate}
 
 
-def _validate_request_combo(
+def _combo_block_reason(
     info: Dict[str, Any], dims: Dict[str, Any], target: str, profile: str, codec: str
-) -> None:
+) -> Optional[str]:
     if target not in TARGET_SPECS:
-        raise HTTPException(status_code=400, detail="Resolução alvo inválida (use 1080p, 1440p ou 4k).")
+        return "Resolução alvo inválida."
     if profile not in PROFILE_SPECS:
-        raise HTTPException(status_code=400, detail="Perfil inválido.")
+        return "Perfil inválido."
     if codec not in ("h264", "hevc"):
-        raise HTTPException(status_code=400, detail="Codec inválido (use h264 ou hevc).")
+        return "Codec inválido."
     if dims["already_target"]:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Este vídeo já está em {info['width']}×{info['height']} "
-                f"(igual ou acima de {TARGET_SPECS[target]['label']})."
-            ),
+        return (
+            f"Este vídeo já está em {info['width']}×{info['height']} "
+            f"(igual ou acima de {TARGET_SPECS[target]['label']})."
         )
     if profile != "ai" and max(info["width"], info["height"]) <= 900 and target == "4k":
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "Vídeos SD (≤480p) para 4K via DSP desperdiçam espaço sem criar detalhes reais. "
-                "Escolha Full HD 1080p (ex.: Restauração SD) ou o perfil IA Neural 2×."
-            ),
+        return (
+            "Vídeos SD (≤480p) para 4K via DSP desperdiçam espaço sem criar detalhes reais. "
+            "Escolha Full HD 1080p (ex.: Restauração SD) ou o perfil IA Neural 2×."
         )
     if profile == "ai":
         if not ai_info()["available"]:
-            raise HTTPException(
-                status_code=400,
-                detail="IA Neural (NCNN/Real-ESRGAN) não está disponível neste aparelho.",
-            )
+            return "IA Neural (NCNN/Real-ESRGAN) não está disponível neste aparelho."
         if dims["scale"] > 2.6:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "O modelo IA 2× entrega o melhor resultado dobrando a resolução "
-                    "(ex.: 480p → 1080p ou 720p → 1440p). Escolha um alvo menor."
-                ),
+            return (
+                "O modelo IA 2× entrega o melhor resultado dobrando a resolução "
+                "(ex.: 480p → 1080p ou 720p → 1440p). Escolha um alvo menor."
             )
+    return None
+
+
+def _validate_request_combo(
+    info: Dict[str, Any], dims: Dict[str, Any], target: str, profile: str, codec: str
+) -> None:
+    reason = _combo_block_reason(info, dims, target, profile, codec)
+    if reason:
+        raise HTTPException(status_code=400, detail=reason)
+
+
+def _estimate_seconds(
+    info: Dict[str, Any],
+    dims: Dict[str, Any],
+    profile: str,
+    codec: str,
+    threads: int,
+    duration_override: Optional[float] = None,
+) -> int:
+    dur = float(duration_override if duration_override is not None else (info.get("duration") or 0.0))
+    if dur <= 0:
+        return 0
+    fps = float(info.get("fps") or 24.0)
+    frames = max(1.0, dur * fps)
+    thread_factor = max(0.35, min(1.35, threads / 4.0))
+    if profile == "ai":
+        in_px = float(info["width"] * info["height"])
+        sec_per_frame = max(0.35, in_px / _AI_IN_PXS)
+        enc_overhead = (float(dims["dst_w"] * dims["dst_h"]) * frames) / (
+            35_000_000.0 * (_HEVC_SPEED_MULT if codec == "hevc" else 1.0) * thread_factor
+        )
+        return max(1, int(round(4.0 + frames * sec_per_frame + enc_overhead)))
+
+    out_px_total = float(dims["dst_w"] * dims["dst_h"]) * frames
+    px_per_sec = _DSP_OUT_PXS_H264.get(profile, 28_000_000.0) * thread_factor
+    if codec == "hevc":
+        px_per_sec *= _HEVC_SPEED_MULT
+    return max(1, int(round(out_px_total / max(1.0, px_per_sec))))
+
+
+def _choose_preview_clip_seconds(info: Dict[str, Any], profile: str) -> float:
+    dur = float(info.get("duration") or 0.0)
+    if profile == "ai":
+        px = info["width"] * info["height"]
+        if px <= 500_000:
+            want = 2.0
+        elif px <= 1_000_000:
+            want = 1.0
+        else:
+            want = 0.5
+    else:
+        want = 5.0
+    return min(want, dur) if dur > 0.3 else want
+
+
+def estimate_video(source_path: Path, is_vault: bool = False) -> Dict[str, Any]:
+    src = source_path.resolve()
+    _check_source_allowed(src, is_vault)
+    if not src.is_file():
+        raise HTTPException(status_code=404, detail="Vídeo não encontrado.")
+    if src.suffix.lower() not in VIDEO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Formato de arquivo não suportado.")
+
+    info = probe_video(src)
+    cfg = load_config()
+    threads = int(cfg["threads"])
+    ai_ok = ai_info()["available"]
+
+    estimates_by_codec: Dict[str, Dict[str, Any]] = {}
+    for codec in ("h264", "hevc"):
+        by_target: Dict[str, Any] = {}
+        for target in ("1080p", "1440p", "4k"):
+            dims = compute_target_dims(info["width"], info["height"], target)
+            profiles_out: Dict[str, Any] = {}
+            for profile in ("restore", "fast", "cinema", "detail", "ai"):
+                blocked = _combo_block_reason(info, dims, target, profile, codec)
+                if profile == "ai" and not ai_ok:
+                    blocked = "IA Neural não disponível."
+                est_s = _estimate_seconds(info, dims, profile, codec, threads) if not blocked else 0
+                prev_clip = _choose_preview_clip_seconds(info, profile)
+                prev_s = _estimate_seconds(info, dims, profile, codec, threads, duration_override=prev_clip) if not blocked else 0
+                profiles_out[profile] = {
+                    "seconds": est_s,
+                    "preview_seconds": prev_s,
+                    "preview_clip_seconds": round(prev_clip, 1),
+                    "blocked": blocked,
+                }
+            by_target[target] = {
+                "dst_res": f"{dims['dst_w']}×{dims['dst_h']}",
+                "already_target": dims["already_target"],
+                "profiles": profiles_out,
+            }
+        estimates_by_codec[codec] = by_target
+
+    return {
+        "width": info["width"],
+        "height": info["height"],
+        "orig_res": f"{info['width']}×{info['height']}",
+        "duration": round(info["duration"], 1),
+        "fps": info["fps"],
+        "file_size": info["file_size"],
+        "bitrate_kbps": info["bitrate_kbps"],
+        "estimates_by_codec": estimates_by_codec,
+    }
 
 
 def _build_output_paths(
@@ -636,7 +758,6 @@ def _build_ai_worker_cmd(
     start_sec: float = 0.0,
     clip_sec: float = 0.0,
 ) -> List[str]:
-    backend_dir = str(Path(__file__).resolve().parent.parent)
     cmd = [
         sys.executable,
         "-m",
@@ -687,6 +808,8 @@ def _public_job(job: Dict[str, Any]) -> Dict[str, Any]:
         "codec": job.get("codec", "h264"),
         "output_mode": job["output_mode"],
         "origin": job.get("origin", "manual"),
+        "vault": bool(job.get("vault", False)),
+        "vault_rel_path": str(job.get("vault_rel_path") or ""),
         "status": job["status"],
         "progress_pct": round(float(job.get("progress_pct") or 0.0), 1),
         "fps": round(float(job.get("fps") or 0.0), 1),
@@ -703,11 +826,21 @@ def _public_job(job: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def get_status(include_config: bool = True) -> Dict[str, Any]:
+def get_status(include_config: bool = True, include_vault: bool = False) -> Dict[str, Any]:
     ai = ai_info()
     with _LOCK:
-        jobs = [_public_job(j) for j in reversed(_load_jobs_unlocked())]
-        active_job_id = _ACTIVE_JOB_ID
+        raw_jobs = _load_jobs_unlocked()
+        if include_vault:
+            jobs = [_public_job(j) for j in reversed(raw_jobs)]
+            active_job_id = _ACTIVE_JOB_ID
+        else:
+            visible = [j for j in raw_jobs if not j.get("vault")]
+            jobs = [_public_job(j) for j in reversed(visible)]
+            active_job_id = (
+                _ACTIVE_JOB_ID
+                if any(j.get("id") == _ACTIVE_JOB_ID for j in visible)
+                else None
+            )
         thermal_paused = _THERMAL_PAUSED
     resp: Dict[str, Any] = {
         "active_job_id": active_job_id,
@@ -731,69 +864,127 @@ def _cleanup_old_previews() -> None:
     for d in UPSCALE_PREVIEW_DIR.iterdir():
         if not d.is_dir():
             continue
+        with _LOCK:
+            task = _PREVIEW_TASKS.get(d.name)
+            if task and task.get("status") == "running":
+                continue
         try:
             mt = d.stat().st_mtime
         except OSError:
             continue
         if (now - mt) > _PREVIEW_TTL_SEC:
             shutil.rmtree(d, ignore_errors=True)
+            with _LOCK:
+                _PREVIEW_TASKS.pop(d.name, None)
         else:
             dirs.append((mt, d))
     dirs.sort(reverse=True)
     for _, old_dir in dirs[_MAX_PREVIEWS_KEPT:]:
         shutil.rmtree(old_dir, ignore_errors=True)
+        with _LOCK:
+            _PREVIEW_TASKS.pop(old_dir.name, None)
 
 
-def generate_preview(
-    source_path: Path,
-    target: str = "1080p",
-    profile: str = "cinema",
-    codec: str = "h264",
-    start_sec: Optional[float] = None,
-) -> Dict[str, Any]:
-    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
-        raise HTTPException(status_code=500, detail="ffmpeg/ffprobe não está instalado no servidor.")
-    src = source_path.resolve()
-    if _is_forbidden(src) or not src.is_file():
-        raise HTTPException(status_code=403, detail="Arquivo inválido ou bloqueado.")
-    if src.suffix.lower() not in VIDEO_EXTENSIONS:
-        raise HTTPException(status_code=400, detail="Formato de arquivo não suportado.")
+def clear_vault_previews() -> None:
+    to_kill: List[subprocess.Popen] = []
+    to_rm: List[str] = []
+    with _LOCK:
+        for pid, task in list(_PREVIEW_TASKS.items()):
+            if task.get("vault"):
+                task["cancel_requested"] = True
+                proc = _PREVIEW_PROCS.get(pid)
+                if proc is not None:
+                    to_kill.append(proc)
+                if task.get("status") != "running":
+                    _PREVIEW_TASKS.pop(pid, None)
+                to_rm.append(pid)
+    for proc in to_kill:
+        try:
+            proc.send_signal(signal.SIGTERM)
+        except Exception:
+            pass
+    if UPSCALE_PREVIEW_DIR.is_dir():
+        for d in UPSCALE_PREVIEW_DIR.iterdir():
+            if not d.is_dir():
+                continue
+            mf = d / "meta.json"
+            if mf.is_file():
+                meta = load_json(mf, {})
+                if meta.get("vault"):
+                    to_rm.append(d.name)
+    for pid in set(to_rm):
+        shutil.rmtree(UPSCALE_PREVIEW_DIR / pid, ignore_errors=True)
 
-    target = (target or "1080p").lower()
-    profile = (profile or "cinema").lower()
-    codec = (codec or "h264").lower()
-    info = probe_video(src)
-    dims = compute_target_dims(info["width"], info["height"], target)
-    _validate_request_combo(info, dims, target, profile, codec)
 
-    dur = float(info["duration"] or 0.0)
-    want_clip = 3.0 if profile == "ai" else 5.0
-    clip_sec = min(want_clip, dur) if dur > 0.5 else want_clip
-    if start_sec is None:
-        st = max(0.0, (dur * 0.25) if dur > clip_sec + 1.0 else 0.0)
-    else:
-        st = max(0.0, min(float(start_sec), max(0.0, dur - clip_sec)))
+def _public_preview_task(t: Dict[str, Any]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "preview_id": t["preview_id"],
+        "status": t["status"],
+        "progress_pct": round(float(t.get("progress_pct") or 0.0), 1),
+        "fps": round(float(t.get("fps") or 0.0), 1),
+        "eta_seconds": t.get("eta_seconds"),
+        "clip_seconds": t["clip_seconds"],
+        "start_seconds": t["start_seconds"],
+        "orig_res": t["orig_res"],
+        "dst_res": t["dst_res"],
+        "src_size_bytes": t["src_size_bytes"],
+        "maxrate_kbps": t["maxrate_kbps"],
+        "codec": t["codec"],
+        "profile": t["profile"],
+        "target": t["target"],
+        "error": t.get("error"),
+    }
+    if t["status"] == "done":
+        out.update(
+            {
+                "orig_url": f"/api/upscaler/preview/{t['preview_id']}/orig",
+                "up_url": f"/api/upscaler/preview/{t['preview_id']}/up",
+                "elapsed_seconds": round(float(t.get("elapsed_seconds") or 0.0), 1),
+                "clip_orig_bytes": int(t.get("clip_orig_bytes") or 0),
+                "clip_up_bytes": int(t.get("clip_up_bytes") or 0),
+                "est_output_bytes": int(t.get("est_output_bytes") or 0),
+                "est_total_seconds": int(t.get("est_total_seconds") or 0),
+            }
+        )
+    return out
 
-    enc = _compute_encode_params(codec, profile, target, info["bitrate_kbps"])
-    cfg = load_config()
-    threads = int(cfg["threads"])
 
-    with _PREVIEW_LOCK:
-        UPSCALE_PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
-        _cleanup_old_previews()
-        preview_id = uuid.uuid4().hex[:12]
-        pdir = UPSCALE_PREVIEW_DIR / preview_id
-        pdir.mkdir(parents=True, exist_ok=True)
-        orig_out = pdir / "orig.mp4"
-        up_out = pdir / "up.mp4"
+def _run_preview_task(
+    preview_id: str,
+    src: Path,
+    info: Dict[str, Any],
+    dims: Dict[str, Any],
+    target: str,
+    profile: str,
+    codec: str,
+    enc: Dict[str, Any],
+    threads: int,
+    st: float,
+    clip_sec: float,
+) -> None:
+    pdir = UPSCALE_PREVIEW_DIR / preview_id
+    orig_out = pdir / "orig.mp4"
+    up_out = pdir / "up.mp4"
+    dur = float(info.get("duration") or 0.0)
+    src_fps = float(info.get("fps") or 24.0)
 
-        def _lower_prio() -> None:
-            try:
-                os.nice(12)
-            except Exception:
-                pass
+    def _lower_prio() -> None:
+        try:
+            os.nice(14)
+        except Exception:
+            pass
 
-        # Original preview (fast H.264 universal playback)
+    def _finish_error(msg: str) -> None:
+        shutil.rmtree(pdir, ignore_errors=True)
+        with _LOCK:
+            _PREVIEW_PROCS.pop(preview_id, None)
+            task = _PREVIEW_TASKS.get(preview_id)
+            if task:
+                task["status"] = "cancelled" if task.get("cancel_requested") else "error"
+                task["error"] = None if task.get("cancel_requested") else msg
+                task["eta_seconds"] = None
+
+    try:
         orig_cmd = [
             "ffmpeg",
             "-y",
@@ -828,10 +1019,24 @@ def generate_preview(
             "+faststart",
             str(orig_out),
         ]
-        subprocess.run(orig_cmd, timeout=45.0, check=False, preexec_fn=_lower_prio)
+        subprocess.run(orig_cmd, timeout=60.0, check=False, preexec_fn=_lower_prio)
+        with _LOCK:
+            task = _PREVIEW_TASKS.get(preview_id)
+            if not task or task.get("cancel_requested"):
+                _finish_error("Cancelado.")
+                return
 
-        t0 = time.monotonic()
-        if profile == "ai":
+        if not orig_out.is_file():
+            _finish_error("Falha ao extrair trecho original do vídeo.")
+            return
+
+        env = os.environ.copy()
+        is_ai = profile == "ai"
+        if is_ai:
+            backend_dir = str(Path(__file__).resolve().parent.parent)
+            env["PYTHONPATH"] = backend_dir + (
+                ":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
+            )
             up_cmd = _build_ai_worker_cmd(
                 src,
                 up_out,
@@ -839,7 +1044,7 @@ def generate_preview(
                 info["height"],
                 dims["dst_w"],
                 dims["dst_h"],
-                info["fps"],
+                src_fps,
                 dur,
                 codec,
                 enc["crf"],
@@ -848,20 +1053,6 @@ def generate_preview(
                 info["audio_codec"],
                 start_sec=st,
                 clip_sec=clip_sec,
-            )
-            env = os.environ.copy()
-            backend_dir = str(Path(__file__).resolve().parent.parent)
-            env["PYTHONPATH"] = backend_dir + (
-                ":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
-            )
-            res = subprocess.run(
-                up_cmd,
-                capture_output=True,
-                text=True,
-                timeout=240.0,
-                check=False,
-                env=env,
-                preexec_fn=_lower_prio,
             )
         else:
             up_cmd = _build_ffmpeg_dsp_cmd(
@@ -878,21 +1069,94 @@ def generate_preview(
                 start_sec=st,
                 clip_sec=clip_sec,
             )
-            res = subprocess.run(
-                up_cmd,
-                capture_output=True,
-                text=True,
-                timeout=120.0,
-                check=False,
-                preexec_fn=_lower_prio,
-            )
+
+        t0 = time.monotonic()
+        proc = subprocess.Popen(
+            up_cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+            env=env,
+            preexec_fn=_lower_prio,
+        )
+        with _LOCK:
+            _PREVIEW_PROCS[preview_id] = proc
+            if (_PREVIEW_TASKS.get(preview_id) or {}).get("cancel_requested"):
+                try:
+                    proc.send_signal(signal.SIGTERM)
+                except Exception:
+                    pass
+
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            line = raw_line.strip()
+            if not line:
+                continue
+            with _LOCK:
+                task = _PREVIEW_TASKS.get(preview_id)
+                if not task or task.get("cancel_requested"):
+                    try:
+                        proc.send_signal(signal.SIGTERM)
+                    except Exception:
+                        pass
+                    break
+                if is_ai and line.startswith("PROGRESS "):
+                    parts = line.split()
+                    if len(parts) >= 4:
+                        try:
+                            done_f = int(parts[1])
+                            total_f = max(1, int(parts[2]))
+                            cur_fps = float(parts[3])
+                            task["progress_pct"] = min(99.0, (done_f / total_f) * 100.0)
+                            task["fps"] = cur_fps
+                            task["eta_seconds"] = (
+                                int((total_f - done_f) / cur_fps)
+                                if cur_fps > 0 and total_f > done_f
+                                else None
+                            )
+                        except ValueError:
+                            pass
+                elif "=" in line:
+                    key, val = line.split("=", 1)
+                    if key == "out_time_us" and clip_sec > 0:
+                        try:
+                            cur_s = max(0.0, int(val) / 1_000_000.0)
+                            pct = min(99.0, (cur_s / clip_sec) * 100.0)
+                            elapsed_now = max(0.1, time.monotonic() - t0)
+                            task["progress_pct"] = pct
+                            if cur_s > 0.05:
+                                task["eta_seconds"] = max(
+                                    0, int(elapsed_now * (clip_sec - cur_s) / cur_s)
+                                )
+                        except ValueError:
+                            pass
+                    elif key == "fps":
+                        try:
+                            task["fps"] = float(val)
+                        except ValueError:
+                            pass
+
+        try:
+            rc = proc.wait(timeout=6.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            rc = proc.wait(timeout=3.0)
         elapsed = max(0.1, time.monotonic() - t0)
 
-        if res.returncode != 0 or not up_out.is_file() or not orig_out.is_file():
-            shutil.rmtree(pdir, ignore_errors=True)
-            raise HTTPException(
-                status_code=500, detail="Falha ao gerar prévia comparativa do vídeo."
-            )
+        with _LOCK:
+            _PREVIEW_PROCS.pop(preview_id, None)
+            task = _PREVIEW_TASKS.get(preview_id)
+            if not task or task.get("cancel_requested"):
+                shutil.rmtree(pdir, ignore_errors=True)
+                if task:
+                    task["status"] = "cancelled"
+                    task["eta_seconds"] = None
+                return
+
+        if rc != 0 or not up_out.is_file() or up_out.stat().st_size < 500:
+            _finish_error(f"Falha ao processar prévia (código {rc}).")
+            return
 
         clip_orig_bytes = orig_out.stat().st_size
         clip_up_bytes = up_out.stat().st_size
@@ -900,32 +1164,153 @@ def generate_preview(
         est_output_bytes = int(clip_up_bytes * ratio)
         est_total_seconds = int(elapsed * ratio)
 
-        meta = {
-            "preview_id": preview_id,
-            "source_path": str(src),
-            "created_at": time.time(),
-        }
-        save_json_atomic(pdir / "meta.json", meta, mode=0o600)
+        with _LOCK:
+            task = _PREVIEW_TASKS.get(preview_id)
+            if task:
+                task.update(
+                    {
+                        "status": "done",
+                        "progress_pct": 100.0,
+                        "eta_seconds": 0,
+                        "elapsed_seconds": elapsed,
+                        "clip_orig_bytes": clip_orig_bytes,
+                        "clip_up_bytes": clip_up_bytes,
+                        "est_output_bytes": est_output_bytes,
+                        "est_total_seconds": est_total_seconds,
+                        "error": None,
+                    }
+                )
+    except Exception as exc:
+        _finish_error(f"Erro ao gerar prévia: {exc}")
 
-        return {
-            "preview_id": preview_id,
-            "orig_url": f"/api/upscaler/preview/{preview_id}/orig",
-            "up_url": f"/api/upscaler/preview/{preview_id}/up",
-            "clip_seconds": round(clip_sec, 1),
-            "start_seconds": round(st, 1),
-            "elapsed_seconds": round(elapsed, 1),
-            "orig_res": f"{info['width']}×{info['height']}",
-            "dst_res": f"{dims['dst_w']}×{dims['dst_h']}",
-            "src_size_bytes": info["file_size"],
-            "clip_orig_bytes": clip_orig_bytes,
-            "clip_up_bytes": clip_up_bytes,
-            "est_output_bytes": est_output_bytes,
-            "est_total_seconds": est_total_seconds,
-            "maxrate_kbps": enc["maxrate_kbps"],
-            "codec": codec,
-            "profile": profile,
-            "target": target,
-        }
+
+def start_preview(
+    source_path: Path,
+    target: str = "1080p",
+    profile: str = "cinema",
+    codec: str = "h264",
+    start_sec: Optional[float] = None,
+    is_vault: bool = False,
+) -> Dict[str, Any]:
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        raise HTTPException(status_code=500, detail="ffmpeg/ffprobe não está instalado no servidor.")
+    src = source_path.resolve()
+    _check_source_allowed(src, is_vault)
+    if not src.is_file():
+        raise HTTPException(status_code=404, detail="Vídeo não encontrado.")
+    if src.suffix.lower() not in VIDEO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Formato de arquivo não suportado.")
+
+    target = (target or "1080p").lower()
+    profile = (profile or "cinema").lower()
+    codec = (codec or "h264").lower()
+    info = probe_video(src)
+    dims = compute_target_dims(info["width"], info["height"], target)
+    _validate_request_combo(info, dims, target, profile, codec)
+
+    dur = float(info["duration"] or 0.0)
+    clip_sec = _choose_preview_clip_seconds(info, profile)
+    if start_sec is None:
+        st = max(0.0, (dur * 0.25) if dur > clip_sec + 1.0 else 0.0)
+    else:
+        st = max(0.0, min(float(start_sec), max(0.0, dur - clip_sec)))
+
+    enc = _compute_encode_params(codec, profile, target, info["bitrate_kbps"])
+    cfg = load_config()
+    threads = int(cfg["threads"])
+    est_prev_sec = _estimate_seconds(info, dims, profile, codec, threads, duration_override=clip_sec)
+
+    UPSCALE_PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+    _cleanup_old_previews()
+    preview_id = uuid.uuid4().hex[:12]
+    pdir = UPSCALE_PREVIEW_DIR / preview_id
+    pdir.mkdir(parents=True, exist_ok=True)
+    meta = {
+        "preview_id": preview_id,
+        "source_path": str(src),
+        "vault": bool(is_vault),
+        "created_at": time.time(),
+    }
+    save_json_atomic(pdir / "meta.json", meta, mode=0o600)
+
+    task: Dict[str, Any] = {
+        "preview_id": preview_id,
+        "source_path": str(src),
+        "vault": bool(is_vault),
+        "status": "running",
+        "progress_pct": 0.0,
+        "fps": 0.0,
+        "eta_seconds": est_prev_sec,
+        "clip_seconds": round(clip_sec, 1),
+        "start_seconds": round(st, 1),
+        "orig_res": f"{info['width']}×{info['height']}",
+        "dst_res": f"{dims['dst_w']}×{dims['dst_h']}",
+        "src_size_bytes": info["file_size"],
+        "maxrate_kbps": enc["maxrate_kbps"],
+        "codec": codec,
+        "profile": profile,
+        "target": target,
+        "cancel_requested": False,
+        "error": None,
+    }
+    with _LOCK:
+        _PREVIEW_TASKS[preview_id] = task
+        snapshot = _public_preview_task(task)
+
+    threading.Thread(
+        target=_run_preview_task,
+        args=(preview_id, src, info, dims, target, profile, codec, enc, threads, st, clip_sec),
+        daemon=True,
+    ).start()
+    return snapshot
+
+
+def get_preview_meta(preview_id: str) -> Dict[str, Any]:
+    if not _SAFE_PREVIEW_ID_RE.match(preview_id or ""):
+        raise HTTPException(status_code=400, detail="Prévia inválida.")
+    with _LOCK:
+        task = _PREVIEW_TASKS.get(preview_id)
+        if task:
+            return {"source_path": task["source_path"], "vault": bool(task.get("vault"))}
+    meta_file = (UPSCALE_PREVIEW_DIR / preview_id / "meta.json").resolve()
+    try:
+        meta_file.relative_to(UPSCALE_PREVIEW_DIR)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="Acesso bloqueado.")
+    if not meta_file.is_file():
+        raise HTTPException(status_code=404, detail="Prévia expirada ou não encontrada.")
+    return load_json(meta_file, {})
+
+
+def get_preview_status(preview_id: str) -> Dict[str, Any]:
+    if not _SAFE_PREVIEW_ID_RE.match(preview_id or ""):
+        raise HTTPException(status_code=400, detail="Prévia inválida.")
+    with _LOCK:
+        task = _PREVIEW_TASKS.get(preview_id)
+        if not task:
+            raise HTTPException(status_code=404, detail="Prévia expirada ou não encontrada.")
+        return _public_preview_task(task)
+
+
+def cancel_preview(preview_id: str) -> Dict[str, Any]:
+    if not _SAFE_PREVIEW_ID_RE.match(preview_id or ""):
+        raise HTTPException(status_code=400, detail="Prévia inválida.")
+    proc: Optional[subprocess.Popen] = None
+    with _LOCK:
+        task = _PREVIEW_TASKS.get(preview_id)
+        if not task:
+            raise HTTPException(status_code=404, detail="Prévia não encontrada.")
+        task["cancel_requested"] = True
+        if task.get("status") == "running":
+            proc = _PREVIEW_PROCS.get(preview_id)
+        else:
+            return _public_preview_task(task)
+    if proc is not None:
+        try:
+            proc.send_signal(signal.SIGTERM)
+        except Exception:
+            pass
+    return get_preview_status(preview_id)
 
 
 def get_preview_meta_and_file(preview_id: str, side: str) -> Tuple[Dict[str, Any], Path]:
@@ -951,13 +1336,14 @@ def enqueue_job(
     codec: str = "h264",
     output_mode: str = "alongside",
     origin: str = "manual",
+    is_vault: bool = False,
+    vault_rel_path: str = "",
 ) -> Dict[str, Any]:
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise HTTPException(status_code=500, detail="ffmpeg/ffprobe não está instalado no servidor.")
 
     src = source_path.resolve()
-    if _is_forbidden(src):
-        raise HTTPException(status_code=403, detail="Acesso a este caminho é bloqueado.")
+    _check_source_allowed(src, is_vault)
     if not src.exists() or not src.is_file():
         raise HTTPException(status_code=404, detail="Vídeo não encontrado.")
     if src.suffix.lower() not in VIDEO_EXTENSIONS:
@@ -1006,6 +1392,8 @@ def enqueue_job(
             "maxrate_kbps": enc["maxrate_kbps"],
             "output_mode": output_mode,
             "origin": origin,
+            "vault": bool(is_vault),
+            "vault_rel_path": vault_rel_path if is_vault else "",
             "status": "queued",
             "progress_pct": 0.0,
             "fps": 0.0,
@@ -1089,10 +1477,15 @@ def delete_job(job_id: str) -> Dict[str, Any]:
     raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
 
 
-def clear_finished_jobs() -> Dict[str, Any]:
+def clear_finished_jobs(include_vault: bool = False) -> Dict[str, Any]:
     with _LOCK:
         jobs = _load_jobs_unlocked()
-        kept = [j for j in jobs if j.get("status") in ("running", "queued")]
+        kept = [
+            j
+            for j in jobs
+            if j.get("status") in ("running", "queued")
+            or (j.get("vault") and not include_vault)
+        ]
         removed = len(jobs) - len(kept)
         _JOBS_CACHE[:] = kept
         _save_jobs_unlocked()
@@ -1129,11 +1522,22 @@ def _run_job(job: Dict[str, Any]) -> None:
     src = Path(job["source_path"])
     output_path = Path(job["output_path"])
     tmp_path = Path(job["tmp_path"])
+    is_vault = bool(job.get("vault", False))
 
-    if not src.exists() or not src.is_file() or _is_forbidden(src):
+    try:
+        _check_source_allowed(src, is_vault)
+    except HTTPException:
         with _LOCK:
             job["status"] = "error"
-            job["error"] = "Arquivo de origem não encontrado ou bloqueado."
+            job["error"] = "Arquivo de origem bloqueado."
+            job["finished_at"] = time.time()
+            _save_jobs_unlocked()
+        return
+
+    if not src.exists() or not src.is_file():
+        with _LOCK:
+            job["status"] = "error"
+            job["error"] = "Arquivo de origem não encontrado."
             job["finished_at"] = time.time()
             _save_jobs_unlocked()
         return

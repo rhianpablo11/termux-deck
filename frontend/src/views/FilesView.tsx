@@ -41,18 +41,14 @@ import {
 import { api, ApiError } from '../lib/api';
 import { copyToClipboard, formatBytes } from '../lib/format';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
+import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
 import { VideoHoverThumb } from '../components/VideoHoverThumb';
 import type {
   FileBookmark,
   FileEntry,
   NavTab,
   SubtitleTrack,
-  UpscaleCodec,
-  UpscaleOutputMode,
-  UpscalePreviewResult,
-  UpscaleProfile,
   UpscaleStatus,
-  UpscaleTarget,
   VaultStatus,
   VideoInfo,
 } from '../lib/types';
@@ -77,16 +73,6 @@ function EntryIcon({ entry }: { entry: FileEntry }) {
   if (SUB_EXTS.test(entry.name)) return <FileText className="h-5 w-5 text-violet-400 shrink-0" />;
   if (entry.editable) return <FileCode className="h-5 w-5 text-zinc-300 shrink-0" />;
   return <FileIcon className="h-5 w-5 text-zinc-500 shrink-0" />;
-}
-
-function formatEta(sec: number | null): string {
-  if (sec === null || sec === undefined || sec <= 0) return '—';
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = Math.floor(sec % 60);
-  if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`;
-  if (m > 0) return `${m}m ${String(s).padStart(2, '0')}s`;
-  return `${s}s`;
 }
 
 function formatDate(ts: number): string {
@@ -150,20 +136,7 @@ export function FilesView({
   const [extractPass, setExtractPass] = useState('');
   const [extracting, setExtracting] = useState(false);
   const [upscaleTarget, setUpscaleTarget] = useState<FileEntry | null>(null);
-  const [upscaleRes, setUpscaleRes] = useState<UpscaleTarget>('1080p');
-  const [upscaleProfile, setUpscaleProfile] = useState<UpscaleProfile>('cinema');
-  const [upscaleCodec, setUpscaleCodec] = useState<UpscaleCodec>('hevc');
-  const [upscaleOutput, setUpscaleOutput] = useState<UpscaleOutputMode>('alongside');
-  const [upscaleBusy, setUpscaleBusy] = useState(false);
   const [upscaleStatus, setUpscaleStatus] = useState<UpscaleStatus | null>(null);
-  const [previewBusy, setPreviewBusy] = useState(false);
-  const [previewErr, setPreviewErr] = useState('');
-  const [previewData, setPreviewData] = useState<UpscalePreviewResult | null>(null);
-  const [previewMode, setPreviewMode] = useState<'split' | 'side'>('split');
-  const [splitPct, setSplitPct] = useState(50);
-  const [previewPlaying, setPreviewPlaying] = useState(false);
-  const origVidRef = useRef<HTMLVideoElement>(null);
-  const upVidRef = useRef<HTMLVideoElement>(null);
   const prevActiveUpscaleRef = useRef<Set<string>>(new Set());
   const [viewMode, setViewMode] = useState<'list' | 'grid'>(() => {
     try {
@@ -601,83 +574,6 @@ export function FilesView({
 
   const openUpscaleModal = (entry: FileEntry) => {
     setUpscaleTarget(entry);
-    setUpscaleRes('1080p');
-    setUpscaleProfile('cinema');
-    setUpscaleCodec('hevc');
-    setUpscaleOutput('alongside');
-    setPreviewData(null);
-    setPreviewErr('');
-    setPreviewPlaying(false);
-    setSplitPct(50);
-  };
-
-  const resetUpscalePreview = () => {
-    setPreviewData(null);
-    setPreviewErr('');
-    setPreviewPlaying(false);
-  };
-
-  const handleGeneratePreview = async () => {
-    if (!upscaleTarget) return;
-    setPreviewBusy(true);
-    setPreviewErr('');
-    setPreviewPlaying(false);
-    try {
-      const res = await api.generateUpscalePreview({
-        path: upscaleTarget.path,
-        target: upscaleRes,
-        profile: upscaleProfile,
-        codec: upscaleCodec,
-      });
-      setPreviewData(res);
-      setSplitPct(50);
-    } catch (err) {
-      setPreviewErr(err instanceof Error ? err.message : 'Erro ao gerar prévia.');
-    } finally {
-      setPreviewBusy(false);
-    }
-  };
-
-  const togglePreviewPlay = () => {
-    const a = origVidRef.current;
-    const b = upVidRef.current;
-    if (!a || !b) return;
-    if (previewPlaying) {
-      a.pause();
-      b.pause();
-      setPreviewPlaying(false);
-    } else {
-      b.currentTime = a.currentTime;
-      a.play().catch(() => {});
-      b.play().catch(() => {});
-      setPreviewPlaying(true);
-    }
-  };
-
-  const handleEnqueueUpscale = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!upscaleTarget) return;
-    setUpscaleBusy(true);
-    try {
-      const job = await api.enqueueUpscale({
-        path: upscaleTarget.path,
-        target: upscaleRes,
-        profile: upscaleProfile,
-        codec: upscaleCodec,
-        output_mode: upscaleOutput,
-      });
-      onNotify(
-        'ok',
-        `Na fila: ${job.source_name} (${job.src_res} → ${job.dst_res} · ${job.codec?.toUpperCase() || 'H264'})`
-      );
-      setUpscaleTarget(null);
-      resetUpscalePreview();
-      await refreshUpscaler();
-    } catch (err) {
-      handleError(err);
-    } finally {
-      setUpscaleBusy(false);
-    }
   };
 
   const handleExtract = async (e: FormEvent) => {
@@ -840,7 +736,7 @@ export function FilesView({
       {/* Live Upscaler Banner */}
       {(() => {
         const activeJobs = (upscaleStatus?.jobs || []).filter(
-          (j) => j.status === 'running' || j.status === 'queued'
+          (j) => !j.vault && (j.status === 'running' || j.status === 'queued')
         );
         if (activeJobs.length === 0) return null;
         const main = activeJobs.find((j) => j.status === 'running') || activeJobs[0];
@@ -872,7 +768,7 @@ export function FilesView({
                     <span>{main.progress_pct.toFixed(1)}%</span>
                     {main.fps > 0 && <span className="text-zinc-400">{main.fps.toFixed(1)} fps</span>}
                     {main.eta_seconds !== null && (
-                      <span className="text-violet-200">ETA {formatEta(main.eta_seconds)}</span>
+                      <span className="text-violet-200">ETA {formatUpscaleEta(main.eta_seconds)}</span>
                     )}
                   </>
                 )}
@@ -1536,362 +1432,19 @@ export function FilesView({
       )}
 
       {/* Modal Upscaling HD+ / 4K */}
-      {upscaleTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto"
-          onClick={() => !upscaleBusy && !previewBusy && setUpscaleTarget(null)}
-        >
-          <form
-            onSubmit={handleEnqueueUpscale}
-            onClick={(e) => e.stopPropagation()}
-            className={`glass-card w-full ${previewData ? 'max-w-3xl' : 'max-w-lg'} p-5 space-y-4 my-auto transition-all`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Wand2 className="h-4 w-4 text-violet-400 shrink-0" />
-                <h3 className="text-sm font-semibold text-zinc-100 truncate">
-                  Upscaling HD+ / 4K
-                </h3>
-                {upscaleStatus?.ai_available && (
-                  <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300 shrink-0">
-                    IA: {upscaleStatus.ai_device || 'OK'}
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                disabled={upscaleBusy || previewBusy}
-                onClick={() => setUpscaleTarget(null)}
-                className="text-zinc-400 hover:text-zinc-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12] px-3 py-2 text-xs text-zinc-300 truncate">
-              {upscaleTarget.name} · <span className="font-mono text-zinc-400">{formatBytes(upscaleTarget.size)}</span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <label className="text-xs text-zinc-400">Resolução alvo</label>
-                <div className="grid grid-cols-3 gap-1.5 text-xs">
-                  {(
-                    [
-                      { id: '1080p', label: '1080p', sub: '~0.6×' },
-                      { id: '1440p', label: '2K', sub: '~0.3×' },
-                      { id: '4k', label: '4K', sub: '~0.12×' },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => {
-                        setUpscaleRes(opt.id);
-                        resetUpscalePreview();
-                      }}
-                      className={`rounded-xl border px-2 py-2 text-center transition ${
-                        upscaleRes === opt.id
-                          ? 'border-violet-500/45 bg-violet-500/15 text-violet-200'
-                          : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
-                      }`}
-                    >
-                      <div className="font-semibold">{opt.label}</div>
-                      <div className="text-[10px] opacity-75">{opt.sub}</div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs text-zinc-400">Codec / Tamanho</label>
-                <div className="grid grid-cols-2 gap-1.5 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUpscaleCodec('hevc');
-                      resetUpscalePreview();
-                    }}
-                    className={`rounded-xl border px-2 py-2 text-center transition ${
-                      upscaleCodec === 'hevc'
-                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                        : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
-                    }`}
-                  >
-                    <div className="font-semibold">HEVC H.265</div>
-                    <div className="text-[10px] opacity-75">~50% menor</div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUpscaleCodec('h264');
-                      resetUpscalePreview();
-                    }}
-                    className={`rounded-xl border px-2 py-2 text-center transition ${
-                      upscaleCodec === 'h264'
-                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                        : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
-                    }`}
-                  >
-                    <div className="font-semibold">H.264</div>
-                    <div className="text-[10px] opacity-75">Universal</div>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs text-zinc-400">Perfil de qualidade</label>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-xs">
-                {(
-                  [
-                    { id: 'restore', label: 'Restauração SD', sub: 'Deblock + Denoise' },
-                    { id: 'fast', label: 'Rápido', sub: 'Lanczos + CAS' },
-                    { id: 'cinema', label: 'Cinema HD+', sub: 'Equilíbrio ideal' },
-                    { id: 'detail', label: 'Nitidez Máx', sub: 'Spline + Unsharp' },
-                    ...(upscaleStatus?.ai_available
-                      ? [{ id: 'ai', label: 'IA Neural 2×', sub: 'GPU Vulkan (~0.4 fps)' }]
-                      : []),
-                  ] as { id: UpscaleProfile; label: string; sub: string }[]
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => {
-                      setUpscaleProfile(opt.id);
-                      resetUpscalePreview();
-                    }}
-                    className={`rounded-xl border px-2.5 py-2 text-left transition ${
-                      upscaleProfile === opt.id
-                        ? opt.id === 'ai'
-                          ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
-                          : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                        : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
-                    }`}
-                  >
-                    <div className="font-semibold truncate">{opt.label}</div>
-                    <div className="text-[10px] opacity-75 truncate">{opt.sub}</div>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs text-zinc-400">Onde salvar a cópia</label>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setUpscaleOutput('alongside')}
-                  className={`rounded-xl border px-3 py-1.5 font-medium transition ${
-                    upscaleOutput === 'alongside'
-                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                      : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
-                  }`}
-                >
-                  Mesma pasta
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setUpscaleOutput('subfolder')}
-                  className={`rounded-xl border px-3 py-1.5 font-medium transition ${
-                    upscaleOutput === 'subfolder'
-                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                      : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
-                  }`}
-                >
-                  Subpasta Upscaled/
-                </button>
-              </div>
-            </div>
-
-            {/* Prévia Antes vs Depois */}
-            {previewErr && (
-              <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-                {previewErr}
-              </div>
-            )}
-
-            {previewData && (
-              <div className="rounded-2xl border border-white/[0.1] bg-[#07090E] p-3.5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs">
-                    <button
-                      type="button"
-                      onClick={togglePreviewPlay}
-                      className="btn-secondary py-1 px-2.5 text-xs"
-                    >
-                      {previewPlaying ? 'Pausar' : 'Reproduzir'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewMode('split')}
-                      className={`rounded-lg px-2 py-1 text-[11px] border ${
-                        previewMode === 'split'
-                          ? 'border-violet-500/40 bg-violet-500/15 text-violet-200'
-                          : 'border-white/[0.08] text-zinc-400'
-                      }`}
-                    >
-                      Cortina
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewMode('side')}
-                      className={`rounded-lg px-2 py-1 text-[11px] border ${
-                        previewMode === 'side'
-                          ? 'border-violet-500/40 bg-violet-500/15 text-violet-200'
-                          : 'border-white/[0.08] text-zinc-400'
-                      }`}
-                    >
-                      Lado a lado
-                    </button>
-                  </div>
-                  <span className="text-[10px] font-mono text-zinc-400">
-                    Trecho {previewData.clip_seconds}s · gerado em {previewData.elapsed_seconds}s
-                  </span>
-                </div>
-
-                {previewMode === 'split' ? (
-                  <div className="space-y-2">
-                    <div className="relative overflow-hidden rounded-xl bg-black aspect-video max-h-[320px] w-full flex items-center justify-center">
-                      <video
-                        ref={origVidRef}
-                        src={previewData.orig_url}
-                        muted
-                        loop
-                        playsInline
-                        className="absolute inset-0 h-full w-full object-contain"
-                      />
-                      <video
-                        ref={upVidRef}
-                        src={previewData.up_url}
-                        muted
-                        loop
-                        playsInline
-                        className="absolute inset-0 h-full w-full object-contain"
-                        style={{ clipPath: `inset(0 0 0 ${splitPct}%)` }}
-                      />
-                      <div
-                        className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-white/90 shadow"
-                        style={{ left: `${splitPct}%` }}
-                      />
-                      <span className="pointer-events-none absolute top-2 left-2 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-zinc-200">
-                        Original ({previewData.orig_res})
-                      </span>
-                      <span className="pointer-events-none absolute top-2 right-2 rounded bg-violet-600/80 px-1.5 py-0.5 text-[10px] font-medium text-white">
-                        Novo ({previewData.dst_res})
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      value={splitPct}
-                      onChange={(e) => setSplitPct(Number(e.target.value))}
-                      className="w-full accent-violet-400"
-                    />
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div className="relative rounded-xl bg-black overflow-hidden">
-                      <video
-                        ref={origVidRef}
-                        src={previewData.orig_url}
-                        muted
-                        loop
-                        playsInline
-                        className="w-full max-h-[260px] object-contain"
-                      />
-                      <span className="absolute top-2 left-2 rounded bg-black/70 px-1.5 py-0.5 text-[10px] text-zinc-200">
-                        Original ({previewData.orig_res})
-                      </span>
-                    </div>
-                    <div className="relative rounded-xl bg-black overflow-hidden">
-                      <video
-                        ref={upVidRef}
-                        src={previewData.up_url}
-                        muted
-                        loop
-                        playsInline
-                        className="w-full max-h-[260px] object-contain"
-                      />
-                      <span className="absolute top-2 left-2 rounded bg-violet-600/80 px-1.5 py-0.5 text-[10px] text-white">
-                        Novo ({previewData.dst_res})
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-3 gap-2 text-[11px]">
-                  <div className="rounded-lg bg-white/[0.04] px-2.5 py-1.5">
-                    <div className="text-zinc-500 text-[10px]">Resolução</div>
-                    <div className="font-mono text-zinc-200 truncate">
-                      {previewData.orig_res} → {previewData.dst_res}
-                    </div>
-                  </div>
-                  <div className="rounded-lg bg-white/[0.04] px-2.5 py-1.5">
-                    <div className="text-zinc-500 text-[10px]">Tamanho estimado</div>
-                    <div className="font-mono text-emerald-300 truncate">
-                      {formatBytes(previewData.est_output_bytes)}{' '}
-                      <span className="text-zinc-400">
-                        ({previewData.src_size_bytes > 0 ? `${(previewData.est_output_bytes / previewData.src_size_bytes).toFixed(1)}×` : '—'})
-                      </span>
-                    </div>
-                  </div>
-                  <div className="rounded-lg bg-white/[0.04] px-2.5 py-1.5">
-                    <div className="text-zinc-500 text-[10px]">Tempo estimado</div>
-                    <div className="font-mono text-violet-200 truncate">
-                      {formatEta(previewData.est_total_seconds)}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <p className="text-[11px] text-zinc-500 leading-relaxed">
-              Controle inteligente de bitrate (<code className="font-mono text-zinc-300">maxrate</code> proporcional ao original) evita arquivos gigantes. Sem sobrescrever o original; legendas copiadas automaticamente.
-            </p>
-            <div className="flex flex-wrap justify-between gap-2">
-              <button
-                type="button"
-                disabled={previewBusy || upscaleBusy}
-                onClick={handleGeneratePreview}
-                className="btn-secondary text-xs border-violet-500/35 text-violet-200 hover:bg-violet-500/15"
-              >
-                {previewBusy ? (
-                  <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Gerando prévia...
-                  </>
-                ) : (
-                  <>
-                    <Eye className="h-3.5 w-3.5" />
-                    {upscaleProfile === 'ai' ? 'Prévia 3s (Antes vs Depois)' : 'Prévia 5s (Antes vs Depois)'}
-                  </>
-                )}
-              </button>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  disabled={upscaleBusy || previewBusy}
-                  onClick={() => setUpscaleTarget(null)}
-                  className="btn-secondary text-xs"
-                >
-                  Cancelar
-                </button>
-                <button type="submit" disabled={upscaleBusy || previewBusy} className="btn-primary text-xs">
-                  {upscaleBusy ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Enviando...
-                    </>
-                  ) : (
-                    'Adicionar à fila'
-                  )}
-                </button>
-              </div>
-            </div>
-          </form>
-        </div>
-      )}
+      <UpscaleModal
+        open={Boolean(upscaleTarget)}
+        source="files"
+        filePath={upscaleTarget?.path || ''}
+        fileName={upscaleTarget?.name || ''}
+        fileSize={upscaleTarget?.size || 0}
+        aiAvailable={upscaleStatus?.ai_available}
+        aiDevice={upscaleStatus?.ai_device}
+        onClose={() => setUpscaleTarget(null)}
+        onEnqueued={() => refreshUpscaler()}
+        onNotify={onNotify}
+        onError={handleError}
+      />
 
       {/* Modal Extrair Arquivo Compactado */}
       {extractTarget && (

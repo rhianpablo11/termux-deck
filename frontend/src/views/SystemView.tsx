@@ -2142,6 +2142,11 @@ export function SystemView({
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0 flex items-center gap-2">
                         <span className="truncate font-medium text-zinc-200">{job.source_name}</span>
+                        {job.vault && (
+                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-200 shrink-0">
+                            Cofre
+                          </span>
+                        )}
                         <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 shrink-0">
                           {job.src_res} → {job.dst_res}
                         </span>

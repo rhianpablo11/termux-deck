@@ -238,7 +238,7 @@ export function WelcomeGuideModal({
           },
           {
             heading: 'Upscaling em segundo plano (DSP + IA Neural Vulkan)',
-            text: 'Em Arquivos (ou no cabeçalho do player), clique em Upscale, escolha HEVC (arquivos ~50% menores) ou H.264 e teste com a Prévia 5s (Antes vs Depois) para ver a diferença e o tamanho final estimado antes de processar. Inclui Restauração SD (deblock), Cinema HD+, IA Neural 2× via GPU Adreno (quando disponível) e Watch Folders em Sistema → Configurações Avançadas.',
+            text: 'Em Arquivos ou no Cofre Opção A (e no cabeçalho do player), clique em Upscale: veja o tempo estimado para cada resolução/perfil, escolha HEVC (~50% menor) ou H.264 e gere a Prévia Antes/Depois em segundo plano (com barra de progresso). Tarefas do Cofre continuam rodando mesmo após trancar, ficando ocultas até você destrancar novamente.',
           },
         ],
       },

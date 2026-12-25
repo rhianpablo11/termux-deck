@@ -23,9 +23,10 @@ import type {
   TorrentSecurityStatus,
   UpscaleCodec,
   UpscaleConfig,
+  UpscaleEstimateResult,
   UpscaleJob,
   UpscaleOutputMode,
-  UpscalePreviewResult,
+  UpscalePreviewStatus,
   UpscaleProfile,
   UpscaleStatus,
   UpscaleTarget,
@@ -616,6 +617,11 @@ export const api = {
 
   // Upscaling de vídeo em segundo plano
   getUpscalerStatus: () => request<UpscaleStatus>('/api/upscaler/status'),
+  estimateUpscale: (path: string) =>
+    request<UpscaleEstimateResult>('/api/upscaler/estimate', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
   enqueueUpscale: (body: {
     path: string;
     target: UpscaleTarget;
@@ -627,14 +633,50 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  generateUpscalePreview: (body: {
+  startUpscalePreview: (body: {
     path: string;
     target: UpscaleTarget;
     profile: UpscaleProfile;
     codec: UpscaleCodec;
     start_sec?: number;
   }) =>
-    request<UpscalePreviewResult>('/api/upscaler/preview', {
+    request<UpscalePreviewStatus>('/api/upscaler/preview', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getUpscalePreviewStatus: (previewId: string) =>
+    request<UpscalePreviewStatus>(
+      `/api/upscaler/preview/${encodeURIComponent(previewId)}/status`
+    ),
+  cancelUpscalePreview: (previewId: string) =>
+    request<UpscalePreviewStatus>(
+      `/api/upscaler/preview/${encodeURIComponent(previewId)}/cancel`,
+      { method: 'POST' }
+    ),
+  vaultOpenEstimateUpscale: (path: string) =>
+    request<UpscaleEstimateResult>('/api/vault/open/upscaler/estimate', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+  vaultOpenEnqueueUpscale: (body: {
+    path: string;
+    target: UpscaleTarget;
+    profile: UpscaleProfile;
+    codec: UpscaleCodec;
+    output_mode: UpscaleOutputMode;
+  }) =>
+    request<UpscaleJob>('/api/vault/open/upscaler/enqueue', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  vaultOpenStartUpscalePreview: (body: {
+    path: string;
+    target: UpscaleTarget;
+    profile: UpscaleProfile;
+    codec: UpscaleCodec;
+    start_sec?: number;
+  }) =>
+    request<UpscalePreviewStatus>('/api/vault/open/upscaler/preview', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

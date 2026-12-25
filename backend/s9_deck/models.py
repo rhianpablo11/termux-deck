@@ -381,6 +381,10 @@ class UpscaleEnqueueRequest(BaseModel):
         return val
 
 
+class UpscaleEstimateRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1000)
+
+
 class UpscalePreviewRequest(BaseModel):
     path: str = Field(..., min_length=1, max_length=1000)
     target: str = Field(default="1080p")
