@@ -352,3 +352,23 @@ export interface ClearMediaCacheResult extends MediaCacheStats {
   removed_files: number;
   freed_bytes: number;
 }
+
+export interface CachePrewarmStatus {
+  running: boolean;
+  cancel_requested: boolean;
+  source: 'server' | 'vault' | null;
+  path: string;
+  recursive: boolean;
+  generate_thumbs: boolean;
+  generate_previews: boolean;
+  total: number;
+  processed: number;
+  generated_thumbs: number;
+  generated_previews: number;
+  skipped: number;
+  errors: number;
+  current_file: string | null;
+  started_at: number | null;
+  finished_at: number | null;
+  last_error: string | null;
+}

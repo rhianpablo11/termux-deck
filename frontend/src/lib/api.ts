@@ -1,5 +1,6 @@
 import type {
   AuthStatus,
+  CachePrewarmStatus,
   ClearMediaCacheResult,
   DownloaderStatus,
   DownloadJob,
@@ -503,6 +504,23 @@ export const api = {
   getMediaCacheStats: () => request<MediaCacheStats>('/api/system/cache'),
   clearMediaCache: () =>
     request<ClearMediaCacheResult>('/api/system/cache/clear', {
+      method: 'POST',
+    }),
+  getCachePrewarmStatus: () =>
+    request<CachePrewarmStatus>('/api/system/cache/prewarm'),
+  startCachePrewarm: (body: {
+    source: 'server' | 'vault';
+    path: string;
+    recursive: boolean;
+    generate_thumbs: boolean;
+    generate_previews: boolean;
+  }) =>
+    request<CachePrewarmStatus>('/api/system/cache/prewarm', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  cancelCachePrewarm: () =>
+    request<CachePrewarmStatus>('/api/system/cache/prewarm/cancel', {
       method: 'POST',
     }),
 };

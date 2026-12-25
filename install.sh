@@ -134,7 +134,7 @@ fi
 info "Atualizando índices e instalando pacotes base do Termux..."
 if command -v pkg >/dev/null 2>&1; then
   pkg update -y || true
-  PKGS=(python openssh openssl curl python-cryptography nodejs termux-api procps)
+  PKGS=(python openssh openssl curl python-cryptography python-pillow nodejs termux-api procps)
   if [ "$WITH_DOWNLOADER" -eq 1 ]; then
     PKGS+=(ffmpeg libc++)
   fi
@@ -206,13 +206,19 @@ fi
 cp -f "$DECK_DIR/app/backend/start-deck.sh" "$DECK_DIR/bin/start-deck.sh"
 cp -f "$DECK_DIR/app/backend/start-jellyfin.sh" "$DECK_DIR/bin/start-jellyfin.sh"
 cp -f "$DECK_DIR/app/backend/s9-deck-passwd" "$DECK_DIR/bin/s9-deck-passwd"
-chmod 700 "$DECK_DIR/bin/start-deck.sh" "$DECK_DIR/bin/start-jellyfin.sh" "$DECK_DIR/bin/s9-deck-passwd"
+cp -f "$DECK_DIR/app/backend/deck-restart" "$DECK_DIR/bin/deck-restart"
+cp -f "$DECK_DIR/app/backend/deck-status" "$DECK_DIR/bin/deck-status"
+chmod 700 "$DECK_DIR/bin/start-deck.sh" "$DECK_DIR/bin/start-jellyfin.sh" "$DECK_DIR/bin/s9-deck-passwd" "$DECK_DIR/bin/deck-restart" "$DECK_DIR/bin/deck-status"
 
 if [ -n "${PREFIX:-}" ] && [ -d "$PREFIX/bin" ]; then
   ln -sf "$DECK_DIR/bin/s9-deck-passwd" "$PREFIX/bin/s9-deck-passwd"
   ln -sf "$DECK_DIR/bin/s9-deck-passwd" "$PREFIX/bin/deck-passwd"
+  ln -sf "$DECK_DIR/bin/deck-restart" "$PREFIX/bin/deck-restart"
+  ln -sf "$DECK_DIR/bin/deck-restart" "$PREFIX/bin/s9-deck-restart"
+  ln -sf "$DECK_DIR/bin/deck-status" "$PREFIX/bin/deck-status"
+  ln -sf "$DECK_DIR/bin/deck-status" "$PREFIX/bin/s9-deck-status"
 fi
-ok "Arquivos e CLIs (deck-passwd / s9-deck-passwd) instalados."
+ok "Arquivos e CLIs (deck-passwd / deck-restart / deck-status) instalados."
 
 # 6. Jellyfin opcional via proot-distro (Debian)
 if [ "$WITH_JELLYFIN" -eq 1 ] && command -v proot-distro >/dev/null 2>&1; then

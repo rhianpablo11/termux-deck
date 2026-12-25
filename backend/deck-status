@@ -1,0 +1,61 @@
+#!/data/data/com.termux/files/usr/bin/sh
+
+PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+export PATH="$PREFIX/bin:$PATH"
+DECK_PORT="${DECK_PORT:-8000}"
+SV_DIR="$PREFIX/var/service/s9-deck"
+
+echo "=== S9 Deck Status ==="
+if command -v sv >/dev/null 2>&1 && [ -d "$SV_DIR" ]; then
+    printf "runsv: "
+    sv status "$SV_DIR" 2>&1 || true
+else
+    echo "runsv: não configurado"
+fi
+
+HEALTH="$(curl -sf --max-time 2 "http://127.0.0.1:${DECK_PORT}/api/health" 2>/dev/null || true)"
+if [ -n "$HEALTH" ]; then
+    echo "health: $HEALTH"
+else
+    echo "health: OFFLINE"
+fi
+
+python3 - << 'PY'
+import os, socket, subprocess
+pids = subprocess.run(["pgrep", "-f", r"uvicorn.*s9_deck\.app:app"], capture_output=True, text=True).stdout.split()
+if pids:
+    for pid in pids:
+        rss_kb = 0
+        try:
+            with open(f"/proc/{pid}/status") as f:
+                for line in f:
+                    if line.startswith("VmRSS:"):
+                        rss_kb = int(line.split()[1])
+                        break
+        except OSError:
+            pass
+        print(f"uvicorn: PID={pid} RSS={rss_kb/1024:.1f} MB")
+else:
+    print("uvicorn: parado")
+
+print("portas:")
+for p, label in [
+    (8000, "S9 Deck"),
+    (8022, "SSH"),
+    (9091, "Transmission"),
+    (2121, "FTP"),
+    (8081, "VERT"),
+    (8082, "BentoPDF"),
+    (8083, "Squoosh"),
+]:
+    s = socket.socket()
+    s.settimeout(0.8)
+    try:
+        s.connect(("127.0.0.1", p))
+        state = "OPEN"
+    except OSError:
+        state = "CLOSED"
+    finally:
+        s.close()
+    print(f"  :{p:<4d} {label:<13s} {state}")
+PY

@@ -32,15 +32,18 @@ from .auth import (
 from .config import ensure_dirs, find_frontend_dist, load_services
 from .downloader import download_manager, get_engine_status, probe_url, update_yt_dlp
 from .file_manager import (
+    THUMB_CACHE_DIR,
     _effective_root,
     _is_protected_root,
     _resolve_path,
     build_etag,
+    cancel_media_cache_prewarm,
     clear_media_cache,
     delete_entry,
     generate_thumbnail,
     generate_video_preview,
     get_bookmarks,
+    get_media_cache_prewarm_status,
     get_media_cache_stats,
     guess_media_type,
     list_directory,
@@ -48,6 +51,7 @@ from .file_manager import (
     move_entry,
     read_file_content,
     resolve_download_path,
+    start_media_cache_prewarm,
     stream_compat_video,
     stream_upload,
     suggest_directories,
@@ -57,6 +61,7 @@ from .log_manager import append_log_line, clear_log, read_tail, stream_log_sse
 from .models import (
     AuthStatusResponse,
     AutostartPatch,
+    CachePrewarmRequest,
     ChangePasswordRequest,
     DownloadJobCreate,
     DownloadProbeRequest,
@@ -1002,6 +1007,47 @@ def api_system_cache_clear(
 ) -> Dict[str, Any]:
     include_vault = bool(user.get("permissions", {}).get("vault"))
     return clear_media_cache(include_vault=include_vault)
+
+
+@app.get("/api/system/cache/prewarm")
+def api_system_cache_prewarm_status(
+    _admin: Dict[str, Any] = Depends(require_admin),
+) -> Dict[str, Any]:
+    return get_media_cache_prewarm_status()
+
+
+@app.post("/api/system/cache/prewarm")
+def api_system_cache_prewarm_start(
+    body: CachePrewarmRequest,
+    admin: Dict[str, Any] = Depends(require_admin),
+) -> Dict[str, Any]:
+    if body.source == "vault":
+        vault.require_unlocked_key(admin["username"])
+        root_dir = vault._resolve_open_path(body.path)
+        cache_dir = vault.VAULT_CACHE_DIR
+        display_path = body.path or "/"
+    elif body.source == "server":
+        root_dir = _resolve_path(body.path, scope="full")
+        cache_dir = THUMB_CACHE_DIR
+        display_path = str(root_dir)
+    else:
+        raise HTTPException(status_code=400, detail="Fonte inválida (use 'server' ou 'vault').")
+    return start_media_cache_prewarm(
+        root_dir=root_dir,
+        cache_dir=cache_dir,
+        source=body.source,
+        display_path=display_path,
+        recursive=body.recursive,
+        generate_thumbs=body.generate_thumbs,
+        generate_previews=body.generate_previews,
+    )
+
+
+@app.post("/api/system/cache/prewarm/cancel")
+def api_system_cache_prewarm_cancel(
+    _admin: Dict[str, Any] = Depends(require_admin),
+) -> Dict[str, Any]:
+    return cancel_media_cache_prewarm()
 
 
 # --- Terminal WebSocket (autenticado + permissão 'terminal') ---

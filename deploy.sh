@@ -26,9 +26,15 @@ cp -f ~/.s9-deck/app/backend/start-deck.sh ~/.s9-deck/bin/start-deck.sh
 cp -f ~/.s9-deck/app/backend/start-jellyfin.sh ~/.s9-deck/bin/start-jellyfin.sh
 cp -f ~/.s9-deck/app/backend/s9-deck-passwd ~/.s9-deck/bin/s9-deck-passwd
 cp -f ~/.s9-deck/app/backend/serve-webapp.py ~/.s9-deck/bin/serve-webapp.py
-chmod 700 ~/.s9-deck/bin/start-deck.sh ~/.s9-deck/bin/start-jellyfin.sh ~/.s9-deck/bin/s9-deck-passwd ~/.s9-deck/bin/serve-webapp.py
+cp -f ~/.s9-deck/app/backend/deck-restart ~/.s9-deck/bin/deck-restart
+cp -f ~/.s9-deck/app/backend/deck-status ~/.s9-deck/bin/deck-status
+chmod 700 ~/.s9-deck/bin/start-deck.sh ~/.s9-deck/bin/start-jellyfin.sh ~/.s9-deck/bin/s9-deck-passwd ~/.s9-deck/bin/serve-webapp.py ~/.s9-deck/bin/deck-restart ~/.s9-deck/bin/deck-status
 ln -sf "$HOME/.s9-deck/bin/s9-deck-passwd" "$PREFIX/bin/s9-deck-passwd"
 ln -sf "$HOME/.s9-deck/bin/s9-deck-passwd" "$PREFIX/bin/deck-passwd"
+ln -sf "$HOME/.s9-deck/bin/deck-restart" "$PREFIX/bin/deck-restart"
+ln -sf "$HOME/.s9-deck/bin/deck-restart" "$PREFIX/bin/s9-deck-restart"
+ln -sf "$HOME/.s9-deck/bin/deck-status" "$PREFIX/bin/deck-status"
+ln -sf "$HOME/.s9-deck/bin/deck-status" "$PREFIX/bin/s9-deck-status"
 '
 
 echo "==> [4/5] Verificando dependências Python no S9..."
@@ -41,10 +47,32 @@ if ! python -c "import fastapi, uvicorn, psutil, websockets, yt_dlp, pyftpdlib, 
 else
   echo "Dependências Python já instaladas."
 fi
+if ! python -c "import PIL" >/dev/null 2>&1; then
+  echo "Instalando python-pillow para miniaturas rápidas..."
+  command -v pkg >/dev/null 2>&1 && pkg install -y python-pillow || true
+fi
 '
 
-echo "==> [5/5] Reiniciando S9 Deck e validando health check..."
+echo "==> [5/5] Configurando supervisão (runsv), reiniciando S9 Deck e validando health check..."
 ssh -o BatchMode=yes "$REMOTE_HOST" '
+if command -v sv >/dev/null 2>&1 && [ -d "$PREFIX/var/service" ] && pgrep -f "[/]runsvdir" >/dev/null 2>&1; then
+  SV_DIR="$PREFIX/var/service/s9-deck"
+  mkdir -p "$SV_DIR"
+  cat > "$SV_DIR/run" << '\''EOF'\''
+#!/data/data/com.termux/files/usr/bin/sh
+exec "$HOME/.s9-deck/bin/start-deck.sh"
+EOF
+  chmod 700 "$SV_DIR/run"
+  rm -f "$SV_DIR/down"
+  # Aguarda runsvdir descobrir o novo serviço s9-deck (varredura a cada ~5s)
+  for i in $(seq 1 16); do
+    sv status "$SV_DIR" >/dev/null 2>&1 && break
+    sleep 0.5
+  done
+  "$HOME/.s9-deck/bin/deck-restart"
+  exit $?
+fi
+
 if pgrep -f "uvicorn.*s9_deck\.app:app" >/dev/null 2>&1; then
   pkill -TERM -f "uvicorn.*s9_deck\.app:app" || true
   for i in $(seq 1 15); do

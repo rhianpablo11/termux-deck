@@ -1,0 +1,51 @@
+#!/data/data/com.termux/files/usr/bin/sh
+set -e
+
+PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+export PATH="$PREFIX/bin:$PATH"
+DECK_PORT="${DECK_PORT:-8000}"
+SV_DIR="$PREFIX/var/service/s9-deck"
+
+if command -v sv >/dev/null 2>&1 && [ -d "$SV_DIR" ] && pgrep -f "[/]runsvdir" >/dev/null 2>&1; then
+    echo "Reiniciando S9 Deck via runsv..."
+    if ! sv status "$SV_DIR" 2>/dev/null | grep -q "^run:"; then
+        # Se houver uvicorn órfão fora do runsv, encerra antes de subir supervisionado
+        if pgrep -f "uvicorn.*s9_deck\.app:app" >/dev/null 2>&1; then
+            pkill -TERM -f "uvicorn.*s9_deck\.app:app" >/dev/null 2>&1 || true
+            sleep 1
+            pkill -KILL -f "uvicorn.*s9_deck\.app:app" >/dev/null 2>&1 || true
+        fi
+    fi
+    sv up "$SV_DIR" >/dev/null 2>&1 || true
+    sv restart "$SV_DIR" >/dev/null 2>&1 || true
+else
+    echo "Reiniciando S9 Deck manualmente (sem runsv)..."
+    if pgrep -f "uvicorn.*s9_deck\.app:app" >/dev/null 2>&1; then
+        pkill -TERM -f "uvicorn.*s9_deck\.app:app" >/dev/null 2>&1 || true
+        i=0
+        while [ "$i" -lt 15 ]; do
+            pgrep -f "uvicorn.*s9_deck\.app:app" >/dev/null 2>&1 || break
+            sleep 0.2
+            i=$((i + 1))
+        done
+        if pgrep -f "uvicorn.*s9_deck\.app:app" >/dev/null 2>&1; then
+            pkill -KILL -f "uvicorn.*s9_deck\.app:app" >/dev/null 2>&1 || true
+            sleep 0.5
+        fi
+    fi
+    nohup "$HOME/.s9-deck/bin/start-deck.sh" >/dev/null 2>&1 </dev/null &
+fi
+
+i=0
+while [ "$i" -lt 30 ]; do
+    if RESP="$(curl -sf --max-time 2 "http://127.0.0.1:${DECK_PORT}/api/health" 2>/dev/null)"; then
+        echo "S9 Deck online! $RESP"
+        exit 0
+    fi
+    sleep 0.5
+    i=$((i + 1))
+done
+
+echo "ERRO: S9 Deck não respondeu em http://127.0.0.1:${DECK_PORT}/api/health após 15s."
+tail -n 20 "$HOME/.s9-deck/logs/s9-deck.log" 2>/dev/null || true
+exit 1

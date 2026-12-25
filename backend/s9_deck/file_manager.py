@@ -1,4 +1,5 @@
 import hashlib
+import json
 import math
 import mimetypes
 import os
@@ -7,6 +8,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,8 +23,10 @@ HOME_DIR = Path.home().resolve()
 MEDIA_ROOT = (HOME_DIR / "Downloads" / "media").resolve()
 VAULT_DIR = (DECK_DIR / "vault").resolve()
 THUMB_CACHE_DIR = (DECK_DIR / "cache" / "thumbs").resolve()
-_THUMB_MAX_CACHE_BYTES = 60 * 1024 * 1024  # 60 MB
-_THUMB_SEM = threading.Semaphore(2)
+_THUMB_MAX_CACHE_BYTES = 100 * 1024 * 1024  # 100 MB
+_IMG_THUMB_SEM = threading.Semaphore(3)
+_VID_THUMB_SEM = threading.Semaphore(2)
+_PREVIEW_SEM = threading.Semaphore(1)
 _TRANSCODE_SEM = threading.Semaphore(1)
 MAX_EDIT_BYTES = 1 * 1024 * 1024  # 1 MB
 
@@ -431,6 +435,57 @@ def _probe_video_duration(target: Path) -> float:
     return 0.0
 
 
+def _probe_video_meta(target: Path) -> Tuple[float, int]:
+    """Retorna (duration_seconds, max_dimension_px) em uma única chamada ffprobe."""
+    if not shutil.which("ffprobe"):
+        return (0.0, 0)
+    try:
+        res = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-analyzeduration",
+                "200000",
+                "-probesize",
+                "500000",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height:format=duration",
+                "-of",
+                "json",
+                str(target),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            data = json.loads(res.stdout)
+            dur = 0.0
+            raw_dur = (data.get("format") or {}).get("duration")
+            if raw_dur is not None:
+                try:
+                    val = float(raw_dur)
+                    if val > 0:
+                        dur = val
+                except (TypeError, ValueError):
+                    pass
+            max_dim = 0
+            streams = data.get("streams") or []
+            if streams:
+                st0 = streams[0]
+                w = int(st0.get("width") or 0)
+                h = int(st0.get("height") or 0)
+                max_dim = max(w, h)
+            return (dur, max_dim)
+    except Exception:
+        pass
+    return (0.0, 0)
+
+
 _FAST_VIDEO_IN_FLAGS = [
     "-probesize", "65536",
     "-analyzeduration", "0",
@@ -439,7 +494,48 @@ _FAST_VIDEO_IN_FLAGS = [
 ]
 
 
-def _run_ffmpeg_thumb(src: Path, out_tmp: Path, width: int, is_video: bool, duration: float = 0.0) -> bool:
+def _run_pillow_thumb(src: Path, out_tmp: Path, width: int) -> bool:
+    if src.suffix.lower() in (".svg", ".ico", ".gif"):
+        return False
+    try:
+        from PIL import Image, ImageOps
+    except Exception:
+        return False
+    try:
+        with Image.open(src) as img:
+            if img.format == "JPEG":
+                try:
+                    img.draft("RGB", (width, width))
+                except Exception:
+                    pass
+            try:
+                img = ImageOps.exif_transpose(img)
+            except Exception:
+                pass
+            if img.mode in ("RGBA", "LA", "P"):
+                rgba = img.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, (18, 21, 30))
+                bg.paste(rgba, mask=rgba.split()[-1])
+                img = bg
+            elif img.mode != "RGB":
+                img = img.convert("RGB")
+            if img.width > width:
+                new_h = max(2, int(round(img.height * (width / img.width))))
+                img = img.resize((width, new_h), Image.Resampling.BILINEAR)
+            img.save(out_tmp, format="JPEG", quality=82, optimize=False)
+        return out_tmp.is_file() and out_tmp.stat().st_size > 0
+    except Exception:
+        return False
+
+
+def _run_ffmpeg_thumb(
+    src: Path,
+    out_tmp: Path,
+    width: int,
+    is_video: bool,
+    duration: float = 0.0,
+    file_size: int = 0,
+) -> bool:
     vf = f"scale='min({width},iw)':-2:flags=fast_bilinear"
     if is_video:
         if duration >= 120.0:
@@ -448,8 +544,12 @@ def _run_ffmpeg_thumb(src: Path, out_tmp: Path, width: int, is_video: bool, dura
             seeks = [duration * 0.15, 1.0, 0.0]
         elif duration > 0.0:
             seeks = [min(1.0, duration * 0.25), 0.0]
-        else:
+        elif file_size >= 50 * 1024 * 1024:
+            seeks = [25.0, 5.0, 1.0, 0.0]
+        elif file_size >= 5 * 1024 * 1024:
             seeks = [5.0, 1.0, 0.0]
+        else:
+            seeks = [2.0, 0.5, 0.0]
         attempts = [
             [*_FAST_VIDEO_IN_FLAGS, "-noaccurate_seek", "-ss", f"{ts:.2f}", "-i", str(src), "-an", "-sn", "-dn", "-threads", "2", "-vf", vf, "-strict", "unofficial", "-q:v", "5", "-frames:v", "1"]
             for ts in seeks
@@ -459,7 +559,7 @@ def _run_ffmpeg_thumb(src: Path, out_tmp: Path, width: int, is_video: bool, dura
     for args in attempts:
         try:
             res = subprocess.run(
-                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args, str(out_tmp)],
+                ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", *args, str(out_tmp)],
                 capture_output=True,
                 timeout=10,
                 check=False,
@@ -504,10 +604,14 @@ def generate_thumbnail_for_path(
             pass
         return cache_path
 
-    if not shutil.which("ffmpeg"):
-        raise HTTPException(status_code=404, detail="ffmpeg indisponível para gerar miniaturas.")
+    if is_img:
+        sem = _IMG_THUMB_SEM
+    else:
+        if not shutil.which("ffmpeg"):
+            raise HTTPException(status_code=404, detail="ffmpeg indisponível para gerar miniaturas.")
+        sem = _VID_THUMB_SEM
 
-    if not _THUMB_SEM.acquire(timeout=8.0):
+    if not sem.acquire(timeout=12.0):
         raise HTTPException(status_code=503, detail="Gerador de miniaturas ocupado.")
 
     tmp_name = None
@@ -517,8 +621,13 @@ def generate_thumbnail_for_path(
         fd, tmp_name = tempfile.mkstemp(prefix=".thumb.", suffix=".jpg", dir=str(cache_dir))
         os.close(fd)
         tmp_path = Path(tmp_name)
-        dur = _probe_video_duration(target) if is_vid else 0.0
-        ok = _run_ffmpeg_thumb(target, tmp_path, bucket, is_video=is_vid, duration=dur)
+        ok = False
+        if is_img:
+            ok = _run_pillow_thumb(target, tmp_path, bucket)
+        if not ok:
+            if not shutil.which("ffmpeg"):
+                raise HTTPException(status_code=404, detail="ffmpeg indisponível para gerar miniaturas.")
+            ok = _run_ffmpeg_thumb(target, tmp_path, bucket, is_video=is_vid, file_size=st.st_size)
         if not ok:
             raise HTTPException(status_code=404, detail="Não foi possível gerar miniatura.")
         os.chmod(tmp_path, file_mode)
@@ -532,7 +641,7 @@ def generate_thumbnail_for_path(
                 os.unlink(tmp_name)
             except OSError:
                 pass
-        _THUMB_SEM.release()
+        sem.release()
 
 
 def generate_thumbnail(
@@ -553,10 +662,10 @@ def _choose_preview_frames(duration: float) -> int:
     return max(8, min(36, round(6.0 + 4.4 * math.log1p(duration / 5.0))))
 
 
-def _choose_preview_grid(frames: int) -> Tuple[int, int]:
+def _choose_preview_grid(frames: int, max_cols: int = 6) -> Tuple[int, int]:
     if frames <= 1:
         return (1, 1)
-    cols = min(6, frames)
+    cols = min(max(1, max_cols), frames)
     rows = (frames + cols - 1) // cols
     return (cols, rows)
 
@@ -624,6 +733,7 @@ def _run_ffmpeg_video_grid(
     tile_h: int = 150,
     use_webp: bool = True,
     work_dir: Optional[Path] = None,
+    max_workers: int = 3,
 ) -> bool:
     frame_count = max(1, int(frames))
     if duration >= 3.0:
@@ -647,7 +757,7 @@ def _run_ffmpeg_video_grid(
 
     # Caminho rápido (1–2 linhas): processo único com xstack
     if frame_count <= 12:
-        cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-threads", "3"]
+        cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-threads", "3"]
         filter_parts: List[str] = []
         inputs_labels: List[str] = []
         layout: List[str] = []
@@ -719,7 +829,7 @@ def _run_ffmpeg_video_grid(
                 except Exception:
                     return False
 
-            with ThreadPoolExecutor(max_workers=3) as ex:
+            with ThreadPoolExecutor(max_workers=max(1, max_workers)) as ex:
                 results = list(ex.map(_render_row, range(rows)))
             if not all(results):
                 for r, ok_r in enumerate(results):
@@ -766,7 +876,7 @@ def generate_video_preview_for_path(
     if not shutil.which("ffmpeg"):
         raise HTTPException(status_code=404, detail="ffmpeg indisponível para gerar prévia.")
 
-    if not _THUMB_SEM.acquire(timeout=15.0):
+    if not _PREVIEW_SEM.acquire(timeout=25.0):
         raise HTTPException(status_code=503, detail="Gerador de prévias ocupado.")
 
     tmp_name = None
@@ -777,9 +887,14 @@ def generate_video_preview_for_path(
             return cached
 
         cache_dir.mkdir(parents=True, exist_ok=True)
-        duration = _probe_video_duration(target)
+        duration, max_dim = _probe_video_meta(target)
         frame_count = frames if frames is not None else _choose_preview_frames(duration)
-        cols, rows = _choose_preview_grid(frame_count)
+        # Vídeos 4K usam menos decoders paralelos para evitar OOM no Android
+        if max_dim > 2000:
+            max_cols, workers = 4, 2
+        else:
+            max_cols, workers = 6, 3
+        cols, rows = _choose_preview_grid(frame_count, max_cols=max_cols)
         use_webp = _has_libwebp()
         ext = "webp" if use_webp else "jpg"
         media_type = "image/webp" if use_webp else "image/jpeg"
@@ -798,6 +913,7 @@ def generate_video_preview_for_path(
             tile_h=tile_h,
             use_webp=use_webp,
             work_dir=cache_dir,
+            max_workers=workers,
         )
         if ok:
             final_path = cache_dir / f"{key}.{frame_count}x{cols}x{rows}.{ext}"
@@ -812,7 +928,7 @@ def generate_video_preview_for_path(
             fd_j, tmp_jpg_name = tempfile.mkstemp(prefix=".stripfb.", suffix=".jpg", dir=str(cache_dir))
             os.close(fd_j)
             tmp_jpg_path = Path(tmp_jpg_name)
-            if not _run_ffmpeg_thumb(target, tmp_jpg_path, tile_w, is_video=True, duration=duration):
+            if not _run_ffmpeg_thumb(target, tmp_jpg_path, tile_w, is_video=True, duration=duration, file_size=st.st_size):
                 raise HTTPException(status_code=404, detail="Não foi possível gerar prévia do vídeo.")
             final_path = cache_dir / f".fb_{key}.jpg"
             os.chmod(tmp_jpg_path, 0o600)
@@ -829,7 +945,7 @@ def generate_video_preview_for_path(
                     os.unlink(tp)
                 except OSError:
                     pass
-        _THUMB_SEM.release()
+        _PREVIEW_SEM.release()
 
 
 def generate_video_preview(
@@ -946,6 +1062,225 @@ def clear_media_cache(
         vault_cache_dir=vault_cache_dir,
     )
     return {"ok": True, "removed_files": removed, "freed_bytes": freed, **stats}
+
+
+def has_cached_thumbnail(
+    target: Path,
+    width: int = 480,
+    cache_dir: Path = THUMB_CACHE_DIR,
+) -> bool:
+    try:
+        w = max(120, min(960, int(width)))
+        bucket = 240 if w <= 300 else (480 if w <= 560 else 720)
+        st = target.stat()
+        key = hashlib.sha256(f"thumb2|{target}|{st.st_mtime_ns}|{st.st_size}|{bucket}".encode("utf-8")).hexdigest()[:24]
+        cp = cache_dir / f"{key}.jpg"
+        return cp.is_file() and cp.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def has_cached_video_preview(
+    target: Path,
+    cache_dir: Path = THUMB_CACHE_DIR,
+    tile_w: int = 200,
+    tile_h: int = 150,
+) -> bool:
+    try:
+        st = target.stat()
+        key = hashlib.sha256(
+            f"grid2|{target}|{st.st_mtime_ns}|{st.st_size}|auto|{tile_w}x{tile_h}".encode("utf-8")
+        ).hexdigest()[:20]
+        return _lookup_preview_cache(cache_dir, key) is not None
+    except OSError:
+        return False
+
+
+_PREWARM_LOCK = threading.Lock()
+_PREWARM_STATE: Dict[str, Any] = {
+    "running": False,
+    "cancel_requested": False,
+    "source": None,
+    "path": "",
+    "recursive": True,
+    "generate_thumbs": True,
+    "generate_previews": True,
+    "total": 0,
+    "processed": 0,
+    "generated_thumbs": 0,
+    "generated_previews": 0,
+    "skipped": 0,
+    "errors": 0,
+    "current_file": None,
+    "started_at": None,
+    "finished_at": None,
+    "last_error": None,
+}
+
+
+def get_media_cache_prewarm_status() -> Dict[str, Any]:
+    with _PREWARM_LOCK:
+        return dict(_PREWARM_STATE)
+
+
+def cancel_media_cache_prewarm() -> Dict[str, Any]:
+    with _PREWARM_LOCK:
+        if _PREWARM_STATE["running"]:
+            _PREWARM_STATE["cancel_requested"] = True
+        return dict(_PREWARM_STATE)
+
+
+def _collect_media_files(root_dir: Path, recursive: bool, check_forbidden: bool) -> List[Path]:
+    media_files: List[Path] = []
+    valid_exts = _IMAGE_EXTS | _VIDEO_EXTS
+    if recursive:
+        for dirpath, dirnames, filenames in os.walk(root_dir, followlinks=False):
+            dp = Path(dirpath)
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if not d.startswith(".") and not (check_forbidden and _is_forbidden(dp / d))
+            )
+            for fname in sorted(filenames):
+                if fname.startswith("."):
+                    continue
+                fp = dp / fname
+                if fp.suffix.lower() not in valid_exts:
+                    continue
+                try:
+                    if fp.is_symlink() or not fp.is_file():
+                        continue
+                except OSError:
+                    continue
+                if check_forbidden and _is_forbidden(fp):
+                    continue
+                media_files.append(fp)
+    else:
+        try:
+            with os.scandir(root_dir) as it:
+                for item in sorted(it, key=lambda e: e.name.lower()):
+                    if item.name.startswith("."):
+                        continue
+                    fp = Path(item.path)
+                    if fp.suffix.lower() not in valid_exts:
+                        continue
+                    try:
+                        if item.is_symlink() or not item.is_file(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    if check_forbidden and _is_forbidden(fp):
+                        continue
+                    media_files.append(fp)
+        except OSError:
+            pass
+    return media_files
+
+
+def start_media_cache_prewarm(
+    root_dir: Path,
+    cache_dir: Path,
+    source: str,
+    display_path: str,
+    recursive: bool = True,
+    generate_thumbs: bool = True,
+    generate_previews: bool = True,
+    thumb_width: int = 480,
+) -> Dict[str, Any]:
+    if not root_dir.exists() or not root_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Pasta não encontrada.")
+    if not generate_thumbs and not generate_previews:
+        raise HTTPException(status_code=400, detail="Selecione pelo menos miniaturas ou prévias.")
+
+    with _PREWARM_LOCK:
+        if _PREWARM_STATE["running"]:
+            raise HTTPException(status_code=409, detail="Já existe uma pré-geração em andamento.")
+        _PREWARM_STATE.update({
+            "running": True,
+            "cancel_requested": False,
+            "source": source,
+            "path": display_path,
+            "recursive": bool(recursive),
+            "generate_thumbs": bool(generate_thumbs),
+            "generate_previews": bool(generate_previews),
+            "total": 0,
+            "processed": 0,
+            "generated_thumbs": 0,
+            "generated_previews": 0,
+            "skipped": 0,
+            "errors": 0,
+            "current_file": "Listando arquivos...",
+            "started_at": int(time.time()),
+            "finished_at": None,
+            "last_error": None,
+        })
+        snapshot = dict(_PREWARM_STATE)
+
+    def _worker() -> None:
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            files = _collect_media_files(root_dir, recursive=recursive, check_forbidden=(source == "server"))
+            with _PREWARM_LOCK:
+                _PREWARM_STATE["total"] = len(files)
+                _PREWARM_STATE["current_file"] = None
+
+            cap_stop = int(_THUMB_MAX_CACHE_BYTES * 0.95)
+            for fp in files:
+                with _PREWARM_LOCK:
+                    if _PREWARM_STATE["cancel_requested"]:
+                        _PREWARM_STATE["last_error"] = "Cancelado pelo administrador."
+                        break
+                    _PREWARM_STATE["current_file"] = fp.name
+
+                if _scan_cache_dir(cache_dir)[3] >= cap_stop:
+                    with _PREWARM_LOCK:
+                        _PREWARM_STATE["last_error"] = "Limite do cache (100 MB) atingido."
+                    break
+
+                ext = fp.suffix.lower()
+                is_vid = ext in _VIDEO_EXTS
+                try:
+                    if generate_thumbs:
+                        if has_cached_thumbnail(fp, width=thumb_width, cache_dir=cache_dir):
+                            with _PREWARM_LOCK:
+                                _PREWARM_STATE["skipped"] += 1
+                        else:
+                            generate_thumbnail_for_path(fp, width=thumb_width, cache_dir=cache_dir)
+                            with _PREWARM_LOCK:
+                                _PREWARM_STATE["generated_thumbs"] += 1
+
+                    if generate_previews and is_vid:
+                        with _PREWARM_LOCK:
+                            if _PREWARM_STATE["cancel_requested"]:
+                                _PREWARM_STATE["last_error"] = "Cancelado pelo administrador."
+                                break
+                        if has_cached_video_preview(fp, cache_dir=cache_dir):
+                            with _PREWARM_LOCK:
+                                _PREWARM_STATE["skipped"] += 1
+                        else:
+                            generate_video_preview_for_path(fp, cache_dir=cache_dir)
+                            with _PREWARM_LOCK:
+                                _PREWARM_STATE["generated_previews"] += 1
+                except Exception as exc:
+                    detail = getattr(exc, "detail", str(exc))
+                    with _PREWARM_LOCK:
+                        _PREWARM_STATE["errors"] += 1
+                        _PREWARM_STATE["last_error"] = f"{fp.name}: {detail}"
+                finally:
+                    with _PREWARM_LOCK:
+                        _PREWARM_STATE["processed"] += 1
+
+                time.sleep(0.05)
+        except Exception as exc:
+            with _PREWARM_LOCK:
+                _PREWARM_STATE["last_error"] = str(exc)
+        finally:
+            with _PREWARM_LOCK:
+                _PREWARM_STATE["running"] = False
+                _PREWARM_STATE["current_file"] = None
+                _PREWARM_STATE["finished_at"] = int(time.time())
+
+    threading.Thread(target=_worker, name="s9-cache-prewarm", daemon=True).start()
+    return snapshot
 
 
 def _probe_video_codec(target: Path) -> str:

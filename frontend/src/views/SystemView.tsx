@@ -3,15 +3,19 @@ import {
   Check,
   Copy,
   ExternalLink,
+  FolderOpen,
   HardDrive,
   Loader2,
+  Lock,
   Monitor,
   Moon,
   Network,
   Pencil,
+  Play,
   Plus,
   Shield,
   Smartphone,
+  Square,
   Sun,
   Terminal,
   Trash2,
@@ -24,6 +28,7 @@ import { clearAllPreviewCache } from '../components/VideoHoverThumb';
 import type { ResolvedTheme, ThemePreference } from '../lib/theme';
 import type {
   AuthStatus,
+  CachePrewarmStatus,
   MediaCacheStats,
   NavTab,
   ServiceItem,
@@ -125,6 +130,19 @@ export function SystemView({
   const [cacheClearing, setCacheClearing] = useState(false);
   const [cacheMsg, setCacheMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  // Pré-geração de miniaturas e prévias por pasta (Admin)
+  const [prewarmSource, setPrewarmSource] = useState<'server' | 'vault'>('server');
+  const [prewarmPath, setPrewarmPath] = useState('~/Downloads/media');
+  const [prewarmVaultPath, setPrewarmVaultPath] = useState('');
+  const [prewarmRecursive, setPrewarmRecursive] = useState(true);
+  const [prewarmThumbs, setPrewarmThumbs] = useState(true);
+  const [prewarmPreviews, setPrewarmPreviews] = useState(true);
+  const [prewarmSuggestions, setPrewarmSuggestions] = useState<string[]>([]);
+  const [vaultUnlockedForPrewarm, setVaultUnlockedForPrewarm] = useState<boolean | null>(null);
+  const [vaultDirs, setVaultDirs] = useState<string[]>(['']);
+  const [prewarmStatus, setPrewarmStatus] = useState<CachePrewarmStatus | null>(null);
+  const [prewarmStarting, setPrewarmStarting] = useState(false);
+
   const loadCacheStats = useCallback(async () => {
     try {
       const stats = await api.getMediaCacheStats();
@@ -134,9 +152,109 @@ export function SystemView({
     }
   }, []);
 
+  const loadPrewarmStatus = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const st = await api.getCachePrewarmStatus();
+      setPrewarmStatus(st);
+    } catch {
+      // ignore
+    }
+  }, [isAdmin]);
+
   useEffect(() => {
     loadCacheStats();
-  }, [loadCacheStats]);
+    loadPrewarmStatus();
+  }, [loadCacheStats, loadPrewarmStatus]);
+
+  useEffect(() => {
+    if (!isAdmin || !prewarmStatus?.running) return;
+    const t = setInterval(async () => {
+      try {
+        const st = await api.getCachePrewarmStatus();
+        setPrewarmStatus(st);
+        if (!st.running) {
+          loadCacheStats();
+        }
+      } catch {
+        // ignore
+      }
+    }, 1500);
+    return () => clearInterval(t);
+  }, [isAdmin, prewarmStatus?.running, loadCacheStats]);
+
+  useEffect(() => {
+    if (!isAdmin || prewarmSource !== 'server') {
+      setPrewarmSuggestions([]);
+      return;
+    }
+    const t = setTimeout(() => {
+      api
+        .suggestDirs(prewarmPath, 8)
+        .then(setPrewarmSuggestions)
+        .catch(() => setPrewarmSuggestions([]));
+    }, 220);
+    return () => clearTimeout(t);
+  }, [isAdmin, prewarmSource, prewarmPath]);
+
+  useEffect(() => {
+    if (!isAdmin || prewarmSource !== 'vault') return;
+    let active = true;
+    api
+      .vaultStatus()
+      .then((vs) => {
+        if (!active) return;
+        setVaultUnlockedForPrewarm(vs.unlocked);
+        if (vs.unlocked) {
+          api
+            .vaultOpenDirs()
+            .then((dirs) => {
+              if (active) setVaultDirs(dirs.length > 0 ? dirs : ['']);
+            })
+            .catch(() => {
+              if (active) setVaultDirs(['']);
+            });
+        }
+      })
+      .catch(() => {
+        if (active) setVaultUnlockedForPrewarm(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, prewarmSource]);
+
+  const handleStartPrewarm = async () => {
+    setPrewarmStarting(true);
+    setCacheMsg(null);
+    try {
+      const targetPath = prewarmSource === 'vault' ? prewarmVaultPath : prewarmPath.trim();
+      const st = await api.startCachePrewarm({
+        source: prewarmSource,
+        path: targetPath,
+        recursive: prewarmRecursive,
+        generate_thumbs: prewarmThumbs,
+        generate_previews: prewarmPreviews,
+      });
+      setPrewarmStatus(st);
+    } catch (err) {
+      setCacheMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao iniciar pré-geração.',
+      });
+    } finally {
+      setPrewarmStarting(false);
+    }
+  };
+
+  const handleCancelPrewarm = async () => {
+    try {
+      const st = await api.cancelCachePrewarm();
+      setPrewarmStatus(st);
+    } catch {
+      // ignore
+    }
+  };
 
   const handleClearCache = async () => {
     setCacheClearing(true);
@@ -510,57 +628,277 @@ export function SystemView({
       )}
 
       {/* Cache de Miniaturas & Prévias */}
-      <div className="glass-card p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-start gap-2.5">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-500/10 border border-violet-500/20">
-            <HardDrive className="h-4 w-4 text-violet-400" />
-          </div>
-          <div>
-            <h3 className="text-sm font-semibold text-zinc-100">Cache de Miniaturas & Prévias</h3>
-            <p className="text-xs text-zinc-400 mt-0.5">
-              {cacheStats ? (
-                <>
-                  <span className="font-mono text-zinc-200">{formatBytes(cacheStats.total_bytes)}</span>
-                  {' / '}
-                  <span className="font-mono">{formatBytes(cacheStats.max_bytes)}</span>
-                  {' · '}
-                  {cacheStats.thumbs_count} miniatura(s), {cacheStats.previews_count} prévia(s)
-                  {cacheStats.vault_bytes > 0 && (
-                    <> · Cofre: {formatBytes(cacheStats.vault_bytes)}</>
-                  )}
-                </>
-              ) : (
-                'Calculando uso de cache...'
-              )}
-            </p>
-            {cacheMsg && (
-              <p
-                className={`mt-1.5 text-xs ${
-                  cacheMsg.type === 'ok' ? 'text-emerald-400' : 'text-red-400'
-                }`}
-              >
-                {cacheMsg.text}
+      <div className="glass-card p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-500/10 border border-violet-500/20">
+              <HardDrive className="h-4 w-4 text-violet-400" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-100">Cache de Miniaturas & Prévias</h3>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                {cacheStats ? (
+                  <>
+                    <span className="font-mono text-zinc-200">{formatBytes(cacheStats.total_bytes)}</span>
+                    {' / '}
+                    <span className="font-mono">{formatBytes(cacheStats.max_bytes)}</span>
+                    {' · '}
+                    {cacheStats.thumbs_count} miniatura(s), {cacheStats.previews_count} prévia(s)
+                    {cacheStats.vault_bytes > 0 && (
+                      <> · Cofre: {formatBytes(cacheStats.vault_bytes)}</>
+                    )}
+                  </>
+                ) : (
+                  'Calculando uso de cache...'
+                )}
               </p>
-            )}
+              {cacheMsg && (
+                <p
+                  className={`mt-1.5 text-xs ${
+                    cacheMsg.type === 'ok' ? 'text-emerald-400' : 'text-red-400'
+                  }`}
+                >
+                  {cacheMsg.text}
+                </p>
+              )}
+            </div>
           </div>
+
+          <button
+            type="button"
+            onClick={handleClearCache}
+            disabled={
+              cacheClearing ||
+              Boolean(prewarmStatus?.running) ||
+              (cacheStats !== null && cacheStats.total_bytes === 0 && cacheStats.files_count === 0)
+            }
+            className="btn-secondary inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs shrink-0 disabled:opacity-50"
+          >
+            {cacheClearing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Trash2 className="h-3.5 w-3.5" />
+            )}
+            <span>{cacheClearing ? 'Limpando...' : 'Limpar cache'}</span>
+          </button>
         </div>
 
-        <button
-          type="button"
-          onClick={handleClearCache}
-          disabled={
-            cacheClearing ||
-            (cacheStats !== null && cacheStats.total_bytes === 0 && cacheStats.files_count === 0)
-          }
-          className="btn-secondary inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs shrink-0 disabled:opacity-50"
-        >
-          {cacheClearing ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Trash2 className="h-3.5 w-3.5" />
-          )}
-          <span>{cacheClearing ? 'Limpando...' : 'Limpar cache'}</span>
-        </button>
+        {/* Pré-gerar pasta (somente Admin) */}
+        {isAdmin && (
+          <div className="pt-4 border-t border-white/[0.06] space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <FolderOpen className="h-4 w-4 text-emerald-400" />
+                <div>
+                  <div className="text-xs font-semibold text-zinc-200">
+                    Pré-gerar miniaturas e prévias de uma pasta
+                  </div>
+                  <div className="text-[11px] text-zinc-400">
+                    Gera em segundo plano (1 vídeo por vez) para deixar a navegação instantânea.
+                  </div>
+                </div>
+              </div>
+
+              <div className="inline-flex rounded-xl border border-white/[0.08] bg-white/[0.04] p-0.5 self-start sm:self-auto">
+                {(
+                  [
+                    { id: 'server', label: 'Servidor' },
+                    { id: 'vault', label: 'Cofre (Opção A)' },
+                  ] as const
+                ).map(({ id, label }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    disabled={Boolean(prewarmStatus?.running)}
+                    onClick={() => setPrewarmSource(id)}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-50 ${
+                      prewarmSource === id
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                        : 'text-zinc-400 border border-transparent hover:text-zinc-100'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {prewarmSource === 'server' ? (
+              <div className="space-y-2">
+                <input
+                  type="text"
+                  value={prewarmPath}
+                  onChange={(e) => setPrewarmPath(e.target.value)}
+                  disabled={Boolean(prewarmStatus?.running)}
+                  placeholder="~/Downloads/media"
+                  list="prewarm-dir-suggestions"
+                  className="input-glass w-full font-mono text-xs"
+                />
+                <datalist id="prewarm-dir-suggestions">
+                  {prewarmSuggestions.map((s) => (
+                    <option key={s} value={s} />
+                  ))}
+                </datalist>
+                <div className="flex flex-wrap gap-1.5">
+                  {['~/Downloads/media', '~/Downloads', '/storage/emulated/0/DCIM/Camera'].map(
+                    (preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={Boolean(prewarmStatus?.running)}
+                        onClick={() => setPrewarmPath(preset)}
+                        className="rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-1 font-mono text-[10px] text-zinc-300 hover:bg-white/[0.08] disabled:opacity-50"
+                      >
+                        {preset}
+                      </button>
+                    )
+                  )}
+                </div>
+              </div>
+            ) : vaultUnlockedForPrewarm === false ? (
+              <div className="flex items-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200">
+                <Lock className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                <span>
+                  Destranque o Cofre na aba <strong>Cofre</strong> para pré-gerar pastas dele.
+                </span>
+              </div>
+            ) : (
+              <select
+                value={prewarmVaultPath}
+                onChange={(e) => setPrewarmVaultPath(e.target.value)}
+                disabled={Boolean(prewarmStatus?.running)}
+                className="input-glass w-full font-mono text-xs"
+              >
+                {vaultDirs.map((d) => (
+                  <option key={d || '__root__'} value={d}>
+                    {d ? `/${d}` : '/ (Raiz do Espaço Isolado)'}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-zinc-300">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={prewarmRecursive}
+                    disabled={Boolean(prewarmStatus?.running)}
+                    onChange={(e) => setPrewarmRecursive(e.target.checked)}
+                    className="rounded border-white/20 bg-white/5 text-emerald-500"
+                  />
+                  <span>Incluir subpastas</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={prewarmThumbs}
+                    disabled={Boolean(prewarmStatus?.running)}
+                    onChange={(e) => setPrewarmThumbs(e.target.checked)}
+                    className="rounded border-white/20 bg-white/5 text-emerald-500"
+                  />
+                  <span>Miniaturas (fotos e vídeos)</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={prewarmPreviews}
+                    disabled={Boolean(prewarmStatus?.running)}
+                    onChange={(e) => setPrewarmPreviews(e.target.checked)}
+                    className="rounded border-white/20 bg-white/5 text-emerald-500"
+                  />
+                  <span>Prévias animadas (vídeos)</span>
+                </label>
+              </div>
+
+              {prewarmStatus?.running ? (
+                <button
+                  type="button"
+                  onClick={handleCancelPrewarm}
+                  className="btn-secondary inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs text-amber-300 border-amber-500/30 hover:bg-amber-500/10 shrink-0"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  <span>Cancelar</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleStartPrewarm}
+                  disabled={
+                    prewarmStarting ||
+                    (!prewarmThumbs && !prewarmPreviews) ||
+                    (prewarmSource === 'vault' && vaultUnlockedForPrewarm !== true) ||
+                    (prewarmSource === 'server' && !prewarmPath.trim())
+                  }
+                  className="btn-primary inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs shrink-0 disabled:opacity-50"
+                >
+                  {prewarmStarting ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                  )}
+                  <span>Pré-gerar pasta</span>
+                </button>
+              )}
+            </div>
+
+            {prewarmStatus && (prewarmStatus.running || prewarmStatus.finished_at !== null) && (
+              <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="truncate font-mono text-zinc-300">
+                    {prewarmStatus.running
+                      ? prewarmStatus.current_file || 'Processando...'
+                      : `Concluído: ${prewarmStatus.path}`}
+                  </span>
+                  <span className="shrink-0 font-mono text-zinc-400">
+                    {prewarmStatus.processed} / {prewarmStatus.total}
+                    {prewarmStatus.total > 0
+                      ? ` (${Math.round((prewarmStatus.processed / prewarmStatus.total) * 100)}%)`
+                      : ''}
+                  </span>
+                </div>
+
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                  <div
+                    className={`h-full transition-all duration-300 ${
+                      prewarmStatus.running ? 'bg-emerald-400' : 'bg-sky-400'
+                    }`}
+                    style={{
+                      width: `${
+                        prewarmStatus.total > 0
+                          ? Math.min(100, (prewarmStatus.processed / prewarmStatus.total) * 100)
+                          : prewarmStatus.running
+                            ? 5
+                            : 100
+                      }%`,
+                    }}
+                  />
+                </div>
+
+                <div className="flex flex-wrap gap-2 text-[11px]">
+                  <span className="rounded-md bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 text-emerald-300">
+                    {prewarmStatus.generated_thumbs} miniatura(s)
+                  </span>
+                  <span className="rounded-md bg-sky-500/10 border border-sky-500/20 px-2 py-0.5 text-sky-300">
+                    {prewarmStatus.generated_previews} prévia(s)
+                  </span>
+                  <span className="rounded-md bg-white/[0.05] border border-white/[0.08] px-2 py-0.5 text-zinc-300">
+                    {prewarmStatus.skipped} já em cache
+                  </span>
+                  {prewarmStatus.errors > 0 && (
+                    <span className="rounded-md bg-red-500/10 border border-red-500/25 px-2 py-0.5 text-red-300">
+                      {prewarmStatus.errors} erro(s)
+                    </span>
+                  )}
+                </div>
+
+                {prewarmStatus.last_error && (
+                  <p className="text-[11px] text-amber-300">{prewarmStatus.last_error}</p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Usuários & Permissões (somente Admin) */}

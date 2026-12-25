@@ -293,3 +293,11 @@ class TorrentSecurityRequest(BaseModel):
     username: Optional[str] = Field(default=None, max_length=64)
     password: Optional[str] = Field(default=None, max_length=128)
     local_only: bool = False
+
+
+class CachePrewarmRequest(BaseModel):
+    source: str = Field(default="server")
+    path: str = Field(default="", max_length=1000)
+    recursive: bool = Field(default=True)
+    generate_thumbs: bool = Field(default=True)
+    generate_previews: bool = Field(default=True)
