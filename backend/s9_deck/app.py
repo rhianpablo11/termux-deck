@@ -782,8 +782,15 @@ async def api_torrents_upload(
     return torrents.add_torrent_bytes(raw, ddir)
 
 
-@app.post("/api/torrents/{torrent_id}/action", dependencies=[Depends(require_permission("torrents"))])
-def api_torrents_action(torrent_id: int, body: TorrentActionRequest) -> Dict[str, Any]:
+@app.post("/api/torrents/{torrent_id}/action")
+def api_torrents_action(
+    torrent_id: int,
+    body: TorrentActionRequest,
+    user: Dict[str, Any] = Depends(require_permission("torrents")),
+) -> Dict[str, Any]:
+    if torrents.is_torrent_in_vault(torrent_id):
+        if not has_permission(user, "vault") or not vault.get_status(user["username"]).get("unlocked"):
+            raise HTTPException(status_code=404, detail="Torrent não encontrado.")
     return torrents.torrent_action(torrent_id, body.action)
 
 

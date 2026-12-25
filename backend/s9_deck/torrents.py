@@ -134,11 +134,10 @@ def get_overview(
     for t in raw_list:
         raw_dir = t.get("downloadDir", "")
         in_vault = _is_in_vault_open(raw_dir)
-        visible_dir = (
-            "Cofre Seguro (protegido)"
-            if (in_vault and (not can_vault or not vault_unlocked))
-            else raw_dir
-        )
+        # Oculta COMPLETAMENTE torrents do Cofre quando o usuário não tem permissão ou o Cofre está trancado
+        if in_vault and (not can_vault or not vault_unlocked):
+            continue
+        visible_dir = raw_dir
         torrents.append(
             {
                 "id": t.get("id"),
@@ -215,6 +214,17 @@ def add_torrent_bytes(raw_bytes: bytes, download_dir: Optional[str] = None) -> D
     if ddir:
         args["download-dir"] = ddir
     return _rpc_call("torrent-add", args)
+
+
+def is_torrent_in_vault(torrent_id: int) -> bool:
+    try:
+        res = _rpc_call("torrent-get", {"ids": [torrent_id], "fields": ["id", "downloadDir"]})
+        for t in res.get("torrents", []):
+            if _is_in_vault_open(t.get("downloadDir", "")):
+                return True
+    except HTTPException:
+        pass
+    return False
 
 
 def torrent_action(torrent_id: int, action: str) -> Dict[str, Any]:

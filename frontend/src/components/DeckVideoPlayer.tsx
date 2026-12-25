@@ -1,0 +1,827 @@
+import {
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+  TouchEvent as ReactTouchEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
+import {
+  Loader2,
+  Maximize,
+  Minimize,
+  Pause,
+  PictureInPicture2,
+  Play,
+  RotateCcw,
+  RotateCw,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import {
+  fetchVideoPreviewAsset,
+  getCachedPreviewAsset,
+  PreviewAsset,
+  spriteFrameStyle,
+} from './VideoHoverThumb';
+
+interface Props {
+  src: string;
+  title?: string;
+  previewUrl?: string | null;
+  compatMode?: boolean;
+  compatStart?: number;
+  externalDuration?: number;
+  onCompatSeek?: (seconds: number) => void;
+  onError?: () => void;
+  onTimeChange?: (seconds: number) => void;
+}
+
+const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const VOL_KEY = 'termux_deck_player_vol';
+const MUTE_KEY = 'termux_deck_player_muted';
+
+function formatTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const s = Math.floor(sec);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  return `${m}:${String(rem).padStart(2, '0')}`;
+}
+
+function loadSavedVolume(): number {
+  try {
+    const raw = Number(localStorage.getItem(VOL_KEY));
+    if (Number.isFinite(raw) && raw >= 0 && raw <= 1) return raw;
+  } catch {
+    // ignore
+  }
+  return 1;
+}
+
+function loadSavedMuted(): boolean {
+  try {
+    return localStorage.getItem(MUTE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function DeckVideoPlayer({
+  src,
+  title,
+  previewUrl,
+  compatMode = false,
+  compatStart = 0,
+  externalDuration = 0,
+  onCompatSeek,
+  onError,
+  onTimeChange,
+}: Props) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const skipFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTapRef = useRef<{ time: number; side: 'left' | 'center' | 'right' } | null>(null);
+  const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const loadingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  const [playing, setPlaying] = useState(false);
+  const [buffering, setBuffering] = useState(false);
+  const [localTime, setLocalTime] = useState(0);
+  const [localDuration, setLocalDuration] = useState(0);
+  const [bufferedPct, setBufferedPct] = useState(0);
+  const [volume, setVolume] = useState<number>(() => loadSavedVolume());
+  const [muted, setMuted] = useState<boolean>(() => loadSavedMuted());
+  const [speed, setSpeed] = useState(1);
+  const [speedOpen, setSpeedOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [hudVisible, setHudVisible] = useState(true);
+  const [skipFlash, setSkipFlash] = useState<{ label: string; side: 'left' | 'right' } | null>(null);
+
+  // Sprite preview state
+  const [asset, setAsset] = useState<PreviewAsset | null>(() =>
+    previewUrl ? getCachedPreviewAsset(previewUrl) ?? null : null
+  );
+  const [loadingAsset, setLoadingAsset] = useState(false);
+  const [failedAsset, setFailedAsset] = useState(false);
+  const [hoverPct, setHoverPct] = useState<number | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const duration = compatMode ? externalDuration || 0 : localDuration || externalDuration || 0;
+  const currentTime = compatMode ? compatStart + localTime : localTime;
+  const pipSupported =
+    typeof document !== 'undefined' && Boolean((document as Document & { pictureInPictureEnabled?: boolean }).pictureInPictureEnabled);
+
+  const clearHideTimer = useCallback(() => {
+    if (hideTimerRef.current) {
+      clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  }, []);
+
+  const revealHud = useCallback(
+    (autoHide = true) => {
+      setHudVisible(true);
+      clearHideTimer();
+      if (autoHide && playing && !dragging && !speedOpen) {
+        hideTimerRef.current = setTimeout(() => {
+          setHudVisible(false);
+        }, 2800);
+      }
+    },
+    [clearHideTimer, playing, dragging, speedOpen]
+  );
+
+  useEffect(() => {
+    if (!playing || dragging || buffering || speedOpen) {
+      clearHideTimer();
+      setHudVisible(true);
+      return;
+    }
+    hideTimerRef.current = setTimeout(() => {
+      setHudVisible(false);
+    }, 2800);
+    return clearHideTimer;
+  }, [playing, dragging, buffering, speedOpen, clearHideTimer]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearHideTimer();
+      if (skipFlashTimerRef.current) clearTimeout(skipFlashTimerRef.current);
+      if (tapTimerRef.current) clearTimeout(tapTimerRef.current);
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+      }
+      const v = videoRef.current;
+      if (v) {
+        try {
+          v.pause();
+          v.removeAttribute('src');
+          v.load();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [clearHideTimer]);
+
+  // Reset timeline/error states when switching source
+  useEffect(() => {
+    setLocalTime(0);
+    if (!compatMode) setLocalDuration(0);
+    setBufferedPct(0);
+    setBuffering(true);
+    setSpeedOpen(false);
+    setHudVisible(true);
+  }, [src, compatMode]);
+
+  // Reset sprite cache reference when previewUrl changes
+  useEffect(() => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    loadingRef.current = false;
+    setLoadingAsset(false);
+    setFailedAsset(false);
+    setHoverPct(null);
+    setDragging(false);
+    setAsset(previewUrl ? getCachedPreviewAsset(previewUrl) ?? null : null);
+  }, [previewUrl]);
+
+  // Sync volume/muted/speed with <video>
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.volume = volume;
+    v.muted = muted;
+    try {
+      localStorage.setItem(VOL_KEY, String(volume));
+      localStorage.setItem(MUTE_KEY, muted ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, [volume, muted]);
+
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.playbackRate = speed;
+    }
+  }, [speed, src]);
+
+  // Fullscreen state listener
+  useEffect(() => {
+    const onFs = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      const active = doc.fullscreenElement || doc.webkitFullscreenElement;
+      setIsFullscreen(Boolean(active && active === containerRef.current));
+    };
+    document.addEventListener('fullscreenchange', onFs);
+    document.addEventListener('webkitfullscreenchange', onFs);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFs);
+      document.removeEventListener('webkitfullscreenchange', onFs);
+    };
+  }, []);
+
+  const ensurePreviewLoaded = useCallback(() => {
+    if (!previewUrl || asset || loadingRef.current || failedAsset) return;
+    const cached = getCachedPreviewAsset(previewUrl);
+    if (cached) {
+      setAsset(cached);
+      return;
+    }
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    loadingRef.current = true;
+    setLoadingAsset(true);
+    fetchVideoPreviewAsset(previewUrl, ctrl.signal)
+      .then((loaded) => {
+        if (ctrl.signal.aborted || !mountedRef.current) return;
+        setAsset(loaded);
+      })
+      .catch(() => {
+        if (ctrl.signal.aborted || !mountedRef.current) return;
+        setFailedAsset(true);
+      })
+      .finally(() => {
+        if (abortRef.current === ctrl) abortRef.current = null;
+        loadingRef.current = false;
+        if (mountedRef.current) setLoadingAsset(false);
+      });
+  }, [previewUrl, asset, failedAsset]);
+
+  const togglePlay = useCallback(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) v.play().catch(() => {});
+    else v.pause();
+    revealHud(true);
+  }, [revealHud]);
+
+  const seekTo = useCallback(
+    (targetSec: number) => {
+      const maxD = duration > 0 ? duration : Number.MAX_SAFE_INTEGER;
+      const clamped = Math.max(0, Math.min(maxD, targetSec));
+      if (compatMode && onCompatSeek) {
+        onCompatSeek(Math.floor(clamped));
+        setLocalTime(0);
+      } else if (videoRef.current) {
+        videoRef.current.currentTime = clamped;
+        setLocalTime(clamped);
+      }
+      onTimeChange?.(clamped);
+      revealHud(true);
+    },
+    [compatMode, duration, onCompatSeek, onTimeChange, revealHud]
+  );
+
+  const flashSkip = useCallback((delta: number) => {
+    setSkipFlash({
+      label: `${delta > 0 ? '+' : ''}${delta}s`,
+      side: delta < 0 ? 'left' : 'right',
+    });
+    if (skipFlashTimerRef.current) clearTimeout(skipFlashTimerRef.current);
+    skipFlashTimerRef.current = setTimeout(() => setSkipFlash(null), 650);
+  }, []);
+
+  const skipBy = useCallback(
+    (delta: number) => {
+      seekTo(currentTime + delta);
+      flashSkip(delta);
+    },
+    [currentTime, seekTo, flashSkip]
+  );
+
+  const toggleFullscreen = useCallback(() => {
+    const el = containerRef.current as (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> }) | null;
+    const vid = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void>;
+    };
+    const active = doc.fullscreenElement || doc.webkitFullscreenElement;
+    if (active) {
+      if (doc.exitFullscreen) doc.exitFullscreen().catch(() => {});
+      else if (doc.webkitExitFullscreen) doc.webkitExitFullscreen().catch?.(() => {});
+      return;
+    }
+    if (el?.requestFullscreen) {
+      el.requestFullscreen().catch(() => {
+        vid?.webkitEnterFullscreen?.();
+      });
+    } else if (el?.webkitRequestFullscreen) {
+      el.webkitRequestFullscreen().catch?.(() => {
+        vid?.webkitEnterFullscreen?.();
+      });
+    } else {
+      vid?.webkitEnterFullscreen?.();
+    }
+  }, []);
+
+  const togglePiP = useCallback(async () => {
+    const v = videoRef.current as (HTMLVideoElement & { requestPictureInPicture?: () => Promise<void> }) | null;
+    const doc = document as Document & {
+      pictureInPictureElement?: Element | null;
+      exitPictureInPicture?: () => Promise<void>;
+    };
+    if (!v) return;
+    try {
+      if (doc.pictureInPictureElement) {
+        await doc.exitPictureInPicture?.();
+      } else {
+        await v.requestPictureInPicture?.();
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Atalhos de teclado dedicados ao player
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (document.activeElement?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const k = e.key.toLowerCase();
+      if (e.key === ' ' || k === 'k') {
+        e.preventDefault();
+        togglePlay();
+      } else if (k === 'm') {
+        e.preventDefault();
+        setMuted((m) => !m);
+        revealHud(true);
+      } else if (k === 'f') {
+        e.preventDefault();
+        toggleFullscreen();
+      } else if (k === 'j' || (e.key === 'ArrowLeft' && !e.shiftKey)) {
+        e.preventDefault();
+        skipBy(-10);
+      } else if (k === 'l' || (e.key === 'ArrowRight' && !e.shiftKey)) {
+        e.preventDefault();
+        skipBy(10);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setMuted(false);
+        setVolume((v) => Math.min(1, Math.round((v + 0.1) * 10) / 10));
+        revealHud(true);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setVolume((v) => Math.max(0, Math.round((v - 0.1) * 10) / 10));
+        revealHud(true);
+      } else if (duration > 0 && k >= '0' && k <= '9') {
+        e.preventDefault();
+        seekTo((Number(k) / 10) * duration);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [togglePlay, toggleFullscreen, skipBy, seekTo, duration, revealHud]);
+
+  const handleVideoClick = (e: ReactMouseEvent<HTMLVideoElement>) => {
+    // No touch o fluxo de toque simples / duplo é tratado em onTouchEnd
+    if ((e.nativeEvent as PointerEvent).pointerType === 'touch') return;
+    togglePlay();
+  };
+
+  const handleVideoTouchEnd = (e: ReactTouchEvent<HTMLVideoElement>) => {
+    e.stopPropagation();
+    const touch = e.changedTouches[0];
+    if (!touch) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relX = rect.width > 0 ? (touch.clientX - rect.left) / rect.width : 0.5;
+    const side: 'left' | 'center' | 'right' = relX < 0.33 ? 'left' : relX > 0.67 ? 'right' : 'center';
+    const now = Date.now();
+    const prev = lastTapRef.current;
+
+    if (prev && now - prev.time < 290 && prev.side === side) {
+      if (tapTimerRef.current) {
+        clearTimeout(tapTimerRef.current);
+        tapTimerRef.current = null;
+      }
+      lastTapRef.current = null;
+      if (side === 'left') skipBy(-10);
+      else if (side === 'right') skipBy(10);
+      else toggleFullscreen();
+      return;
+    }
+
+    lastTapRef.current = { time: now, side };
+    if (tapTimerRef.current) clearTimeout(tapTimerRef.current);
+    tapTimerRef.current = setTimeout(() => {
+      tapTimerRef.current = null;
+      lastTapRef.current = null;
+      setHudVisible((vis) => {
+        const next = !vis;
+        clearHideTimer();
+        if (next && playing && !dragging && !speedOpen) {
+          hideTimerRef.current = setTimeout(() => setHudVisible(false), 2800);
+        }
+        return next;
+      });
+    }, 240);
+  };
+
+  // Timeline handlers
+  const pctFromClientX = (clientX: number): number => {
+    const el = trackRef.current;
+    if (!el) return 0;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return 0;
+    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  };
+
+  const handleTrackPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    ensurePreviewLoaded();
+    setHoverPct(pctFromClientX(e.clientX));
+    revealHud(true);
+  };
+
+  const handleTrackPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    ensurePreviewLoaded();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    setDragging(true);
+    setHoverPct(pctFromClientX(e.clientX));
+    revealHud(false);
+  };
+
+  const handleTrackPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (!dragging) return;
+    const pct = pctFromClientX(e.clientX);
+    setDragging(false);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    if (duration > 0) {
+      seekTo(pct * duration);
+    }
+    if (e.pointerType !== 'mouse') {
+      setHoverPct(null);
+    }
+  };
+
+  const handleTrackPointerLeave = () => {
+    if (!dragging) setHoverPct(null);
+  };
+
+  const safeDur = duration > 0 ? duration : 0.1;
+  const displayPct =
+    hoverPct !== null && dragging
+      ? hoverPct
+      : duration > 0
+      ? Math.max(0, Math.min(1, currentTime / safeDur))
+      : 0;
+  const hoverSec = hoverPct !== null && duration > 0 ? hoverPct * duration : 0;
+
+  let frameIdx = 0;
+  if (asset && asset.frames > 1 && hoverPct !== null) {
+    const norm = Math.max(0, Math.min(1, (hoverPct - 0.04) / 0.92));
+    frameIdx = Math.round(norm * (asset.frames - 1));
+  }
+
+  const tipW = isFullscreen ? 208 : 160;
+  const tipH = isFullscreen ? 156 : 120;
+  const halfClamp = Math.round(tipW / 2) + 8;
+  const tooltipLeft =
+    hoverPct !== null
+      ? `clamp(${halfClamp}px, ${(hoverPct * 100).toFixed(2)}%, calc(100% - ${halfClamp}px))`
+      : '50%';
+
+  return (
+    <div
+      ref={containerRef}
+      onMouseMove={() => revealHud(true)}
+      onMouseLeave={() => {
+        if (playing && !dragging && !speedOpen) setHudVisible(false);
+      }}
+      onTouchStart={(e) => e.stopPropagation()}
+      onTouchEnd={(e) => e.stopPropagation()}
+      className={`relative w-full overflow-hidden bg-black select-none ${
+        isFullscreen ? 'h-screen w-screen flex items-center justify-center rounded-none' : 'max-w-4xl rounded-xl border border-white/[0.08]'
+      } ${!hudVisible && playing ? 'cursor-none' : ''}`}
+    >
+      <video
+        ref={videoRef}
+        src={src}
+        autoPlay
+        playsInline
+        preload="metadata"
+        onClick={handleVideoClick}
+        onDoubleClick={toggleFullscreen}
+        onTouchEnd={handleVideoTouchEnd}
+        onPlay={() => setPlaying(true)}
+        onPause={() => {
+          setPlaying(false);
+          setHudVisible(true);
+        }}
+        onWaiting={() => setBuffering(true)}
+        onSeeking={() => setBuffering(true)}
+        onCanPlay={() => setBuffering(false)}
+        onPlaying={() => setBuffering(false)}
+        onLoadedMetadata={(e) => {
+          setBuffering(false);
+          if (!compatMode && Number.isFinite(e.currentTarget.duration)) {
+            setLocalDuration(e.currentTarget.duration);
+          }
+          e.currentTarget.volume = volume;
+          e.currentTarget.muted = muted;
+          e.currentTarget.playbackRate = speed;
+        }}
+        onDurationChange={(e) => {
+          if (!compatMode && Number.isFinite(e.currentTarget.duration)) {
+            setLocalDuration(e.currentTarget.duration);
+          }
+        }}
+        onProgress={(e) => {
+          const v = e.currentTarget;
+          if (!compatMode && v.duration > 0 && v.buffered.length > 0) {
+            const end = v.buffered.end(v.buffered.length - 1);
+            setBufferedPct(Math.max(0, Math.min(100, (end / v.duration) * 100)));
+          }
+        }}
+        onTimeUpdate={(e) => {
+          const t = e.currentTarget.currentTime || 0;
+          setLocalTime(t);
+          onTimeChange?.(compatMode ? compatStart + t : t);
+        }}
+        onError={() => {
+          setBuffering(false);
+          onError?.();
+        }}
+        className={`w-full bg-black object-contain outline-none ${
+          isFullscreen ? 'h-full max-h-screen' : 'max-h-[72vh]'
+        }`}
+      />
+
+      {/* Barra superior (título em tela cheia / modo compatível) */}
+      {(title || compatMode) && (
+        <div
+          className={`pointer-events-none absolute inset-x-0 top-0 bg-gradient-to-b from-black/80 via-black/35 to-transparent px-4 pt-3 pb-8 transition-opacity duration-200 ${
+            hudVisible ? 'opacity-100' : 'opacity-0'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {isFullscreen && title && (
+              <span className="truncate text-sm font-medium text-white drop-shadow">{title}</span>
+            )}
+            {compatMode && (
+              <span className="shrink-0 rounded-full border border-emerald-400/40 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-medium text-emerald-200">
+                Compatível
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Spinner central / Play / Flash ±10s */}
+      {buffering && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-black/55 backdrop-blur-sm">
+            <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
+          </div>
+        </div>
+      )}
+
+      {!playing && !buffering && (
+        <button
+          type="button"
+          onClick={togglePlay}
+          aria-label="Reproduzir"
+          className="absolute inset-0 m-auto flex h-16 w-16 items-center justify-center rounded-full border border-white/25 bg-black/60 text-white backdrop-blur-sm transition hover:scale-105 hover:bg-emerald-500/80"
+        >
+          <Play className="h-7 w-7 fill-current ml-1" />
+        </button>
+      )}
+
+      {skipFlash && (
+        <div
+          className={`pointer-events-none absolute top-1/2 -translate-y-1/2 rounded-full border border-white/20 bg-black/70 px-4 py-2 font-mono text-sm font-semibold text-white backdrop-blur-sm ${
+            skipFlash.side === 'left' ? 'left-8' : 'right-8'
+          }`}
+        >
+          {skipFlash.label}
+        </div>
+      )}
+
+      {/* HUD inferior: timeline com prévia flutuante + controles */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+        onTouchEnd={(e) => e.stopPropagation()}
+        className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/65 to-transparent px-3 pt-10 pb-2.5 sm:px-4 sm:pb-3 transition-opacity duration-200 ${
+          hudVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+        }`}
+      >
+        {/* Linha do tempo com preview estilo YouTube (funciona igual em tela cheia!) */}
+        {duration > 0 && (
+          <div
+            ref={trackRef}
+            role="slider"
+            aria-label="Linha do tempo"
+            aria-valuemin={0}
+            aria-valuemax={Math.floor(duration)}
+            aria-valuenow={Math.floor(currentTime)}
+            tabIndex={0}
+            onPointerMove={handleTrackPointerMove}
+            onPointerDown={handleTrackPointerDown}
+            onPointerUp={handleTrackPointerUp}
+            onPointerCancel={handleTrackPointerUp}
+            onPointerLeave={handleTrackPointerLeave}
+            className="relative mb-1.5 flex h-6 items-center cursor-pointer touch-none group/bar"
+          >
+            {hoverPct !== null && (
+              <div
+                className="pointer-events-none absolute bottom-7 z-30 flex -translate-x-1/2 flex-col items-center gap-1"
+                style={{ left: tooltipLeft }}
+              >
+                {previewUrl && !failedAsset && (
+                  <div
+                    className="relative overflow-hidden rounded-lg border border-white/30 bg-black shadow-2xl flex items-center justify-center"
+                    style={{ width: `${tipW}px`, height: `${tipH}px` }}
+                  >
+                    {asset ? (
+                      <div
+                        className="h-full w-full bg-no-repeat"
+                        style={spriteFrameStyle(asset.objectUrl, frameIdx, asset.cols, asset.rows)}
+                      />
+                    ) : loadingAsset ? (
+                      <Loader2 className="h-5 w-5 animate-spin text-emerald-300" />
+                    ) : null}
+                  </div>
+                )}
+                <span className="rounded-md border border-white/20 bg-black/90 px-2 py-0.5 font-mono text-[11px] font-medium text-white shadow-lg">
+                  {formatTime(hoverSec)}
+                </span>
+              </div>
+            )}
+
+            <div className="relative h-1.5 w-full rounded-full bg-white/25 transition-all group-hover/bar:h-2">
+              {!compatMode && bufferedPct > 0 && (
+                <div
+                  className="absolute inset-y-0 left-0 rounded-full bg-white/35"
+                  style={{ width: `${bufferedPct}%` }}
+                />
+              )}
+              {hoverPct !== null && (
+                <div
+                  className="absolute inset-y-0 left-0 rounded-full bg-white/30"
+                  style={{ width: `${hoverPct * 100}%` }}
+                />
+              )}
+              <div
+                className="absolute inset-y-0 left-0 rounded-full bg-emerald-400"
+                style={{ width: `${displayPct * 100}%` }}
+              />
+              <div
+                className={`absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-emerald-300 shadow-md ring-2 ring-black/60 transition-transform ${
+                  dragging ? 'scale-125' : 'scale-90 group-hover/bar:scale-110'
+                }`}
+                style={{ left: `${displayPct * 100}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Botões de controle */}
+        <div className="flex items-center justify-between gap-2 text-white">
+          <div className="flex items-center gap-1 sm:gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={togglePlay}
+              aria-label={playing ? 'Pausar' : 'Reproduzir'}
+              className="rounded-lg p-1.5 hover:bg-white/15 active:scale-95"
+            >
+              {playing ? <Pause className="h-4 w-4 sm:h-5 sm:w-5 fill-current" /> : <Play className="h-4 w-4 sm:h-5 sm:w-5 fill-current" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => skipBy(-10)}
+              aria-label="Voltar 10 segundos"
+              title="Voltar 10s (J / ←)"
+              className="rounded-lg p-1.5 hover:bg-white/15 active:scale-95"
+            >
+              <RotateCcw className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => skipBy(10)}
+              aria-label="Avançar 10 segundos"
+              title="Avançar 10s (L / →)"
+              className="rounded-lg p-1.5 hover:bg-white/15 active:scale-95"
+            >
+              <RotateCw className="h-4 w-4" />
+            </button>
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setMuted((m) => !m)}
+                aria-label={muted ? 'Ativar som' : 'Silenciar'}
+                title="Silenciar (M)"
+                className="rounded-lg p-1.5 hover:bg-white/15 active:scale-95"
+              >
+                {muted || volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={muted ? 0 : volume}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setVolume(val);
+                  if (val > 0 && muted) setMuted(false);
+                }}
+                aria-label="Volume"
+                className="hidden sm:block w-16 md:w-20 accent-emerald-400 cursor-pointer"
+              />
+            </div>
+
+            <span className="ml-1 truncate font-mono text-[11px] sm:text-xs text-zinc-200">
+              {formatTime(dragging && hoverPct !== null ? hoverSec : currentTime)}
+              {duration > 0 ? ` / ${formatTime(duration)}` : ''}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {/* Velocidade */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setSpeedOpen((o) => !o)}
+                title="Velocidade de reprodução"
+                className="rounded-lg px-2 py-1 font-mono text-[11px] font-medium hover:bg-white/15 active:scale-95"
+              >
+                {speed}×
+              </button>
+              {speedOpen && (
+                <div className="absolute bottom-9 right-0 z-30 flex flex-col rounded-xl border border-white/15 bg-[#0C0F16]/95 p-1 shadow-2xl backdrop-blur-md">
+                  {SPEEDS.map((sp) => (
+                    <button
+                      key={sp}
+                      type="button"
+                      onClick={() => {
+                        setSpeed(sp);
+                        setSpeedOpen(false);
+                      }}
+                      className={`rounded-lg px-3 py-1 text-left font-mono text-xs transition ${
+                        speed === sp
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'text-zinc-200 hover:bg-white/10'
+                      }`}
+                    >
+                      {sp}×
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {pipSupported && (
+              <button
+                type="button"
+                onClick={togglePiP}
+                aria-label="Picture-in-Picture"
+                title="Picture-in-Picture"
+                className="hidden sm:inline-flex rounded-lg p-1.5 hover:bg-white/15 active:scale-95"
+              >
+                <PictureInPicture2 className="h-4 w-4" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              aria-label={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+              title={isFullscreen ? 'Sair da tela cheia (F)' : 'Tela cheia (F)'}
+              className="rounded-lg p-1.5 hover:bg-white/15 active:scale-95"
+            >
+              {isFullscreen ? <Minimize className="h-4 w-4 sm:h-5 sm:w-5" /> : <Maximize className="h-4 w-4 sm:h-5 sm:w-5" />}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

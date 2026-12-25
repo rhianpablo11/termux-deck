@@ -38,8 +38,8 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { copyToClipboard, formatBytes } from '../lib/format';
+import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
 import { VideoHoverThumb } from '../components/VideoHoverThumb';
-import { VideoSeekBar } from '../components/VideoSeekBar';
 import type { FileBookmark, FileEntry, NavTab, VaultStatus, VideoInfo } from '../lib/types';
 
 interface Props {
@@ -113,9 +113,7 @@ export function FilesView({
   const [videoError, setVideoError] = useState(false);
   const [compatMode, setCompatMode] = useState(false);
   const [compatStart, setCompatStart] = useState(0);
-  const [compatElapsed, setCompatElapsed] = useState(0);
-  const [directTime, setDirectTime] = useState(0);
-  const [directDuration, setDirectDuration] = useState(0);
+  const [playerTime, setPlayerTime] = useState(0);
   const [videoInfo, setVideoInfo] = useState<VideoInfo | null>(null);
   const [imgLoaded, setImgLoaded] = useState(false);
   const [imgZoom, setImgZoom] = useState(false);
@@ -128,7 +126,6 @@ export function FilesView({
   });
   const [failedThumbs, setFailedThumbs] = useState<Record<string, boolean>>({});
   const touchStartX = useRef<number | null>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
 
   // Enviar para o Cofre
   const [vaultTarget, setVaultTarget] = useState<FileEntry | null>(null);
@@ -217,24 +214,10 @@ export function FilesView({
     setVideoError(false);
     setCompatMode(false);
     setCompatStart(0);
-    setCompatElapsed(0);
-    setDirectTime(0);
-    setDirectDuration(0);
+    setPlayerTime(0);
     setVideoInfo(null);
     setImgLoaded(false);
     setImgZoom(false);
-    const v = videoRef.current;
-    return () => {
-      if (v) {
-        try {
-          v.pause();
-          v.removeAttribute('src');
-          v.load();
-        } catch {
-          // ignore
-        }
-      }
-    };
   }, [activeMediaPath]);
 
   useEffect(() => {
@@ -281,6 +264,9 @@ export function FilesView({
     if (!activeMedia) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (document.fullscreenElement) {
+          return;
+        }
         if (imgZoom) {
           setImgZoom(false);
           return;
@@ -288,26 +274,8 @@ export function FilesView({
         setActiveMediaPath(null);
         return;
       }
-      if (activeMedia.is_video && videoRef.current) {
-        if (e.key === ' ' && document.activeElement?.tagName !== 'BUTTON') {
-          e.preventDefault();
-          if (videoRef.current.paused) videoRef.current.play().catch(() => {});
-          else videoRef.current.pause();
-          return;
-        }
-        if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey) {
-          e.preventDefault();
-          if (document.fullscreenElement) {
-            document.exitFullscreen().catch(() => {});
-          } else {
-            videoRef.current.requestFullscreen?.().catch(() => {});
-          }
-          return;
-        }
-      }
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        const videoFocused = document.activeElement?.tagName === 'VIDEO';
-        if (activeMedia.is_video && videoFocused && !e.shiftKey) {
+        if (activeMedia.is_video && !e.shiftKey) {
           return;
         }
         e.preventDefault();
@@ -1513,9 +1481,8 @@ export function FilesView({
                   <button
                     type="button"
                     onClick={() => {
-                      const cur = !compatMode && videoRef.current ? Math.floor(videoRef.current.currentTime || 0) : 0;
+                      const cur = !compatMode ? Math.floor(playerTime) : 0;
                       setVideoError(false);
-                      setCompatElapsed(0);
                       setCompatStart(compatMode ? 0 : cur);
                       setCompatMode((m) => !m);
                     }}
@@ -1568,60 +1535,25 @@ export function FilesView({
               )}
 
               {activeMedia.is_video && !videoError && (
-                <div className="w-full max-w-4xl space-y-2">
-                  <video
-                    ref={videoRef}
-                    key={`${activeMedia.path}:${compatMode ? `compat:${compatStart}` : 'direct'}`}
-                    src={
-                      compatMode
-                        ? api.compatVideoUrl(activeMedia.path, compatStart)
-                        : api.downloadUrl(activeMedia.path, true)
-                    }
-                    controls
-                    autoPlay
-                    playsInline
-                    preload="metadata"
-                    onLoadedMetadata={(e) => {
-                      if (!compatMode && Number.isFinite(e.currentTarget.duration)) {
-                        setDirectDuration(e.currentTarget.duration);
-                      }
-                    }}
-                    onDurationChange={(e) => {
-                      if (!compatMode && Number.isFinite(e.currentTarget.duration)) {
-                        setDirectDuration(e.currentTarget.duration);
-                      }
-                    }}
-                    onTimeUpdate={(e) => {
-                      if (compatMode) {
-                        setCompatElapsed(e.currentTarget.currentTime || 0);
-                      } else {
-                        setDirectTime(e.currentTarget.currentTime || 0);
-                      }
-                    }}
-                    onError={() => setVideoError(true)}
-                    className="max-h-[68vh] w-full rounded-xl bg-black outline-none"
-                  />
-
-                  <VideoSeekBar
-                    duration={
-                      compatMode
-                        ? videoInfo?.duration || 0
-                        : directDuration || videoInfo?.duration || 0
-                    }
-                    currentTime={compatMode ? compatStart + compatElapsed : directTime}
-                    previewUrl={api.videoPreviewUrl(activeMedia.path)}
-                    onSeek={(sec) => {
-                      if (compatMode) {
-                        setVideoError(false);
-                        setCompatElapsed(0);
-                        setCompatStart(sec);
-                      } else if (videoRef.current) {
-                        videoRef.current.currentTime = sec;
-                        setDirectTime(sec);
-                      }
-                    }}
-                  />
-                </div>
+                <DeckVideoPlayer
+                  key={`${activeMedia.path}:${compatMode ? `compat:${compatStart}` : 'direct'}`}
+                  src={
+                    compatMode
+                      ? api.compatVideoUrl(activeMedia.path, compatStart)
+                      : api.downloadUrl(activeMedia.path, true)
+                  }
+                  title={activeMedia.name}
+                  previewUrl={api.videoPreviewUrl(activeMedia.path)}
+                  compatMode={compatMode}
+                  compatStart={compatStart}
+                  externalDuration={videoInfo?.duration || 0}
+                  onCompatSeek={(sec) => {
+                    setVideoError(false);
+                    setCompatStart(sec);
+                  }}
+                  onTimeChange={(sec) => setPlayerTime(sec)}
+                  onError={() => setVideoError(true)}
+                />
               )}
 
               {activeMedia.is_video && videoError && (
