@@ -2047,6 +2047,70 @@ def delete_entry(
     return {"ok": True, "deleted": str(target)}
 
 
+def batch_move_entries(
+    sources: List[str],
+    destination_dir: str,
+    scope: str = "full",
+    custom_root: Optional[str] = None,
+) -> Dict[str, Any]:
+    dst = _resolve_path(destination_dir, scope=scope, custom_root=custom_root)
+    if not dst.exists() or not dst.is_dir():
+        raise HTTPException(status_code=404, detail="Pasta de destino não encontrada.")
+    moved = 0
+    errors: List[Dict[str, str]] = []
+    seen = set()
+    for raw_src in sources:
+        if raw_src in seen:
+            continue
+        seen.add(raw_src)
+        try:
+            src = _resolve_path(raw_src, scope=scope, custom_root=custom_root)
+            if src.is_dir() and (dst == src or _is_inside(dst, src)):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Não é possível mover uma pasta para dentro dela mesma.",
+                )
+            move_entry(raw_src, str(dst), scope=scope, custom_root=custom_root)
+            moved += 1
+        except HTTPException as exc:
+            errors.append({"path": raw_src, "error": str(exc.detail)})
+        except Exception as exc:
+            errors.append({"path": raw_src, "error": str(exc)[:180]})
+    return {
+        "ok": len(errors) == 0,
+        "moved": moved,
+        "failed": len(errors),
+        "errors": errors[:20],
+    }
+
+
+def batch_delete_entries(
+    paths: List[str],
+    scope: str = "full",
+    custom_root: Optional[str] = None,
+) -> Dict[str, Any]:
+    deleted = 0
+    errors: List[Dict[str, str]] = []
+    seen = set()
+    for raw_p in paths:
+        if raw_p in seen:
+            continue
+        seen.add(raw_p)
+        try:
+            delete_entry(raw_p, scope=scope, custom_root=custom_root)
+            deleted += 1
+        except HTTPException as exc:
+            errors.append({"path": raw_p, "error": str(exc.detail)})
+        except Exception as exc:
+            errors.append({"path": raw_p, "error": str(exc)[:180]})
+    return {
+        "ok": len(errors) == 0,
+        "deleted": deleted,
+        "failed": len(errors),
+        "errors": errors[:20],
+    }
+
+
 async def stream_upload(
     target_dir_str: str,
     filename: str,

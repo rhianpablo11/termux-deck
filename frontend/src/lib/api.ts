@@ -1,21 +1,25 @@
 import type {
   ArchiveExtractResult,
   AuthStatus,
+  BatchOpResult,
   CachePrewarmStatus,
   ClearMediaCacheResult,
   DownloaderStatus,
   DownloadJob,
   DownloadProbeResult,
+  DuplicatesReport,
   FileBookmark,
   FileContentResponse,
   FileListResponse,
   LogSource,
   MediaCacheStats,
+  MediaMetadata,
   MediaSettings,
   OnlineSubtitleCandidate,
   ServiceDiscoveryResult,
   ServiceFormPayload,
   ServiceItem,
+  StorageAnalysis,
   SubtitleTrack,
   TelemetryData,
   TorrentLimits,
@@ -259,6 +263,26 @@ export const api = {
       `/api/files/delete?path=${encodeURIComponent(path)}`,
       { method: 'DELETE' }
     ),
+  batchMoveFiles: (sources: string[], destination: string) =>
+    request<BatchOpResult>('/api/files/batch-move', {
+      method: 'POST',
+      body: JSON.stringify({ sources, destination }),
+    }),
+  batchDeleteFiles: (paths: string[]) =>
+    request<BatchOpResult>('/api/files/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ paths }),
+    }),
+  getFileMetadata: (path: string) =>
+    request<MediaMetadata>(`/api/files/metadata?path=${encodeURIComponent(path)}`),
+  analyzeStorage: (path?: string) =>
+    request<StorageAnalysis>(
+      `/api/files/storage${path ? `?path=${encodeURIComponent(path)}` : ''}`
+    ),
+  findDuplicates: (path?: string) =>
+    request<DuplicatesReport>(
+      `/api/files/duplicates${path ? `?path=${encodeURIComponent(path)}` : ''}`
+    ),
   downloadUrl: (path: string, inline = false) =>
     `/api/files/download?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
   thumbUrl: (path: string, w = 480) =>
@@ -422,6 +446,33 @@ export const api = {
       `/api/vault/open/delete?path=${encodeURIComponent(path)}`,
       { method: 'DELETE' }
     ),
+  vaultOpenMetadata: (path: string) =>
+    request<MediaMetadata>(`/api/vault/open/metadata?path=${encodeURIComponent(path)}`),
+  vaultOpenBatchMove: (sources: string[], destination = '') =>
+    request<BatchOpResult>('/api/vault/open/batch-move', {
+      method: 'POST',
+      body: JSON.stringify({ sources, destination }),
+    }),
+  vaultOpenBatchDelete: (paths: string[]) =>
+    request<BatchOpResult>('/api/vault/open/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ paths }),
+    }),
+  vaultOpenBatchEncrypt: (sources: string[], deleteOriginal = true) =>
+    request<BatchOpResult>('/api/vault/open/batch-encrypt', {
+      method: 'POST',
+      body: JSON.stringify({ sources, delete_original: deleteOriginal }),
+    }),
+  vaultEncBatchDelete: (paths: string[]) =>
+    request<BatchOpResult>('/api/vault/encrypted/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ paths }),
+    }),
+  vaultEncBatchDecrypt: (sources: string[], destDir = '', deleteOriginal = true) =>
+    request<BatchOpResult>('/api/vault/encrypted/batch-decrypt', {
+      method: 'POST',
+      body: JSON.stringify({ sources, dest_dir: destDir, delete_original: deleteOriginal }),
+    }),
   vaultOpenExtractArchive: (path: string, mode: 'subfolder' | 'here', password?: string) =>
     request<ArchiveExtractResult>('/api/vault/open/extract', {
       method: 'POST',

@@ -691,3 +691,145 @@ export interface UpscalePreviewStatus {
   est_output_bytes?: number;
   est_total_seconds?: number;
 }
+
+export interface BatchOpResult {
+  ok: boolean;
+  moved?: number;
+  deleted?: number;
+  failed: number;
+  errors: { path: string; error: string }[];
+}
+
+export interface MediaMetadata {
+  name: string;
+  path: string;
+  size: number;
+  modified: number;
+  mime: string;
+  kind: 'video' | 'image' | 'audio' | 'other';
+  container: {
+    format_name: string;
+    duration: number;
+    bitrate_kbps: number;
+    tags: Record<string, string>;
+  } | null;
+  video_streams: {
+    codec: string;
+    profile: string;
+    width: number;
+    height: number;
+    fps: number;
+    pix_fmt: string;
+    bitrate_kbps: number;
+    color_space: string;
+    rotation: number;
+  }[];
+  audio_streams: {
+    codec: string;
+    channels: number;
+    channel_layout: string;
+    sample_rate: number;
+    bitrate_kbps: number;
+    language: string;
+    title: string;
+  }[];
+  subtitle_streams: {
+    codec: string;
+    language: string;
+    title: string;
+  }[];
+  image: {
+    width: number;
+    height: number;
+    megapixels: number;
+    format: string;
+    mode: string;
+    has_alpha: boolean;
+    dpi: number[] | null;
+  } | null;
+  exif: {
+    make?: string;
+    model?: string;
+    lens?: string;
+    date_taken?: string;
+    exposure?: string;
+    aperture?: string;
+    iso?: number | string;
+    focal_length?: string;
+    software?: string;
+    orientation?: number;
+    gps?: { lat: number; lon: number };
+  } | null;
+}
+
+export interface StorageCategory {
+  key: string;
+  label: string;
+  bytes: number;
+  count: number;
+}
+
+export interface StorageTopFile {
+  name: string;
+  path: string;
+  size: number;
+  category: string;
+}
+
+export interface StorageTopFolder {
+  name: string;
+  path: string;
+  bytes: number;
+  count: number;
+}
+
+export interface StorageAnalysis {
+  scan_root: string;
+  scope: string;
+  disk_total: number;
+  disk_used: number;
+  disk_free: number;
+  scanned_bytes: number;
+  scanned_files: number;
+  categories: StorageCategory[];
+  top_folders: StorageTopFolder[];
+  top_files: StorageTopFile[];
+  vault: {
+    total_bytes: number;
+    total_count: number;
+    open_bytes: number;
+    open_count: number;
+    encrypted_bytes: number;
+    encrypted_count: number;
+    categories: StorageCategory[];
+    top_files: StorageTopFile[];
+  } | null;
+}
+
+export interface DuplicateItem {
+  name: string;
+  path: string;
+  dir: string;
+  size: number;
+  modified: number;
+  suggested_keep: boolean;
+}
+
+export interface DuplicateGroup {
+  hash: string;
+  size: number;
+  count: number;
+  wasted_bytes: number;
+  category: string;
+  files: DuplicateItem[];
+}
+
+export interface DuplicatesReport {
+  scan_root: string;
+  scanned_files: number;
+  group_count: number;
+  wasted_bytes: number;
+  groups: DuplicateGroup[];
+  vault_wasted_bytes: number;
+  vault_groups: DuplicateGroup[];
+}

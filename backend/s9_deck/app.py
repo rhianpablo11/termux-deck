@@ -47,6 +47,8 @@ from .file_manager import (
     _is_forbidden,
     _is_protected_root,
     _resolve_path,
+    batch_delete_entries,
+    batch_move_entries,
     build_etag,
     cancel_media_cache_prewarm,
     clear_media_cache,
@@ -75,6 +77,8 @@ from .models import (
     ArchiveExtractRequest,
     AuthStatusResponse,
     AutostartPatch,
+    BatchMoveRequest,
+    BatchPathsRequest,
     CachePrewarmRequest,
     ChangePasswordRequest,
     DownloadJobCreate,
@@ -109,6 +113,8 @@ from .models import (
     UpscaleWorkerUpdate,
     UserCreateRequest,
     UserUpdateRequest,
+    VaultBatchMoveRequest,
+    VaultBatchTransferRequest,
     VaultChangePasswordRequest,
     VaultDecryptToOpenRequest,
     VaultEncryptFromOpenRequest,
@@ -122,7 +128,7 @@ from .models import (
 from .process_manager import process_manager
 from .telemetry import collect_telemetry
 from .terminal import terminal_websocket
-from . import archives, image_upscaler, subtitles, torrents, upscaler, vault
+from . import archives, image_upscaler, storage_tools, subtitles, torrents, upscaler, vault
 
 ensure_dirs()
 
@@ -702,6 +708,88 @@ def files_delete(
     return delete_entry(path, scope=scope, custom_root=root)
 
 
+@app.post("/api/files/batch-move")
+def files_batch_move(
+    body: BatchMoveRequest,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    return batch_move_entries(body.sources, body.destination, scope=scope, custom_root=root)
+
+
+@app.post("/api/files/batch-delete")
+def files_batch_delete(
+    body: BatchPathsRequest,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    return batch_delete_entries(body.paths, scope=scope, custom_root=root)
+
+
+def _passive_vault_context(request: Request, user: Dict[str, Any]):
+    """Verifica se o Cofre está destrancado NESTA sessão sem renovar o timer nem vazar estado."""
+    if not has_permission(user, "vault"):
+        return False, None
+    sid = _vault_sid(request)
+    if not sid:
+        return False, None
+    st = vault.get_status(user["username"], sid)
+    if not st.get("unlocked"):
+        return False, None
+    return True, vault.get_active_key_passive(user["username"])
+
+
+@app.get("/api/files/metadata")
+def files_metadata(
+    path: str = Query(...),
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    target = _resolve_path(path, scope=scope, custom_root=root)
+    return storage_tools.get_media_metadata(target, display_path=str(target))
+
+
+@app.get("/api/files/storage")
+def files_storage(
+    request: Request,
+    path: Optional[str] = Query(default=None),
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    eff_root = _effective_root(scope, root)
+    if path:
+        scan_root = _resolve_path(path, scope=scope, custom_root=root)
+        eff_scope = "folder"
+    else:
+        scan_root = eff_root if eff_root is not None else Path.home().resolve()
+        eff_scope = "full" if scope == "full" else "scoped"
+    v_unlocked, v_key = _passive_vault_context(request, user) if eff_scope == "full" else (False, None)
+    return storage_tools.analyze_storage(
+        scan_root,
+        scope=eff_scope,
+        vault_unlocked=v_unlocked,
+        vault_key=v_key,
+    )
+
+
+@app.get("/api/files/duplicates")
+def files_duplicates(
+    request: Request,
+    path: Optional[str] = Query(default=None),
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    eff_root = _effective_root(scope, root)
+    if path:
+        scan_root = _resolve_path(path, scope=scope, custom_root=root)
+        check_vault = False
+    else:
+        scan_root = eff_root if eff_root is not None else Path.home().resolve()
+        check_vault = scope == "full"
+    v_unlocked, _v_key = _passive_vault_context(request, user) if check_vault else (False, None)
+    return storage_tools.find_duplicates(scan_root, vault_unlocked=v_unlocked)
+
+
 @app.post("/api/files/extract")
 def files_extract(
     body: ArchiveExtractRequest,
@@ -1212,6 +1300,69 @@ def api_vault_open_delete(
 ) -> Dict[str, Any]:
     vault.require_unlocked_key(user["username"], _vault_sid(request))
     return vault.open_delete(path)
+
+
+@app.get("/api/vault/open/metadata")
+def api_vault_open_metadata(
+    request: Request,
+    path: str = Query(...),
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    target = vault._resolve_open_path(path)
+    return storage_tools.get_media_metadata(target, display_path=path)
+
+
+@app.post("/api/vault/open/batch-move")
+def api_vault_open_batch_move(
+    body: VaultBatchMoveRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    return vault.open_batch_move(body.sources, body.destination)
+
+
+@app.post("/api/vault/open/batch-delete")
+def api_vault_open_batch_delete(
+    body: BatchPathsRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    return vault.open_batch_delete(body.paths)
+
+
+@app.post("/api/vault/open/batch-encrypt")
+def api_vault_open_batch_encrypt(
+    body: VaultBatchTransferRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    key = vault.require_unlocked_key(user["username"], _vault_sid(request))
+    return vault.open_batch_encrypt(body.sources, key, delete_original=body.delete_original)
+
+
+@app.post("/api/vault/encrypted/batch-delete")
+def api_vault_enc_batch_delete(
+    body: BatchPathsRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    return vault.enc_batch_delete(body.paths)
+
+
+@app.post("/api/vault/encrypted/batch-decrypt")
+def api_vault_enc_batch_decrypt(
+    body: VaultBatchTransferRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    key = vault.require_unlocked_key(user["username"], _vault_sid(request))
+    return vault.enc_batch_decrypt(
+        body.sources, key, dest_dir_rel=body.dest_dir, delete_original=body.delete_original
+    )
 
 
 @app.post("/api/vault/open/extract")

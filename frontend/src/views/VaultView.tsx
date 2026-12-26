@@ -3,6 +3,8 @@ import {
   Archive,
   ArrowLeftRight,
   ArrowUp,
+  Check,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -15,7 +17,9 @@ import {
   FolderInput,
   FolderOutput,
   FolderPlus,
+  HardDrive,
   Image as ImageIcon,
+  Info,
   KeyRound,
   LayoutGrid,
   List,
@@ -38,6 +42,8 @@ import { api, ApiError } from '../lib/api';
 import { formatBytes, formatVideoDuration } from '../lib/format';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
 import { ImageUpscaleModal } from '../components/ImageUpscaleModal';
+import { MediaMetadataModal } from '../components/MediaMetadataModal';
+import { StorageManagerModal } from '../components/StorageManagerModal';
 import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
 import { clearVaultPreviewCache, VideoHoverThumb } from '../components/VideoHoverThumb';
 import type { FileBookmark, FileEntry, SubtitleTrack, UpscalePreviewStatus, UpscaleStatus, VaultEncryptedEntry, VaultStatus } from '../lib/types';
@@ -126,6 +132,13 @@ export function VaultView({
   } | null>(null);
   const [upscaleInitPreviewId, setUpscaleInitPreviewId] = useState<string | null>(null);
   const [upscaleSegment, setUpscaleSegment] = useState<{ start: number; end: number } | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [batchMoveOpen, setBatchMoveOpen] = useState(false);
+  const [batchMoveDest, setBatchMoveDest] = useState('');
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [metadataTarget, setMetadataTarget] = useState<{ path: string; name: string } | null>(null);
+  const [storageOpen, setStorageOpen] = useState(false);
   const [upscaleStatus, setUpscaleStatus] = useState<UpscaleStatus | null>(null);
   const [upscalePreviews, setUpscalePreviews] = useState<UpscalePreviewStatus[]>([]);
   const prevVaultUpscaleRef = useRef<Set<string>>(new Set());
@@ -187,6 +200,11 @@ export function VaultView({
     setImgUpscaleTarget(null);
     setUpscaleInitPreviewId(null);
     setUpscaleSegment(null);
+    setSelectMode(false);
+    setSelectedKeys(new Set());
+    setBatchMoveOpen(false);
+    setMetadataTarget(null);
+    setStorageOpen(false);
     setUpscaleStatus(null);
     setUpscalePreviews([]);
     setMkdirOpen(false);
@@ -246,6 +264,7 @@ export function VaultView({
         setOpenPath(res.path);
         setOpenParent(res.parent);
         setOpenEntries(res.entries);
+        setSelectedKeys(new Set());
       } catch (err) {
         handleVaultErr(err);
       }
@@ -336,6 +355,90 @@ export function VaultView({
     const t = setInterval(refreshVaultPreviews, 3000);
     return () => clearInterval(t);
   }, [status?.unlocked, upscalePreviews, refreshVaultPreviews]);
+
+  const toggleVaultSelect = (k: string) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(k)) next.delete(k);
+      else next.add(k);
+      return next;
+    });
+  };
+
+  const handleVaultBatchMove = async (e: FormEvent) => {
+    e.preventDefault();
+    if (selectedKeys.size === 0) return;
+    setBatchBusy(true);
+    try {
+      const res = await api.vaultOpenBatchMove(Array.from(selectedKeys), batchMoveDest);
+      bumpTimer();
+      onNotify(
+        res.failed > 0 ? 'err' : 'ok',
+        `${res.moved || 0} item(ns) movido(s)${res.failed > 0 ? ` · ${res.failed} falha(s)` : ''}.`
+      );
+      setBatchMoveOpen(false);
+      setSelectMode(false);
+      setSelectedKeys(new Set());
+      await loadOpen(openPath);
+    } catch (err) {
+      handleVaultErr(err);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleVaultBatchDelete = async () => {
+    if (selectedKeys.size === 0) return;
+    if (!window.confirm(`Apagar permanentemente ${selectedKeys.size} item(ns) do Cofre?`)) return;
+    setBatchBusy(true);
+    try {
+      const keys = Array.from(selectedKeys);
+      const res =
+        mode === 'open'
+          ? await api.vaultOpenBatchDelete(keys)
+          : await api.vaultEncBatchDelete(keys);
+      bumpTimer();
+      onNotify(
+        res.failed > 0 ? 'err' : 'ok',
+        `${res.deleted || 0} item(ns) apagado(s)${res.failed > 0 ? ` · ${res.failed} falha(s)` : ''}.`
+      );
+      setSelectMode(false);
+      setSelectedKeys(new Set());
+      if (mode === 'open') await loadOpen(openPath);
+      else await loadEncrypted();
+    } catch (err) {
+      handleVaultErr(err);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleVaultBatchTransfer = async () => {
+    if (selectedKeys.size === 0) return;
+    setBatchBusy(true);
+    try {
+      const keys = Array.from(selectedKeys);
+      const res =
+        mode === 'open'
+          ? await api.vaultOpenBatchEncrypt(keys, true)
+          : await api.vaultEncBatchDecrypt(keys, openPath, true);
+      bumpTimer();
+      onNotify(
+        res.failed > 0 ? 'err' : 'ok',
+        mode === 'open'
+          ? `${res.moved || 0} arquivo(s) criptografado(s)${res.failed > 0 ? ` · ${res.failed} falha(s)` : ''}.`
+          : `${res.moved || 0} arquivo(s) movido(s) p/ Opção A${res.failed > 0 ? ` · ${res.failed} falha(s)` : ''}.`
+      );
+      setSelectMode(false);
+      setSelectedKeys(new Set());
+      await Promise.all([loadOpen(openPath), loadEncrypted()]);
+      refreshStatus();
+    } catch (err) {
+      handleVaultErr(err);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
 
   const openVaultPreviewItem = (pv: UpscalePreviewStatus) => {
     if (!pv.vault_rel_path) return;
@@ -1051,6 +1154,16 @@ export function VaultView({
 
           <button
             type="button"
+            onClick={() => setStorageOpen(true)}
+            className="btn-secondary py-1.5 px-3 text-xs"
+            title="Uso de espaço (incluindo Cofre) e duplicados"
+          >
+            <HardDrive className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Espaço</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setChangePwOpen(true)}
             className="btn-secondary py-1.5 px-3 text-xs"
           >
@@ -1174,6 +1287,21 @@ export function VaultView({
                   <LayoutGrid className="h-3.5 w-3.5" />
                 </button>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectMode((v) => {
+                    if (v) setSelectedKeys(new Set());
+                    return !v;
+                  });
+                }}
+                className={`btn-secondary py-1.5 px-2.5 text-xs ${
+                  selectMode ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300' : ''
+                }`}
+              >
+                <CheckSquare className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Selecionar</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setMkdirOpen(true)}
@@ -1456,14 +1584,35 @@ export function VaultView({
                     ) : (
                       <FileIcon className="h-7 w-7 text-zinc-500" />
                     );
+                    const isSel = selectedKeys.has(e.path);
                     return (
                       <div
                         key={e.path}
-                        className="group relative flex flex-col overflow-hidden rounded-xl border border-white/[0.07] bg-white/[0.03] transition hover:border-emerald-500/35 hover:bg-white/[0.06]"
+                        className={`group relative flex flex-col overflow-hidden rounded-xl border transition ${
+                          isSel
+                            ? 'border-emerald-400/70 bg-emerald-500/12 ring-1 ring-emerald-400/40'
+                            : 'border-white/[0.07] bg-white/[0.03] hover:border-emerald-500/35 hover:bg-white/[0.06]'
+                        }`}
                       >
+                        {selectMode && (
+                          <button
+                            type="button"
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              toggleVaultSelect(e.path);
+                            }}
+                            className={`absolute top-2 left-2 z-20 flex h-6 w-6 items-center justify-center rounded-md border transition ${
+                              isSel
+                                ? 'border-emerald-400 bg-emerald-500 text-zinc-950'
+                                : 'border-white/40 bg-black/65 text-transparent'
+                            }`}
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={openItem}
+                          onClick={() => (selectMode ? toggleVaultSelect(e.path) : openItem())}
                           className="relative aspect-[4/3] w-full overflow-hidden bg-[#0A0C12] flex items-center justify-center"
                         >
                           {!e.is_dir && e.is_video ? (
@@ -1510,6 +1659,19 @@ export function VaultView({
                             {e.name}
                           </button>
                           <div className="flex items-center justify-end gap-0.5 border-t border-white/[0.05] px-1.5 py-1">
+                            {!e.is_dir && (e.is_video || e.is_image || e.is_audio) && (
+                              <button
+                                type="button"
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  setMetadataTarget({ path: e.path, name: e.name });
+                                }}
+                                className="rounded-md p-1 text-sky-300 hover:bg-sky-500/15"
+                                title="Ver metadados"
+                              >
+                                <Info className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                             {!e.is_dir && (
                               <>
                                 {e.is_video && (
@@ -1688,6 +1850,16 @@ export function VaultView({
                       }`}
                 </span>
                 <div className="flex items-center gap-1 shrink-0">
+                  {!e.is_dir && (e.is_video || e.is_image || e.is_audio) && (
+                    <button
+                      type="button"
+                      onClick={() => setMetadataTarget({ path: e.path, name: e.name })}
+                      className="rounded-lg p-1.5 text-sky-300 hover:bg-sky-500/15"
+                      title="Ver metadados"
+                    >
+                      <Info className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                   {!e.is_dir && (
                     <>
                       {e.is_video && (
@@ -1830,6 +2002,21 @@ export function VaultView({
                   <LayoutGrid className="h-3.5 w-3.5" />
                 </button>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectMode((v) => {
+                    if (v) setSelectedKeys(new Set());
+                    return !v;
+                  });
+                }}
+                className={`btn-secondary py-1.5 px-2.5 text-xs ${
+                  selectMode ? 'border-amber-500/45 bg-amber-500/15 text-amber-200' : ''
+                }`}
+              >
+                <CheckSquare className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Selecionar</span>
+              </button>
               {canFiles && (
                 <button
                   type="button"
@@ -1883,14 +2070,35 @@ export function VaultView({
                         window.open(api.vaultEncFileUrl(e.id, false), '_blank');
                       }
                     };
+                    const isSel = selectedKeys.has(e.id);
                     return (
                       <div
                         key={e.id}
-                        className="group relative flex flex-col overflow-hidden rounded-xl border border-white/[0.07] bg-white/[0.03] transition hover:border-amber-500/35 hover:bg-white/[0.06]"
+                        className={`group relative flex flex-col overflow-hidden rounded-xl border transition ${
+                          isSel
+                            ? 'border-amber-400/70 bg-amber-500/12 ring-1 ring-amber-400/40'
+                            : 'border-white/[0.07] bg-white/[0.03] hover:border-amber-500/35 hover:bg-white/[0.06]'
+                        }`}
                       >
+                        {selectMode && (
+                          <button
+                            type="button"
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              toggleVaultSelect(e.id);
+                            }}
+                            className={`absolute top-2 right-2 z-20 flex h-6 w-6 items-center justify-center rounded-md border transition ${
+                              isSel
+                                ? 'border-amber-400 bg-amber-500 text-zinc-950'
+                                : 'border-white/40 bg-black/65 text-transparent'
+                            }`}
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={openEncItem}
+                          onClick={() => (selectMode ? toggleVaultSelect(e.id) : openEncItem())}
                           className="relative aspect-[4/3] w-full overflow-hidden bg-[#0A0C12] flex items-center justify-center"
                         >
                           {e.is_image && !failedThumbs[thumbKey] ? (
@@ -2005,22 +2213,33 @@ export function VaultView({
               <div key={e.id} className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-white/[0.03]">
                 <button
                   type="button"
-                  onClick={async () => {
+                  onClick={() => {
+                    if (selectMode) {
+                      toggleVaultSelect(e.id);
+                      return;
+                    }
                     bumpTimer();
                     if (e.is_image || e.is_video || e.is_audio) setActiveMediaKey(`enc:${e.id}`);
                     else if (e.editable) {
-                      try {
-                        const res = await api.vaultEncReadContent(e.id);
-                        setEditing({ mode: 'encrypted', id: res.id, name: res.name, content: res.content });
-                      } catch (err) {
-                        handleVaultErr(err);
-                      }
+                      api.vaultEncReadContent(e.id)
+                        .then((res) =>
+                          setEditing({ mode: 'encrypted', id: res.id, name: res.name, content: res.content })
+                        )
+                        .catch(handleVaultErr);
                     } else {
                       window.open(api.vaultEncFileUrl(e.id, false), '_blank');
                     }
                   }}
                   className="flex items-center gap-2.5 min-w-0 flex-1 text-left group"
                 >
+                  {selectMode && (
+                    <input
+                      type="checkbox"
+                      checked={selectedKeys.has(e.id)}
+                      onChange={() => {}}
+                      className="accent-amber-400 pointer-events-none shrink-0"
+                    />
+                  )}
                   {e.is_image ? (
                     <ImageIcon className="h-5 w-5 text-sky-400 shrink-0" />
                   ) : e.is_video ? (
@@ -2155,6 +2374,23 @@ export function VaultView({
                 </div>
               </div>
               <div className="flex items-center gap-2">
+                {mode === 'open' &&
+                  activeMedia.key.startsWith('open:') &&
+                  (activeMedia.is_video || activeMedia.is_image || activeMedia.is_audio) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMetadataTarget({
+                          path: activeMedia.key.slice(5),
+                          name: activeMedia.name,
+                        })
+                      }
+                      className="btn-secondary py-1.5 px-2.5 text-xs text-sky-300 hover:bg-sky-500/15"
+                      title="Ver metadados da mídia"
+                    >
+                      <Info className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 {activeMedia.is_image && (
                   <>
                     {mode === 'open' && activeMedia.key.startsWith('open:') && (
@@ -2386,6 +2622,137 @@ export function VaultView({
           bumpTimer();
           loadOpen(openPath);
         }}
+        onNotify={onNotify}
+        onError={handleVaultErr}
+      />
+
+      {/* Barra Flutuante de Ações em Lote no Cofre */}
+      {selectMode && status?.unlocked && (
+        <div className="fixed bottom-4 left-1/2 z-40 w-[calc(100%-1.5rem)] max-w-2xl -translate-x-1/2 glass-card border-amber-500/40 bg-[#0D111A]/95 px-3.5 py-2.5 shadow-2xl flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-semibold text-amber-200 shrink-0">
+            {selectedKeys.size} selecionado(s)
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const all =
+                  mode === 'open'
+                    ? openEntries.map((x) => x.path)
+                    : encEntries.map((x) => x.id);
+                setSelectedKeys(selectedKeys.size === all.length ? new Set() : new Set(all));
+              }}
+              className="btn-secondary py-1 px-2 text-[11px]"
+            >
+              Todos
+            </button>
+            {mode === 'open' && (
+              <button
+                type="button"
+                disabled={selectedKeys.size === 0 || batchBusy}
+                onClick={async () => {
+                  try {
+                    const dirs = await api.vaultOpenDirs();
+                    setOpenDirs(dirs);
+                  } catch {
+                    // ignore
+                  }
+                  setBatchMoveDest(openPath);
+                  setBatchMoveOpen(true);
+                }}
+                className="btn-secondary py-1 px-2.5 text-[11px] text-sky-200 border-sky-500/35"
+              >
+                <FolderInput className="h-3.5 w-3.5" /> Mover
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={selectedKeys.size === 0 || batchBusy}
+              onClick={handleVaultBatchTransfer}
+              className="btn-secondary py-1 px-2.5 text-[11px] text-amber-200 border-amber-500/35"
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5" />
+              {mode === 'open' ? 'Criptografar (B)' : '→ Opção A'}
+            </button>
+            <button
+              type="button"
+              disabled={selectedKeys.size === 0 || batchBusy}
+              onClick={handleVaultBatchDelete}
+              className="btn-danger py-1 px-2.5 text-[11px]"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Apagar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectMode(false);
+                setSelectedKeys(new Set());
+              }}
+              className="rounded-lg p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Mover em Lote no Cofre (Opção A) */}
+      {batchMoveOpen && status?.unlocked && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          onClick={() => !batchBusy && setBatchMoveOpen(false)}
+        >
+          <form
+            onSubmit={handleVaultBatchMove}
+            onClick={(e) => e.stopPropagation()}
+            className="glass-card w-full max-w-sm p-5 space-y-3"
+          >
+            <h3 className="text-sm font-semibold text-zinc-100">
+              Mover {selectedKeys.size} item(ns) no Cofre
+            </h3>
+            <select
+              className="input-dark text-xs"
+              value={batchMoveDest}
+              onChange={(e) => setBatchMoveDest(e.target.value)}
+            >
+              {openDirs.map((d) => (
+                <option key={d || '__root__'} value={d}>
+                  {d ? `cofre://isolado/${d}` : 'cofre://isolado/ (Raiz)'}
+                </option>
+              ))}
+            </select>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={() => setBatchMoveOpen(false)}
+                className="btn-secondary text-xs"
+              >
+                Cancelar
+              </button>
+              <button type="submit" disabled={batchBusy} className="btn-primary text-xs">
+                {batchBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Mover'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Metadados (Cofre Opção A) */}
+      <MediaMetadataModal
+        open={Boolean(metadataTarget && status?.unlocked)}
+        source="vault"
+        filePath={metadataTarget?.path || ''}
+        fileName={metadataTarget?.name || ''}
+        onClose={() => setMetadataTarget(null)}
+        onError={handleVaultErr}
+      />
+
+      {/* Modal Gerenciador de Espaço & Duplicados (Cofre destrancado) */}
+      <StorageManagerModal
+        open={Boolean(storageOpen && status?.unlocked)}
+        onClose={() => setStorageOpen(false)}
+        onChanged={() => loadOpen(openPath)}
         onNotify={onNotify}
         onError={handleVaultErr}
       />

@@ -3,6 +3,7 @@ import {
   Archive,
   ArrowUp,
   Check,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -17,7 +18,9 @@ import {
   Folder,
   FolderInput,
   FolderPlus,
+  HardDrive,
   Image as ImageIcon,
+  Info,
   LayoutGrid,
   List,
   Loader2,
@@ -42,6 +45,8 @@ import { api, ApiError } from '../lib/api';
 import { copyToClipboard, formatBytes, formatVideoDuration } from '../lib/format';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
 import { ImageUpscaleModal } from '../components/ImageUpscaleModal';
+import { MediaMetadataModal } from '../components/MediaMetadataModal';
+import { StorageManagerModal } from '../components/StorageManagerModal';
 import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
 import { VideoHoverThumb } from '../components/VideoHoverThumb';
 import type {
@@ -149,6 +154,14 @@ export function FilesView({
   } | null>(null);
   const [upscaleInitPreviewId, setUpscaleInitPreviewId] = useState<string | null>(null);
   const [upscaleSegment, setUpscaleSegment] = useState<{ start: number; end: number } | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
+  const [batchMoveOpen, setBatchMoveOpen] = useState(false);
+  const [batchMoveDest, setBatchMoveDest] = useState('');
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [metadataTarget, setMetadataTarget] = useState<{ path: string; name: string } | null>(null);
+  const [storageOpen, setStorageOpen] = useState(false);
+  const [storageTab, setStorageTab] = useState<'storage' | 'duplicates'>('storage');
   const [upscaleStatus, setUpscaleStatus] = useState<UpscaleStatus | null>(null);
   const [upscalePreviews, setUpscalePreviews] = useState<UpscalePreviewStatus[]>([]);
   const prevActiveUpscaleRef = useRef<Set<string>>(new Set());
@@ -199,6 +212,7 @@ export function FilesView({
         setCurrentPath(res.path);
         setParentPath(res.parent);
         setEntries(res.entries);
+        setSelectedPaths(new Set());
       } catch (err) {
         handleError(err);
       } finally {
@@ -609,6 +623,72 @@ export function FilesView({
     setUpscaleInitPreviewId(null);
     setUpscaleSegment(null);
     setUpscaleTarget({ path: entry.path, name: entry.name, size: entry.size });
+  };
+
+  const toggleSelectPath = (p: string) => {
+    setSelectedPaths((prev) => {
+      const next = new Set(prev);
+      if (next.has(p)) next.delete(p);
+      else next.add(p);
+      return next;
+    });
+  };
+
+  const selectableEntries = useMemo(
+    () => filteredEntries.filter((e) => !e.protected),
+    [filteredEntries]
+  );
+
+  const selectedBytes = useMemo(
+    () => entries.filter((e) => selectedPaths.has(e.path)).reduce((a, b) => a + b.size, 0),
+    [entries, selectedPaths]
+  );
+
+  const handleBatchMove = async (e: FormEvent) => {
+    e.preventDefault();
+    if (selectedPaths.size === 0 || !batchMoveDest.trim()) return;
+    setBatchBusy(true);
+    try {
+      const res = await api.batchMoveFiles(Array.from(selectedPaths), batchMoveDest.trim());
+      onNotify(
+        res.failed > 0 ? 'err' : 'ok',
+        `${res.moved || 0} item(ns) movido(s)${res.failed > 0 ? ` · ${res.failed} falha(s)` : ''}.`
+      );
+      setBatchMoveOpen(false);
+      setSelectMode(false);
+      setSelectedPaths(new Set());
+      await loadDir(currentPath);
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBatchDelete = async () => {
+    if (selectedPaths.size === 0) return;
+    if (
+      !window.confirm(
+        `Apagar permanentemente ${selectedPaths.size} item(ns) selecionado(s) (${formatBytes(selectedBytes)})?`
+      )
+    ) {
+      return;
+    }
+    setBatchBusy(true);
+    try {
+      const res = await api.batchDeleteFiles(Array.from(selectedPaths));
+      onNotify(
+        res.failed > 0 ? 'err' : 'ok',
+        `${res.deleted || 0} item(ns) apagado(s)${res.failed > 0 ? ` · ${res.failed} falha(s)` : ''}.`
+      );
+      setSelectMode(false);
+      setSelectedPaths(new Set());
+      await loadDir(currentPath);
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setBatchBusy(false);
+    }
   };
 
   const openUpscalePreviewItem = (pv: UpscalePreviewStatus) => {
@@ -1163,6 +1243,36 @@ export function FilesView({
 
           <button
             type="button"
+            onClick={() => {
+              setSelectMode((v) => {
+                if (v) setSelectedPaths(new Set());
+                return !v;
+              });
+            }}
+            className={`btn-secondary py-1.5 px-2.5 text-xs ${
+              selectMode ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300' : ''
+            }`}
+            title="Selecionar vários itens para mover ou apagar em lote"
+          >
+            <CheckSquare className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Selecionar</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setStorageTab('storage');
+              setStorageOpen(true);
+            }}
+            className="btn-secondary py-1.5 px-2.5 text-xs"
+            title="Gerenciador de espaço e arquivos duplicados"
+          >
+            <HardDrive className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Espaço</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setMkdirOpen(true)}
             className="btn-secondary py-1.5 px-3 text-xs"
           >
@@ -1235,14 +1345,40 @@ export function FilesView({
                     !entry.is_dir &&
                     (entry.is_image || entry.is_video) &&
                     !failedThumbs[entry.path];
+                  const isSel = selectedPaths.has(entry.path);
                   return (
                     <div
                       key={entry.path}
-                      className="group relative flex flex-col overflow-hidden rounded-xl border border-white/[0.07] bg-white/[0.03] transition hover:border-emerald-500/35 hover:bg-white/[0.06]"
+                      className={`group relative flex flex-col overflow-hidden rounded-xl border transition ${
+                        isSel
+                          ? 'border-emerald-400/70 bg-emerald-500/12 ring-1 ring-emerald-400/40'
+                          : 'border-white/[0.07] bg-white/[0.03] hover:border-emerald-500/35 hover:bg-white/[0.06]'
+                      }`}
                     >
+                      {selectMode && !entry.protected && (
+                        <button
+                          type="button"
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            toggleSelectPath(entry.path);
+                          }}
+                          className={`absolute top-2 left-2 z-20 flex h-6 w-6 items-center justify-center rounded-md border transition ${
+                            isSel
+                              ? 'border-emerald-400 bg-emerald-500 text-zinc-950'
+                              : 'border-white/40 bg-black/65 text-transparent'
+                          }`}
+                          aria-label="Selecionar item"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => handleOpenEntry(entry)}
+                        onClick={() =>
+                          selectMode && !entry.protected
+                            ? toggleSelectPath(entry.path)
+                            : handleOpenEntry(entry)
+                        }
                         className="relative aspect-[4/3] w-full overflow-hidden bg-[#0A0C12] flex items-center justify-center"
                       >
                         {!entry.is_dir && entry.is_video ? (
@@ -1292,6 +1428,19 @@ export function FilesView({
                           {entry.name}
                         </button>
                         <div className="flex items-center justify-end gap-0.5 border-t border-white/[0.05] px-1.5 py-1">
+                          {!entry.is_dir && (entry.is_video || entry.is_image || entry.is_audio) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setMetadataTarget({ path: entry.path, name: entry.name });
+                              }}
+                              className="rounded-md p-1 text-sky-300 hover:bg-sky-500/15"
+                              title="Ver metadados"
+                            >
+                              <Info className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                           {!entry.is_dir && (
                             <a
                               href={api.downloadUrl(entry.path)}
@@ -1402,22 +1551,41 @@ export function FilesView({
           <table className="w-full text-left text-xs">
             <thead className="border-b border-white/[0.07] bg-white/[0.02] text-[11px] uppercase tracking-wider text-zinc-500">
               <tr>
+                {selectMode && <th className="pl-4 pr-1 py-3 w-8" />}
                 <th className="px-4 py-3 font-medium">Nome</th>
-                <th className="hidden sm:table-cell px-4 py-3 font-medium w-28">Tamanho</th>
+                <th className="hidden sm:table-cell px-4 py-3 font-medium w-36">Tamanho</th>
                 <th className="hidden md:table-cell px-4 py-3 font-medium w-36">Modificado</th>
-                <th className="px-4 py-3 font-medium text-right w-40">Ações</th>
+                <th className="px-4 py-3 font-medium text-right w-44">Ações</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.05]">
-              {filteredEntries.map((entry) => (
+              {filteredEntries.map((entry) => {
+                const isSel = selectedPaths.has(entry.path);
+                return (
                 <tr
                   key={entry.path}
-                  className="transition hover:bg-white/[0.03]"
+                  className={`transition ${isSel ? 'bg-emerald-500/10' : 'hover:bg-white/[0.03]'}`}
                 >
+                  {selectMode && (
+                    <td className="pl-4 pr-1 py-2.5">
+                      {!entry.protected && (
+                        <input
+                          type="checkbox"
+                          checked={isSel}
+                          onChange={() => toggleSelectPath(entry.path)}
+                          className="accent-emerald-400 cursor-pointer"
+                        />
+                      )}
+                    </td>
+                  )}
                   <td className="px-4 py-2.5">
                     <button
                       type="button"
-                      onClick={() => handleOpenEntry(entry)}
+                      onClick={() =>
+                        selectMode && !entry.protected
+                          ? toggleSelectPath(entry.path)
+                          : handleOpenEntry(entry)
+                      }
                       className="flex items-center gap-2.5 text-left min-w-0 max-w-[440px] group"
                     >
                       {!entry.is_dir && (entry.is_image || entry.is_video) && !failedThumbs[entry.path] ? (
@@ -1451,6 +1619,16 @@ export function FilesView({
                   </td>
                   <td className="px-4 py-2.5">
                     <div className="flex items-center justify-end gap-1">
+                      {!entry.is_dir && (entry.is_video || entry.is_image || entry.is_audio) && (
+                        <button
+                          type="button"
+                          onClick={() => setMetadataTarget({ path: entry.path, name: entry.name })}
+                          className="rounded-lg p-1.5 text-sky-300 hover:bg-sky-500/15"
+                          title="Ver metadados"
+                        >
+                          <Info className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       {!entry.is_dir && (
                         <a
                           href={api.downloadUrl(entry.path)}
@@ -1536,10 +1714,11 @@ export function FilesView({
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
               {filteredEntries.length === 0 && (
                 <tr>
-                  <td colSpan={4} className="px-4 py-12 text-center text-zinc-500">
+                  <td colSpan={selectMode ? 5 : 4} className="px-4 py-12 text-center text-zinc-500">
                     {loading
                       ? 'Carregando pasta...'
                       : dragOver
@@ -1694,6 +1873,143 @@ export function FilesView({
         fileSize={imgUpscaleTarget?.size || 0}
         onClose={() => setImgUpscaleTarget(null)}
         onApplied={() => currentPath && loadDir(currentPath)}
+        onNotify={onNotify}
+        onError={handleError}
+      />
+
+      {/* Barra Flutuante de Ações em Lote */}
+      {selectMode && (
+        <div className="fixed bottom-4 left-1/2 z-40 w-[calc(100%-1.5rem)] max-w-xl -translate-x-1/2 glass-card border-emerald-500/40 bg-[#0D111A]/95 px-3.5 py-2.5 shadow-2xl flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="font-semibold text-emerald-300 shrink-0">
+              {selectedPaths.size} selecionado(s)
+            </span>
+            {selectedPaths.size > 0 && (
+              <span className="font-mono text-[11px] text-zinc-400 truncate">
+                {formatBytes(selectedBytes)}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedPaths.size === selectableEntries.length) {
+                  setSelectedPaths(new Set());
+                } else {
+                  setSelectedPaths(new Set(selectableEntries.map((e) => e.path)));
+                }
+              }}
+              className="btn-secondary py-1 px-2 text-[11px]"
+            >
+              {selectedPaths.size === selectableEntries.length && selectableEntries.length > 0
+                ? 'Nenhum'
+                : 'Todos'}
+            </button>
+            <button
+              type="button"
+              disabled={selectedPaths.size === 0 || batchBusy}
+              onClick={() => {
+                setBatchMoveDest(currentPath);
+                setBatchMoveOpen(true);
+              }}
+              className="btn-secondary py-1 px-2.5 text-[11px] text-sky-200 border-sky-500/35"
+            >
+              <FolderInput className="h-3.5 w-3.5" /> Mover
+            </button>
+            <button
+              type="button"
+              disabled={selectedPaths.size === 0 || batchBusy}
+              onClick={handleBatchDelete}
+              className="btn-danger py-1 px-2.5 text-[11px]"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Apagar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectMode(false);
+                setSelectedPaths(new Set());
+              }}
+              className="rounded-lg p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+              title="Cancelar seleção"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Mover em Lote */}
+      {batchMoveOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+          onClick={() => !batchBusy && setBatchMoveOpen(false)}
+        >
+          <form
+            onSubmit={handleBatchMove}
+            onClick={(e) => e.stopPropagation()}
+            className="glass-card w-full max-w-md p-5 space-y-4"
+          >
+            <h3 className="text-sm font-semibold text-zinc-100">
+              Mover {selectedPaths.size} item(ns) para...
+            </h3>
+            <input
+              autoFocus
+              className="input-dark font-mono text-xs"
+              value={batchMoveDest}
+              onChange={(e) => setBatchMoveDest(e.target.value)}
+              placeholder="/caminho/da/pasta-destino"
+            />
+            {bookmarks.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {bookmarks.map((bm) => (
+                  <button
+                    key={bm.path}
+                    type="button"
+                    onClick={() => setBatchMoveDest(bm.path)}
+                    className="rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[11px] text-zinc-300 hover:bg-white/[0.08]"
+                  >
+                    {bm.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={() => setBatchMoveOpen(false)}
+                className="btn-secondary text-xs"
+              >
+                Cancelar
+              </button>
+              <button type="submit" disabled={batchBusy || !batchMoveDest.trim()} className="btn-primary text-xs">
+                {batchBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Mover aqui'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Metadados */}
+      <MediaMetadataModal
+        open={Boolean(metadataTarget)}
+        source="files"
+        filePath={metadataTarget?.path || ''}
+        fileName={metadataTarget?.name || ''}
+        onClose={() => setMetadataTarget(null)}
+        onError={handleError}
+      />
+
+      {/* Modal Gerenciador de Espaço & Duplicados */}
+      <StorageManagerModal
+        open={storageOpen}
+        currentPath={currentPath}
+        initialTab={storageTab}
+        onClose={() => setStorageOpen(false)}
+        onNavigateFolder={(p) => loadDir(p)}
+        onChanged={() => currentPath && loadDir(currentPath)}
         onNotify={onNotify}
         onError={handleError}
       />
@@ -2097,6 +2413,18 @@ export function FilesView({
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
+                {(activeMedia.is_video || activeMedia.is_image || activeMedia.is_audio) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMetadataTarget({ path: activeMedia.path, name: activeMedia.name })
+                    }
+                    className="btn-secondary py-1.5 px-2.5 text-xs text-sky-300 hover:bg-sky-500/15"
+                    title="Ver metadados da mídia"
+                  >
+                    <Info className="h-3.5 w-3.5" />
+                  </button>
+                )}
                 {activeMedia.is_image && (
                   <>
                     {!activeMedia.protected && (

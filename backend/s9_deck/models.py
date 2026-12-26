@@ -176,6 +176,26 @@ class MoveRequest(BaseModel):
     destination: str = Field(..., min_length=1)
 
 
+class BatchPathsRequest(BaseModel):
+    paths: List[str] = Field(..., min_items=1, max_items=200)
+
+
+class BatchMoveRequest(BaseModel):
+    sources: List[str] = Field(..., min_items=1, max_items=200)
+    destination: str = Field(..., min_length=1)
+
+
+class VaultBatchMoveRequest(BaseModel):
+    sources: List[str] = Field(..., min_items=1, max_items=200)
+    destination: str = Field(default="")
+
+
+class VaultBatchTransferRequest(BaseModel):
+    sources: List[str] = Field(..., min_items=1, max_items=200)
+    dest_dir: str = Field(default="")
+    delete_original: bool = Field(default=True)
+
+
 class DownloadProbeRequest(BaseModel):
     url: str = Field(..., min_length=4, max_length=2048)
     allow_playlist: bool = Field(default=False)

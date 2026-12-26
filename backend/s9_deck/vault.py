@@ -538,6 +538,50 @@ def open_delete(rel_path: str) -> Dict[str, Any]:
     return {"ok": True}
 
 
+def open_batch_move(sources: List[str], dest_dir_rel: str = "") -> Dict[str, Any]:
+    dst = _resolve_open_path(dest_dir_rel)
+    if not dst.exists() or not dst.is_dir():
+        raise HTTPException(status_code=404, detail="Pasta de destino não encontrada no Cofre.")
+    moved = 0
+    errors: List[Dict[str, str]] = []
+    seen = set()
+    for raw_src in sources:
+        if raw_src in seen:
+            continue
+        seen.add(raw_src)
+        try:
+            src = _resolve_open_path(raw_src)
+            if src == VAULT_OPEN_DIR:
+                raise HTTPException(status_code=403, detail="Não é permitido mover a raiz do Cofre.")
+            if src.is_dir() and (dst == src or dst.resolve().is_relative_to(src.resolve())):
+                raise HTTPException(status_code=400, detail="Não é possível mover uma pasta para dentro dela mesma.")
+            open_move(raw_src, dest_dir_rel)
+            moved += 1
+        except HTTPException as exc:
+            errors.append({"path": raw_src, "error": str(exc.detail)})
+        except Exception as exc:
+            errors.append({"path": raw_src, "error": str(exc)[:180]})
+    return {"ok": len(errors) == 0, "moved": moved, "failed": len(errors), "errors": errors[:20]}
+
+
+def open_batch_delete(paths: List[str]) -> Dict[str, Any]:
+    deleted = 0
+    errors: List[Dict[str, str]] = []
+    seen = set()
+    for raw_p in paths:
+        if raw_p in seen:
+            continue
+        seen.add(raw_p)
+        try:
+            open_delete(raw_p)
+            deleted += 1
+        except HTTPException as exc:
+            errors.append({"path": raw_p, "error": str(exc.detail)})
+        except Exception as exc:
+            errors.append({"path": raw_p, "error": str(exc)[:180]})
+    return {"ok": len(errors) == 0, "deleted": deleted, "failed": len(errors), "errors": errors[:20]}
+
+
 # --- Option B: Criptografado AES-256-GCM em blocos (~/.s9-deck/vault/encrypted) ---
 
 def _enc_file_path(file_id: str) -> Path:
@@ -928,6 +972,65 @@ def enc_delete(file_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail="Arquivo não encontrado.")
     fp.unlink()
     return {"ok": True, "id": file_id}
+
+
+def enc_batch_delete(file_ids: List[str]) -> Dict[str, Any]:
+    deleted = 0
+    errors: List[Dict[str, str]] = []
+    seen = set()
+    for fid in file_ids:
+        if fid in seen:
+            continue
+        seen.add(fid)
+        try:
+            enc_delete(fid)
+            deleted += 1
+        except HTTPException as exc:
+            errors.append({"path": fid, "error": str(exc.detail)})
+        except Exception as exc:
+            errors.append({"path": fid, "error": str(exc)[:180]})
+    return {"ok": len(errors) == 0, "deleted": deleted, "failed": len(errors), "errors": errors[:20]}
+
+
+def open_batch_encrypt(paths: List[str], key: bytes, delete_original: bool = True) -> Dict[str, Any]:
+    moved = 0
+    errors: List[Dict[str, str]] = []
+    seen = set()
+    for raw_p in paths:
+        if raw_p in seen:
+            continue
+        seen.add(raw_p)
+        try:
+            encrypt_from_open(raw_p, key, delete_original=delete_original)
+            moved += 1
+        except HTTPException as exc:
+            errors.append({"path": raw_p, "error": str(exc.detail)})
+        except Exception as exc:
+            errors.append({"path": raw_p, "error": str(exc)[:180]})
+    return {"ok": len(errors) == 0, "moved": moved, "failed": len(errors), "errors": errors[:20]}
+
+
+def enc_batch_decrypt(
+    file_ids: List[str],
+    key: bytes,
+    dest_dir_rel: str = "",
+    delete_original: bool = True,
+) -> Dict[str, Any]:
+    moved = 0
+    errors: List[Dict[str, str]] = []
+    seen = set()
+    for fid in file_ids:
+        if fid in seen:
+            continue
+        seen.add(fid)
+        try:
+            decrypt_to_open(fid, key, delete_encrypted=delete_original, dest_rel_dir=dest_dir_rel)
+            moved += 1
+        except HTTPException as exc:
+            errors.append({"path": fid, "error": str(exc.detail)})
+        except Exception as exc:
+            errors.append({"path": fid, "error": str(exc)[:180]})
+    return {"ok": len(errors) == 0, "moved": moved, "failed": len(errors), "errors": errors[:20]}
 
 
 # --- Transferências A <-> B ---
