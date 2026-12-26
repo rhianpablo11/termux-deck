@@ -72,7 +72,8 @@ function Invoke-Configure {
         tile = [Math]::Max(64, [Math]::Min(1024, $Tile))
         secure_wipe = [bool]$SecureWipe
     }
-    $obj | ConvertTo-Json | Set-Content -Path $CfgFile -Encoding UTF8
+    $json = $obj | ConvertTo-Json
+    [System.IO.File]::WriteAllText($CfgFile, $json, (New-Object System.Text.UTF8Encoding($false)))
     Write-Host ("Configuracao salva em " + $CfgFile) -ForegroundColor Green
     Write-Host 'Agora execute: .\deck-worker.ps1 start'
 }

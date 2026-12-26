@@ -978,9 +978,11 @@ def _load_worker_config() -> Dict[str, Any]:
     if not cfg_path.is_file():
         return {}
     try:
-        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        # utf-8-sig transparently handles BOM written by Windows PowerShell 5.1
+        data = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
         return data if isinstance(data, dict) else {}
-    except Exception:
+    except Exception as exc:
+        _log(f"Aviso ao ler {cfg_path}: {exc}")
         return {}
 
 
