@@ -201,8 +201,43 @@ def _detect_gpu_name() -> str:
     return ""
 
 
+def _find_best_ffmpeg() -> str:
+    # On Windows, tools like GNU Octave may put a stripped ffmpeg.exe ahead of Winget/Gyan FFmpeg.
+    candidates: List[str] = []
+    if platform.system() == "Windows":
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        if local_app:
+            winget_link = Path(local_app) / "Microsoft" / "WinGet" / "Links" / "ffmpeg.exe"
+            if winget_link.is_file():
+                candidates.append(str(winget_link))
+            pkgs = Path(local_app) / "Microsoft" / "WinGet" / "Packages"
+            if pkgs.is_dir():
+                for found in pkgs.glob("Gyan.FFmpeg*/**/bin/ffmpeg.exe"):
+                    candidates.append(str(found))
+    w = shutil.which("ffmpeg")
+    if w:
+        candidates.append(w)
+    seen = set()
+    for c in candidates:
+        norm = os.path.normcase(os.path.abspath(c))
+        if norm in seen or not os.path.isfile(c):
+            continue
+        seen.add(norm)
+        # Prefer a build that supports libx264 (skip stripped builds)
+        try:
+            res = subprocess.run([c, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=4.0, check=False)
+            if "libx264" in (res.stdout or "") and "libx265" in (res.stdout or ""):
+                return c
+        except Exception:
+            pass
+    return candidates[0] if candidates else "ffmpeg"
+
+
+_FFMPEG_BIN = "ffmpeg"
+
+
 def _probe_hw_encoders() -> List[str]:
-    if not shutil.which("ffmpeg"):
+    if not _FFMPEG_BIN or not (os.path.isfile(_FFMPEG_BIN) or shutil.which(_FFMPEG_BIN)):
         return []
     candidates = [
         ("h264_nvenc", []),
@@ -223,7 +258,7 @@ def _probe_hw_encoders() -> List[str]:
         else:
             vf = "format=yuv420p"
         cmd = [
-            "ffmpeg",
+            _FFMPEG_BIN,
             "-hide_banner",
             "-loglevel",
             "error",
@@ -338,6 +373,7 @@ def _detect_ai_backend(model_dir: Path, auto_download: bool, gpu_pref: str = "au
                 "gpu_name": dev_name if use_vk else _detect_gpu_name(),
                 "use_vk": use_vk,
                 "gpu_idx": chosen_idx,
+                "fp16_vk": False,
                 "vk_candidates": candidates,
                 "param": str(param),
                 "bin": str(mbin),
@@ -379,7 +415,7 @@ def _detect_ai_backend(model_dir: Path, auto_download: bool, gpu_pref: str = "au
     }
 
 
-def _bench_ai_single(param: str, mbin: str, use_vk: bool, gpu_idx: int, threads: int, tile: int) -> float:
+def _bench_ai_single(param: str, mbin: str, use_vk: bool, gpu_idx: int, threads: int, tile: int, fp16_vk: bool = False) -> float:
     import ncnn  # type: ignore
     import numpy as np  # type: ignore
 
@@ -387,9 +423,15 @@ def _bench_ai_single(param: str, mbin: str, use_vk: bool, gpu_idx: int, threads:
     net.opt.use_vulkan_compute = use_vk
     if use_vk and gpu_idx >= 0 and hasattr(net, "set_vulkan_device"):
         net.set_vulkan_device(gpu_idx)
-    net.opt.use_fp16_packed = True
-    net.opt.use_fp16_storage = not use_vk
-    net.opt.use_fp16_arithmetic = not use_vk
+    if use_vk:
+        # Pure FP32 on Vulkan by default: far more stable & faster shader compile on Maxwell (940MX) & Intel Gen9!
+        net.opt.use_fp16_packed = fp16_vk
+        net.opt.use_fp16_storage = fp16_vk
+        net.opt.use_fp16_arithmetic = False
+    else:
+        net.opt.use_fp16_packed = True
+        net.opt.use_fp16_storage = True
+        net.opt.use_fp16_arithmetic = True
     net.opt.num_threads = threads
     if net.load_param(param) != 0 or net.load_model(mbin) != 0:
         raise RuntimeError("Falha ao carregar modelo NCNN.")
@@ -404,7 +446,16 @@ def _bench_ai_single(param: str, mbin: str, use_vk: bool, gpu_idx: int, threads:
     return round((2.0 * float(bw) * float(bh)) / dt, 1)
 
 
-def _probe_ai_subprocess(param: str, mbin: str, use_vk: bool, gpu_idx: int, threads: int, tile: int, timeout_s: float = 45.0) -> Optional[float]:
+def _probe_ai_subprocess(
+    param: str,
+    mbin: str,
+    use_vk: bool,
+    gpu_idx: int,
+    threads: int,
+    tile: int,
+    fp16_vk: bool = False,
+    timeout_s: float = 45.0,
+) -> Optional[float]:
     cmd = [
         sys.executable,
         str(Path(__file__).resolve()),
@@ -415,6 +466,8 @@ def _probe_ai_subprocess(param: str, mbin: str, use_vk: bool, gpu_idx: int, thre
         "--threads", str(threads),
         "--tile", str(tile),
     ]
+    if fp16_vk:
+        cmd.append("--bench-fp16-vk")
     env = os.environ.copy()
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
@@ -428,11 +481,12 @@ def _probe_ai_subprocess(param: str, mbin: str, use_vk: bool, gpu_idx: int, thre
                     if val > 0:
                         return val
         else:
-            tail = ((res.stderr or "") or (res.stdout or "")).strip().splitlines()
-            short = tail[-1][:200] if tail else f"rc={res.returncode}"
-            _log(f"Aviso IA [{gpu_idx}]: {short}")
+            all_lines = ((res.stderr or "") + "\n" + (res.stdout or "")).strip().splitlines()
+            err_lines = [ln for ln in all_lines if ln.startswith("ERR=")]
+            short = err_lines[-1][:200] if err_lines else f"rc={res.returncode}"
+            _log(f"Aviso IA [{gpu_idx}] ({'fp16' if fp16_vk else 'fp32'}): {short}")
     except subprocess.TimeoutExpired:
-        _log(f"Aviso: teste IA [{gpu_idx}] excedeu {timeout_s:.0f}s no warmup.")
+        _log(f"Aviso: teste IA [{gpu_idx}] ({'fp16' if fp16_vk else 'fp32'}) excedeu {timeout_s:.0f}s.")
     except Exception as exc:
         _log(f"Aviso no teste IA isolado: {exc}")
     return None
@@ -508,7 +562,7 @@ def _run_benchmark(ai_info: Dict[str, Any], hw_encoders: List[str], threads: int
             pre = ["-vaapi_device", "/dev/dri/renderD128"]
             vf = "scale=1280:720:flags=lanczos,format=nv12,hwupload"
         cmd = [
-            "ffmpeg",
+            _FFMPEG_BIN,
             "-nostdin",
             "-hide_banner",
             "-loglevel",
@@ -549,13 +603,20 @@ def _run_benchmark(ai_info: Dict[str, Any], hw_encoders: List[str], threads: int
         if ai_info.get("use_vk") and vk_candidates:
             picked = False
             for idx, name in vk_candidates:
-                _log(f"Testando IA Vulkan em [{idx}] {name}...")
-                pxs = _probe_ai_subprocess(ai_info["param"], ai_info["bin"], True, idx, threads, tile, timeout_s=45.0)
+                # Try clean FP32 first (rock-solid on Maxwell 940MX & Intel Gen9), then FP16 for newer GPUs
+                _log(f"Testando IA Vulkan (FP32) em [{idx}] {name}...")
+                pxs = _probe_ai_subprocess(ai_info["param"], ai_info["bin"], True, idx, threads, tile, fp16_vk=False, timeout_s=45.0)
+                used_fp16 = False
+                if not pxs:
+                    _log(f"Testando IA Vulkan (FP16) em [{idx}] {name}...")
+                    pxs = _probe_ai_subprocess(ai_info["param"], ai_info["bin"], True, idx, threads, tile, fp16_vk=True, timeout_s=35.0)
+                    used_fp16 = True
                 if pxs and pxs > 0:
                     ai_pxs = pxs
                     ai_info["gpu_idx"] = idx
                     ai_info["gpu_name"] = name
                     ai_info["use_vk"] = True
+                    ai_info["fp16_vk"] = used_fp16
                     ai_info["backend"] = "ncnn-vulkan"
                     picked = True
                     break
@@ -730,7 +791,7 @@ def _run_dsp_job(
     audio_args = ["-c:a", "copy"] if audio_codec == "aac" else ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
 
     cmd = [
-        "ffmpeg",
+        _FFMPEG_BIN,
         "-y",
         "-hide_banner",
         *pre,
@@ -828,12 +889,18 @@ def _run_ai_ncnn_job(
     net = ncnn.Net()
     use_vk = bool(ai_info["use_vk"])
     gpu_idx = int(ai_info.get("gpu_idx", -1))
+    fp16_vk = bool(ai_info.get("fp16_vk", False))
     net.opt.use_vulkan_compute = use_vk
     if use_vk and gpu_idx >= 0 and hasattr(net, "set_vulkan_device"):
         net.set_vulkan_device(gpu_idx)
-    net.opt.use_fp16_packed = True
-    net.opt.use_fp16_storage = not use_vk
-    net.opt.use_fp16_arithmetic = not use_vk
+    if use_vk:
+        net.opt.use_fp16_packed = fp16_vk
+        net.opt.use_fp16_storage = fp16_vk
+        net.opt.use_fp16_arithmetic = False
+    else:
+        net.opt.use_fp16_packed = True
+        net.opt.use_fp16_storage = True
+        net.opt.use_fp16_arithmetic = True
     net.opt.num_threads = threads
     if net.load_param(ai_info["param"]) != 0 or net.load_model(ai_info["bin"]) != 0:
         raise RuntimeError("Falha ao carregar modelo NCNN.")
@@ -843,12 +910,12 @@ def _run_ai_ncnn_job(
         enc_args, _ = _pick_encoder(codec, [], "veryfast", crf, maxrate, threads)
 
     dec_cmd = [
-        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        _FFMPEG_BIN, "-hide_banner", "-loglevel", "error",
         "-i", str(in_path), "-map", "0:v:0",
         "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
     ]
     enc_cmd = [
-        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        _FFMPEG_BIN, "-y", "-hide_banner", "-loglevel", "error",
         "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{dst_w}x{dst_h}", "-r", f"{fps:.6f}", "-i", "-",
     ]
     if audio_codec:
@@ -1046,6 +1113,7 @@ def main() -> int:
     ap.add_argument("--bench-param", default="", help=argparse.SUPPRESS)
     ap.add_argument("--bench-bin", default="", help=argparse.SUPPRESS)
     ap.add_argument("--bench-gpu-idx", type=int, default=-1, help=argparse.SUPPRESS)
+    ap.add_argument("--bench-fp16-vk", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
 
     if args.bench_ai_only:
@@ -1057,6 +1125,7 @@ def main() -> int:
                 args.bench_gpu_idx,
                 args.threads,
                 args.tile,
+                fp16_vk=args.bench_fp16_vk,
             )
             print(f"AI_PXS={pxs}", flush=True)
             return 0
@@ -1064,12 +1133,15 @@ def main() -> int:
             print(f"ERR={exc}", file=sys.stderr, flush=True)
             return 1
 
+    global _FFMPEG_BIN
+    _FFMPEG_BIN = _find_best_ffmpeg()
     cleaned = _cleanup_orphaned_temp_dirs()
     if cleaned:
         _log(f"Limpeza inicial: {cleaned} pasta(s) temporária(s) órfã(s) removida(s).")
 
     os_name = f"{platform.system()} {platform.release()}"
     cpu_name = _detect_cpu_name()
+    _log(f"FFmpeg: {_FFMPEG_BIN}")
     hw_encoders = _probe_hw_encoders()
     ai_info = _detect_ai_backend(Path(args.model_dir), auto_download=not args.no_auto_download, gpu_pref=args.gpu)
     gpu_name = ai_info.get("gpu_name") or _detect_gpu_name()

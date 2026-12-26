@@ -87,6 +87,7 @@ function Invoke-Start {
         return
     }
     '' | Set-Content -Path $LogFile -Encoding UTF8
+    $env:Path = ([System.Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path', 'User'))
     $env:PYTHONUTF8 = '1'
     $env:PYTHONIOENCODING = 'utf-8'
     $proc = Start-Process -FilePath $VenvPy -ArgumentList ('"' + $WorkerPy + '"') -RedirectStandardOutput $LogFile -RedirectStandardError ($LogFile + '.err') -WindowStyle Hidden -PassThru
@@ -148,7 +149,7 @@ switch ($Command) {
             Write-Host '--- stdout ---' -ForegroundColor Cyan
         }
         if (Test-Path $LogFile) {
-            Get-Content $LogFile -Tail 40 -Wait:$Follow
+            Get-Content $LogFile -Encoding UTF8 -Tail 40 -Wait:$Follow
         } else {
             Write-Host 'Sem log ativo.'
         }
