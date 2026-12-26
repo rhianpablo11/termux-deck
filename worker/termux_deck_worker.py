@@ -421,13 +421,12 @@ def _bench_ai_single(param: str, mbin: str, use_vk: bool, gpu_idx: int, threads:
 
     net = ncnn.Net()
     net.opt.use_vulkan_compute = use_vk
-    if use_vk and gpu_idx >= 0 and hasattr(net, "set_vulkan_device"):
-        net.set_vulkan_device(gpu_idx)
     if use_vk:
-        # Pure FP32 on Vulkan by default: far more stable & faster shader compile on Maxwell (940MX) & Intel Gen9!
         net.opt.use_fp16_packed = fp16_vk
         net.opt.use_fp16_storage = fp16_vk
         net.opt.use_fp16_arithmetic = False
+        if gpu_idx >= 0 and hasattr(net, "set_vulkan_device"):
+            net.set_vulkan_device(gpu_idx)
     else:
         net.opt.use_fp16_packed = True
         net.opt.use_fp16_storage = True
@@ -440,10 +439,12 @@ def _bench_ai_single(param: str, mbin: str, use_vk: bool, gpu_idx: int, threads:
     frame = np.zeros((bh, bw, 3), dtype=np.uint8)
     _ncnn_upscale_frame(net, frame, max(tile, 160), 8, ncnn, np)
     t0 = time.monotonic()
-    for _ in range(2):
+    for _ in range(4):
         _ncnn_upscale_frame(net, frame, max(tile, 160), 8, ncnn, np)
     dt = max(0.02, time.monotonic() - t0)
-    return round((2.0 * float(bw) * float(bh)) / dt, 1)
+    # Keep net alive until process termination to avoid ncnn Windows Vulkan destructor crash (0xC0000409)
+    _NCNN_NET_CACHE[("bench", param, mbin, use_vk, gpu_idx, fp16_vk, threads)] = net
+    return round((4.0 * float(bw) * float(bh)) / dt, 1)
 
 
 def _probe_ai_subprocess(
@@ -473,14 +474,14 @@ def _probe_ai_subprocess(
     env["PYTHONIOENCODING"] = "utf-8"
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, env=env, check=False)
-        if res.returncode == 0:
-            for line in reversed((res.stdout or "").splitlines()):
-                line = line.strip()
-                if line.startswith("AI_PXS="):
-                    val = float(line.split("=", 1)[1])
-                    if val > 0:
-                        return val
-        else:
+        # Accept AI_PXS even if Windows ncnn throws a tear-down exit code after successful inference
+        for line in reversed((res.stdout or "").splitlines()):
+            line = line.strip()
+            if line.startswith("AI_PXS="):
+                val = float(line.split("=", 1)[1])
+                if val > 0:
+                    return val
+        if res.returncode != 0:
             all_lines = ((res.stderr or "") + "\n" + (res.stdout or "")).strip().splitlines()
             err_lines = [ln for ln in all_lines if ln.startswith("ERR=")]
             short = err_lines[-1][:200] if err_lines else f"rc={res.returncode}"
@@ -548,54 +549,75 @@ def _pick_encoder(codec: str, hw_encoders: List[str], preset: str, crf: int, max
     ], False
 
 
+def _bench_one_dsp(codec: str, enc_list: List[str], threads: int) -> Tuple[float, str]:
+    enc_args, is_vaapi = _pick_encoder(codec, enc_list, "veryfast", 23, 4500, threads)
+    chosen_name = enc_args[1] if len(enc_args) > 1 else codec
+    is_qsv = chosen_name.endswith("_qsv")
+    pre: List[str] = []
+    if is_vaapi:
+        pre = ["-vaapi_device", "/dev/dri/renderD128"]
+        vf = "scale=1280:720:flags=lanczos,format=nv12,hwupload"
+    elif is_qsv:
+        vf = "scale=1280:720:flags=lanczos,cas=0.3,format=nv12"
+    else:
+        vf = "scale=1280:720:flags=lanczos,cas=0.3,format=yuv420p"
+    cmd = [
+        _FFMPEG_BIN,
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        *pre,
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=size=640x360:rate=24:duration=0.5",
+        "-vf",
+        vf,
+        *enc_args,
+        "-f",
+        "null",
+        "-",
+    ]
+    t0 = time.monotonic()
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=25.0, check=False)
+        dt = max(0.05, time.monotonic() - t0)
+        if res.returncode == 0:
+            return round((1280.0 * 720.0 * 12.0) / dt, 1), chosen_name
+        err_line = (res.stderr or "").strip().splitlines()
+        _log(f"Aviso benchmark {chosen_name}: {(err_line[-1][:180] if err_line else f'rc={res.returncode}')}")
+    except subprocess.TimeoutExpired:
+        _log(f"Aviso benchmark {chosen_name}: excedeu 25s.")
+    except Exception as exc:
+        _log(f"Aviso benchmark {chosen_name}: {exc}")
+    return 0.0, chosen_name
+
+
 def _run_benchmark(ai_info: Dict[str, Any], hw_encoders: List[str], threads: int, tile: int) -> Tuple[float, float, float]:
     ai_pxs = 0.0
     dsp_h264 = 0.0
     dsp_hevc = 0.0
 
-    # Benchmark DSP H.264 & HEVC on 0.5s synthetic 640x360 -> 1280x720 (fast even on low-power CPUs)
+    # Race CPU vs HW encoder for each codec and prune HW encoders that are slower than CPU
     for codec in ("h264", "hevc"):
-        enc_args, is_vaapi = _pick_encoder(codec, hw_encoders, "veryfast", 23, 4500, threads)
-        vf = "scale=1280:720:flags=lanczos,cas=0.3,format=yuv420p"
-        pre: List[str] = []
-        if is_vaapi:
-            pre = ["-vaapi_device", "/dev/dri/renderD128"]
-            vf = "scale=1280:720:flags=lanczos,format=nv12,hwupload"
-        cmd = [
-            _FFMPEG_BIN,
-            "-nostdin",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            *pre,
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc=size=640x360:rate=24:duration=0.5",
-            "-vf",
-            vf,
-            *enc_args,
-            "-f",
-            "null",
-            "-",
-        ]
-        t0 = time.monotonic()
-        try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=25.0, check=False)
-            dt = max(0.05, time.monotonic() - t0)
-            if res.returncode == 0:
-                pxs = (1280.0 * 720.0 * 12.0) / dt
-                if codec == "h264":
-                    dsp_h264 = round(pxs, 1)
-                else:
-                    dsp_hevc = round(pxs, 1)
+        cpu_pxs, cpu_name = _bench_one_dsp(codec, [], threads)
+        best_pxs = cpu_pxs
+        codec_hws = [e for e in hw_encoders if e.startswith(f"{codec}_")]
+        if codec_hws:
+            hw_pxs, hw_name = _bench_one_dsp(codec, codec_hws, threads)
+            if hw_pxs > cpu_pxs:
+                best_pxs = hw_pxs
+                _log(f"Encoder {codec.upper()} escolhido: {hw_name} ({hw_pxs / 1e6:.1f}M vs CPU {cpu_pxs / 1e6:.1f}M px/s)")
             else:
-                err_line = (res.stderr or "").strip().splitlines()
-                _log(f"Aviso benchmark {codec.upper()}: {(err_line[-1][:180] if err_line else f'rc={res.returncode}')}")
-        except subprocess.TimeoutExpired:
-            _log(f"Aviso benchmark {codec.upper()}: excedeu 25s.")
-        except Exception as exc:
-            _log(f"Aviso benchmark {codec.upper()}: {exc}")
+                _log(f"Encoder {codec.upper()} escolhido: {cpu_name} ({cpu_pxs / 1e6:.1f}M > {hw_name} {hw_pxs / 1e6:.1f}M px/s)")
+                for e in codec_hws:
+                    if e in hw_encoders:
+                        hw_encoders.remove(e)
+        if codec == "h264":
+            dsp_h264 = best_pxs
+        else:
+            dsp_hevc = best_pxs
 
     # Crash-proof AI benchmark in isolated subprocess (auto-falls back across GPUs -> CPU)
     if ai_info.get("available") and ai_info.get("backend", "").startswith("ncnn-"):
@@ -603,14 +625,14 @@ def _run_benchmark(ai_info: Dict[str, Any], hw_encoders: List[str], threads: int
         if ai_info.get("use_vk") and vk_candidates:
             picked = False
             for idx, name in vk_candidates:
-                # Try clean FP32 first (rock-solid on Maxwell 940MX & Intel Gen9), then FP16 for newer GPUs
-                _log(f"Testando IA Vulkan (FP32) em [{idx}] {name}...")
-                pxs = _probe_ai_subprocess(ai_info["param"], ai_info["bin"], True, idx, threads, tile, fp16_vk=False, timeout_s=45.0)
-                used_fp16 = False
+                # Try FP16-storage (fp16_arithmetic=False) first — ~3s load & 400k+ px/s on Maxwell 940MX and newer GPUs!
+                _log(f"Testando IA Vulkan (FP16-storage) em [{idx}] {name}...")
+                pxs = _probe_ai_subprocess(ai_info["param"], ai_info["bin"], True, idx, threads, tile, fp16_vk=True, timeout_s=45.0)
+                used_fp16 = True
                 if not pxs:
-                    _log(f"Testando IA Vulkan (FP16) em [{idx}] {name}...")
-                    pxs = _probe_ai_subprocess(ai_info["param"], ai_info["bin"], True, idx, threads, tile, fp16_vk=True, timeout_s=35.0)
-                    used_fp16 = True
+                    _log(f"Testando IA Vulkan (FP32) em [{idx}] {name}...")
+                    pxs = _probe_ai_subprocess(ai_info["param"], ai_info["bin"], True, idx, threads, tile, fp16_vk=False, timeout_s=45.0)
+                    used_fp16 = False
                 if pxs and pxs > 0:
                     ai_pxs = pxs
                     ai_info["gpu_idx"] = idx
@@ -781,11 +803,14 @@ def _run_dsp_job(
     maxrate = int(job["maxrate_kbps"])
     duration = float(job.get("duration") or 0.0)
     enc_args, is_vaapi = _pick_encoder(codec, hw_encoders, preset, crf, maxrate, threads)
+    chosen_enc = enc_args[1] if len(enc_args) > 1 else ""
     vf = vf_tmpl.format(w=dst_w, h=dst_h)
     pre: List[str] = []
     if is_vaapi:
         pre = ["-vaapi_device", "/dev/dri/renderD128"]
         vf = vf.replace("format=yuv420p", "format=nv12,hwupload")
+    elif chosen_enc.endswith("_qsv"):
+        vf = vf.replace("format=yuv420p", "format=nv12")
 
     audio_codec = str(job.get("audio_codec") or "").lower()
     audio_args = ["-c:a", "copy"] if audio_codec == "aac" else ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
@@ -863,6 +888,36 @@ def _run_dsp_job(
         _unregister_proc(proc)
 
 
+_NCNN_NET_CACHE: Dict[Tuple[Any, ...], Any] = {}
+
+
+def _get_cached_ncnn_net(ai_info: Dict[str, Any], threads: int, ncnn_mod):
+    use_vk = bool(ai_info["use_vk"])
+    gpu_idx = int(ai_info.get("gpu_idx", -1))
+    fp16_vk = bool(ai_info.get("fp16_vk", True))
+    key = (str(ai_info["param"]), str(ai_info["bin"]), use_vk, gpu_idx, fp16_vk, threads)
+    net = _NCNN_NET_CACHE.get(key)
+    if net is not None:
+        return net
+    net = ncnn_mod.Net()
+    net.opt.use_vulkan_compute = use_vk
+    if use_vk and gpu_idx >= 0 and hasattr(net, "set_vulkan_device"):
+        net.set_vulkan_device(gpu_idx)
+    if use_vk:
+        net.opt.use_fp16_packed = fp16_vk
+        net.opt.use_fp16_storage = fp16_vk
+        net.opt.use_fp16_arithmetic = False
+    else:
+        net.opt.use_fp16_packed = True
+        net.opt.use_fp16_storage = True
+        net.opt.use_fp16_arithmetic = True
+    net.opt.num_threads = threads
+    if net.load_param(ai_info["param"]) != 0 or net.load_model(ai_info["bin"]) != 0:
+        raise RuntimeError("Falha ao carregar modelo NCNN.")
+    _NCNN_NET_CACHE[key] = net
+    return net
+
+
 def _run_ai_ncnn_job(
     job: Dict[str, Any],
     in_path: Path,
@@ -886,24 +941,7 @@ def _run_ai_ncnn_job(
     maxrate = int(job["maxrate_kbps"])
     audio_codec = str(job.get("audio_codec") or "").lower()
 
-    net = ncnn.Net()
-    use_vk = bool(ai_info["use_vk"])
-    gpu_idx = int(ai_info.get("gpu_idx", -1))
-    fp16_vk = bool(ai_info.get("fp16_vk", False))
-    net.opt.use_vulkan_compute = use_vk
-    if use_vk and gpu_idx >= 0 and hasattr(net, "set_vulkan_device"):
-        net.set_vulkan_device(gpu_idx)
-    if use_vk:
-        net.opt.use_fp16_packed = fp16_vk
-        net.opt.use_fp16_storage = fp16_vk
-        net.opt.use_fp16_arithmetic = False
-    else:
-        net.opt.use_fp16_packed = True
-        net.opt.use_fp16_storage = True
-        net.opt.use_fp16_arithmetic = True
-    net.opt.num_threads = threads
-    if net.load_param(ai_info["param"]) != 0 or net.load_model(ai_info["bin"]) != 0:
-        raise RuntimeError("Falha ao carregar modelo NCNN.")
+    net = _get_cached_ncnn_net(ai_info, threads, ncnn)
 
     enc_args, _is_vaapi = _pick_encoder(codec, hw_encoders, "veryfast", crf, maxrate, threads)
     if _is_vaapi:
@@ -1117,6 +1155,7 @@ def main() -> int:
     args = ap.parse_args()
 
     if args.bench_ai_only:
+        rc = 0
         try:
             pxs = _bench_ai_single(
                 args.bench_param,
@@ -1128,10 +1167,13 @@ def main() -> int:
                 fp16_vk=args.bench_fp16_vk,
             )
             print(f"AI_PXS={pxs}", flush=True)
-            return 0
         except Exception as exc:
             print(f"ERR={exc}", file=sys.stderr, flush=True)
-            return 1
+            rc = 1
+        # Bypass Windows ncnn DllMain vkDestroyInstance deadlock on process exit
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(rc)
 
     global _FFMPEG_BIN
     _FFMPEG_BIN = _find_best_ffmpeg()
@@ -1165,11 +1207,13 @@ def main() -> int:
         "busy_job_id": None,
     }
 
+    ffmpeg_ok = bool(_FFMPEG_BIN and (os.path.isfile(_FFMPEG_BIN) or shutil.which(_FFMPEG_BIN)))
+
     # Send initial heartbeat IMMEDIATELY before benchmark so the PC shows ONLINE in ~1s!
     if not args.self_test:
         if not args.server or not args.token:
             ap.error("--server e --token são obrigatórios (ou defina DECK_WORKER_SERVER / DECK_WORKER_TOKEN).")
-        if not shutil.which("ffmpeg"):
+        if not ffmpeg_ok:
             _log("ERRO: ffmpeg não encontrado no PATH.")
             return 2
         client = DeckClient(args.server, args.token)
@@ -1181,7 +1225,7 @@ def main() -> int:
             _log(f"Aviso na conexão inicial: {exc}")
 
     ai_pxs = dsp_h264 = dsp_hevc = 0.0
-    if not args.skip_benchmark and shutil.which("ffmpeg"):
+    if not args.skip_benchmark and ffmpeg_ok:
         _log("Calibrando velocidade neste hardware (benchmark isolado)...")
         ai_pxs, dsp_h264, dsp_hevc = _run_benchmark(ai_info, hw_encoders, args.threads, args.tile)
         gpu_name = ai_info.get("gpu_name") or gpu_name
@@ -1189,6 +1233,7 @@ def main() -> int:
             {
                 "gpu_name": gpu_name[:160],
                 "ai_backend": str(ai_info.get("backend") or ""),
+                "hw_encoders": list(hw_encoders),
                 "ai_in_pxs": ai_pxs,
                 "dsp_out_pxs_h264": dsp_h264,
                 "dsp_out_pxs_hevc": dsp_hevc,
@@ -1256,6 +1301,10 @@ def main() -> int:
         if _ACTIVE_DIR is not None:
             _destroy_tmpdir(_ACTIVE_DIR, secure=_ACTIVE_SECURE_WIPE)
         _log("Worker encerrado sem rastros locais.")
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if platform.system() == "Windows" and _NCNN_NET_CACHE:
+            os._exit(0)
     return 0
 
 
