@@ -352,6 +352,17 @@ class UpscaleEnqueueRequest(BaseModel):
     codec: str = Field(default="h264")
     output_mode: str = Field(default="alongside")
     execution_target: str = Field(default="auto")
+    ai_model: str = Field(default="auto", max_length=32)
+    segment_start: Optional[float] = Field(default=None, ge=0.0)
+    segment_end: Optional[float] = Field(default=None, gt=0.0)
+    segment_mode: str = Field(default="merged")
+
+    @validator("segment_mode")
+    def validate_segment_mode(cls, v: str) -> str:
+        val = (v or "merged").strip().lower()
+        if val not in ("merged", "clip"):
+            raise ValueError("segment_mode deve ser 'merged' ou 'clip'")
+        return val
 
     @validator("target")
     def validate_target(cls, v: str) -> str:
@@ -401,6 +412,7 @@ class UpscalePreviewRequest(BaseModel):
     start_sec: Optional[float] = Field(default=None, ge=0.0)
     clip_seconds: Optional[float] = Field(default=None, ge=0.5, le=15.0)
     execution_target: str = Field(default="auto")
+    ai_model: str = Field(default="auto", max_length=32)
 
     @validator("execution_target")
     def validate_preview_exec_target(cls, v: str) -> str:
@@ -443,6 +455,15 @@ class ImageUpscalePreviewRequest(BaseModel):
     scale: int = Field(default=2)
     profile: str = Field(default="ai")
     fmt: str = Field(default="same")
+    ai_model: str = Field(default="auto", max_length=32)
+    execution_target: str = Field(default="auto")
+
+    @validator("execution_target")
+    def validate_img_exec_target(cls, v: str) -> str:
+        val = (v or "auto").strip().lower()
+        if val not in ("auto", "local", "remote"):
+            raise ValueError("execution_target deve ser 'auto', 'local' ou 'remote'")
+        return val
 
     @validator("scale")
     def validate_scale(cls, v: int) -> int:

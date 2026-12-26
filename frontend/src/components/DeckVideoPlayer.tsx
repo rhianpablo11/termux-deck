@@ -22,6 +22,8 @@ import {
   Subtitles,
   Volume2,
   VolumeX,
+  Wand2,
+  X,
   ZoomIn,
 } from 'lucide-react';
 import type { OnlineSubtitleCandidate, SubtitleTrack } from '../lib/types';
@@ -46,6 +48,7 @@ interface Props {
   getSubtitleVttUrl?: (track: SubtitleTrack, offsetMs: number) => string;
   onSearchOnlineSubtitles?: (lang: string) => Promise<OnlineSubtitleCandidate[]>;
   onDownloadOnlineSubtitle?: (candidate: OnlineSubtitleCandidate) => Promise<void>;
+  onUpscaleSegment?: (startSec: number, endSec: number) => void;
 }
 
 type MenuKind = null | 'speed' | 'zoom' | 'subtitles' | 'enhance';
@@ -88,6 +91,7 @@ const VOL_KEY = 'termux_deck_player_vol';
 const MUTE_KEY = 'termux_deck_player_muted';
 const ENHANCE_KEY = 'termux_deck_player_enhance';
 const SUB_SIZE_KEY = 'termux_deck_player_subsize';
+const AB_TOOL_KEY = 'termux_deck_player_ab_tool';
 
 function loadSavedEnhance(): EnhancePreset {
   try {
@@ -151,6 +155,7 @@ export function DeckVideoPlayer({
   getSubtitleVttUrl,
   onSearchOnlineSubtitles,
   onDownloadOnlineSubtitle,
+  onUpscaleSegment,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -214,6 +219,38 @@ export function DeckVideoPlayer({
   const [failedAsset, setFailedAsset] = useState(false);
   const [hoverPct, setHoverPct] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
+
+  // Marcador discreto A -> B (opcional, desligado por padrão)
+  const [abEnabled, setAbEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(AB_TOOL_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [markA, setMarkA] = useState<number | null>(null);
+  const [markB, setMarkB] = useState<number | null>(null);
+
+  useEffect(() => {
+    setMarkA(null);
+    setMarkB(null);
+  }, [src]);
+
+  const toggleAbTool = () => {
+    setAbEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(AB_TOOL_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      if (!next) {
+        setMarkA(null);
+        setMarkB(null);
+      }
+      return next;
+    });
+  };
 
   const duration = compatMode ? externalDuration || 0 : localDuration || externalDuration || 0;
   const currentTime = compatMode ? compatStart + localTime : localTime;
@@ -1166,6 +1203,76 @@ export function DeckVideoPlayer({
           hudVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
       >
+        {/* Marcador discreto A → B (opcional) */}
+        {abEnabled && onUpscaleSegment && duration > 0 && (
+          <div className="mb-1.5 flex flex-wrap items-center justify-center gap-1.5 text-[11px]">
+            <div className="inline-flex flex-wrap items-center gap-1 rounded-full border border-violet-400/35 bg-black/75 px-2 py-1 backdrop-blur-md shadow-lg">
+              <Wand2 className="h-3 w-3 text-violet-300 shrink-0" />
+              <button
+                type="button"
+                onClick={() => {
+                  const t = Math.max(0, currentTime);
+                  setMarkA(t);
+                  if (markB !== null && markB <= t + 0.5) setMarkB(null);
+                }}
+                className={`rounded-full px-2 py-0.5 font-mono text-[10px] transition ${
+                  markA !== null
+                    ? 'bg-violet-500/30 text-violet-100'
+                    : 'bg-white/10 text-zinc-200 hover:bg-white/20'
+                }`}
+              >
+                {markA !== null ? `A ${formatTime(markA)}` : 'Marcar A'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const t = Math.max(0, currentTime);
+                  if (markA !== null && t <= markA + 0.5) {
+                    setMarkB(Math.min(duration, markA + 1.0));
+                  } else {
+                    setMarkB(t);
+                  }
+                }}
+                className={`rounded-full px-2 py-0.5 font-mono text-[10px] transition ${
+                  markB !== null
+                    ? 'bg-violet-500/30 text-violet-100'
+                    : 'bg-white/10 text-zinc-200 hover:bg-white/20'
+                }`}
+              >
+                {markB !== null ? `B ${formatTime(markB)}` : 'Marcar B'}
+              </button>
+              {markA !== null && markB !== null && markB > markA + 0.5 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    videoRef.current?.pause();
+                    if (document.fullscreenElement) {
+                      document.exitFullscreen().catch(() => {});
+                    }
+                    onUpscaleSegment(markA, markB);
+                  }}
+                  className="rounded-full bg-violet-500 px-2.5 py-0.5 text-[10px] font-semibold text-white hover:bg-violet-400 transition"
+                >
+                  Upscale A→B ({Math.round(markB - markA)}s)
+                </button>
+              )}
+              {(markA !== null || markB !== null) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMarkA(null);
+                    setMarkB(null);
+                  }}
+                  className="rounded-full p-0.5 text-zinc-400 hover:text-white"
+                  title="Limpar marcação A→B"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Linha do tempo com preview estilo YouTube (funciona igual em tela cheia!) */}
         {duration > 0 && (
           <div
@@ -1220,6 +1327,15 @@ export function DeckVideoPlayer({
                 <div
                   className="absolute inset-y-0 left-0 rounded-full bg-white/30"
                   style={{ width: `${hoverPct * 100}%` }}
+                />
+              )}
+              {abEnabled && markA !== null && markB !== null && markB > markA && duration > 0 && (
+                <div
+                  className="pointer-events-none absolute inset-y-0 rounded-full bg-violet-400/75"
+                  style={{
+                    left: `${Math.max(0, Math.min(100, (markA / duration) * 100))}%`,
+                    width: `${Math.max(1.5, Math.min(100, ((markB - markA) / duration) * 100))}%`,
+                  }}
                 />
               )}
               <div
@@ -1335,6 +1451,32 @@ export function DeckVideoPlayer({
                       {enhance === p.id && <Check className="h-3.5 w-3.5 shrink-0" />}
                     </button>
                   ))}
+                  {onUpscaleSegment && (
+                    <div className="mt-1 pt-1 border-t border-white/10">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          toggleAbTool();
+                          setOpenMenu(null);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-zinc-200 hover:bg-white/10 transition"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <Wand2 className="h-3.5 w-3.5 text-violet-300" />
+                          <span>Marcador A→B</span>
+                        </span>
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[9px] font-semibold ${
+                            abEnabled
+                              ? 'bg-violet-500/30 text-violet-200'
+                              : 'bg-white/10 text-zinc-400'
+                          }`}
+                        >
+                          {abEnabled ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

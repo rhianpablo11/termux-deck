@@ -4,6 +4,7 @@ import { ApiError, api } from '../lib/api';
 import { formatBytes } from '../lib/format';
 import { UpscalePreviewCompare } from './UpscalePreviewCompare';
 import type {
+  UpscaleAiModel,
   UpscaleCodec,
   UpscaleEstimateResult,
   UpscaleExecutionTarget,
@@ -11,6 +12,7 @@ import type {
   UpscaleOutputMode,
   UpscalePreviewStatus,
   UpscaleProfile,
+  UpscaleSegmentMode,
   UpscaleTarget,
 } from '../lib/types';
 
@@ -23,6 +25,7 @@ interface Props {
   aiAvailable?: boolean;
   aiDevice?: string;
   initialPreviewId?: string | null;
+  initialSegment?: { start: number; end: number } | null;
   onClose: () => void;
   onEnqueued: (job: UpscaleJob) => void;
   onPreviewChanged?: () => void;
@@ -59,6 +62,7 @@ export function UpscaleModal({
   aiAvailable = false,
   aiDevice = '',
   initialPreviewId = null,
+  initialSegment = null,
   onClose,
   onEnqueued,
   onPreviewChanged,
@@ -68,6 +72,9 @@ export function UpscaleModal({
 }: Props) {
   const [target, setTarget] = useState<UpscaleTarget>('1080p');
   const [profile, setProfile] = useState<UpscaleProfile>('cinema');
+  const [aiModel, setAiModel] = useState<UpscaleAiModel>('auto');
+  const [segment, setSegment] = useState<{ start: number; end: number } | null>(null);
+  const [segmentMode, setSegmentMode] = useState<UpscaleSegmentMode>('merged');
   const [codec, setCodec] = useState<UpscaleCodec>('hevc');
   const [outputMode, setOutputMode] = useState<UpscaleOutputMode>('alongside');
   const [execTarget, setExecTarget] = useState<UpscaleExecutionTarget>('auto');
@@ -120,6 +127,9 @@ export function UpscaleModal({
     startCustomRef.current = false;
     setTarget('1080p');
     setProfile('cinema');
+    setAiModel('auto');
+    setSegment(initialSegment ? { ...initialSegment } : null);
+    setSegmentMode('merged');
     setCodec('hevc');
     setOutputMode('alongside');
     setExecTarget('auto');
@@ -397,6 +407,7 @@ export function UpscaleModal({
               clip_seconds: clipVal,
               start_sec: startVal,
               execution_target: execTarget,
+              ai_model: aiModel,
             })
           : await api.startUpscalePreview({
               path: filePath,
@@ -406,6 +417,7 @@ export function UpscaleModal({
               clip_seconds: clipVal,
               start_sec: startVal,
               execution_target: execTarget,
+              ai_model: aiModel,
             });
       setPreview(started);
       refreshSavedPreviews();
@@ -488,6 +500,10 @@ export function UpscaleModal({
               codec,
               output_mode: outputMode,
               execution_target: execTarget,
+              ai_model: aiModel,
+              segment_start: segment ? Number(segment.start.toFixed(2)) : null,
+              segment_end: segment ? Number(segment.end.toFixed(2)) : null,
+              segment_mode: segment ? segmentMode : 'merged',
             })
           : await api.enqueueUpscale({
               path: filePath,
@@ -496,6 +512,10 @@ export function UpscaleModal({
               codec,
               output_mode: outputMode,
               execution_target: execTarget,
+              ai_model: aiModel,
+              segment_start: segment ? Number(segment.start.toFixed(2)) : null,
+              segment_end: segment ? Number(segment.end.toFixed(2)) : null,
+              segment_mode: segment ? segmentMode : 'merged',
             });
       onNotify(
         'ok',
@@ -612,6 +632,54 @@ export function UpscaleModal({
         {estErr && (
           <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
             {estErr}
+          </div>
+        )}
+
+        {/* Banner Modo Trecho A → B (mesclado ou só recorte) */}
+        {segment && (
+          <div className="rounded-xl border border-violet-400/40 bg-violet-500/12 p-3 space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-violet-100 inline-flex items-center gap-1.5">
+                <Wand2 className="h-3.5 w-3.5 text-violet-300" />
+                Trecho A→B: <span className="font-mono">{formatDurationShort(segment.start)} → {formatDurationShort(segment.end)} ({Math.max(0.5, Math.round(segment.end - segment.start))}s)</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setSegment(null)}
+                className="text-[11px] text-zinc-300 hover:text-white underline shrink-0"
+              >
+                Usar vídeo inteiro
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setSegmentMode('merged')}
+                className={`rounded-lg border px-2 py-1.5 font-medium transition ${
+                  segmentMode === 'merged'
+                    ? 'border-violet-400/55 bg-violet-500/25 text-violet-100'
+                    : 'border-white/[0.08] bg-black/20 text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                Mesclar no vídeo completo
+              </button>
+              <button
+                type="button"
+                onClick={() => setSegmentMode('clip')}
+                className={`rounded-lg border px-2 py-1.5 font-medium transition ${
+                  segmentMode === 'clip'
+                    ? 'border-violet-400/55 bg-violet-500/25 text-violet-100'
+                    : 'border-white/[0.08] bg-black/20 text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                Salvar só o trecho
+              </button>
+            </div>
+            <p className="text-[10px] text-violet-200/80 leading-snug">
+              {segmentMode === 'merged'
+                ? 'Gera um novo vídeo completo com este trecho aprimorado e o restante normal, mantendo o áudio original contínuo.'
+                : 'Salva apenas o trecho selecionado como um novo vídeo curto.'}
+            </p>
           </div>
         )}
 
@@ -751,6 +819,40 @@ export function UpscaleModal({
             })}
           </div>
         </div>
+
+        {/* Modelo de IA (Multi-modelo fotorrealista por hardware) */}
+        {profile === 'ai' && (
+          <div className="space-y-1.5">
+            <label className="text-xs text-zinc-400">Modelo de IA</label>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px]">
+              {(
+                [
+                  { id: 'auto', label: 'Automático', sub: hasRemoteAi ? 'PC: Realista v3' : 'Cel: LSDIR Leve' },
+                  { id: 'general_v3', label: 'Realista Padrão', sub: 'RealESRGAN v3' },
+                  { id: 'lsdir_compact', label: 'Realista Leve', sub: 'LSDIR Compact' },
+                  { id: 'anime_fast', label: 'Anime / Rápido', sub: 'AnimeVideo v3' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    setAiModel(m.id);
+                    resetPreview();
+                  }}
+                  className={`rounded-xl border px-2 py-1.5 text-left transition ${
+                    aiModel === m.id
+                      ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                      : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  <div className="font-semibold truncate">{m.label}</div>
+                  <div className="text-[9px] opacity-75 truncate">{m.sub}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Onde processar + Comparação de tempo Servidor vs Worker PC */}
         <div className="space-y-1.5">

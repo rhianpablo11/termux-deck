@@ -124,6 +124,7 @@ export function VaultView({
     size: number;
   } | null>(null);
   const [upscaleInitPreviewId, setUpscaleInitPreviewId] = useState<string | null>(null);
+  const [upscaleSegment, setUpscaleSegment] = useState<{ start: number; end: number } | null>(null);
   const [upscaleStatus, setUpscaleStatus] = useState<UpscaleStatus | null>(null);
   const [upscalePreviews, setUpscalePreviews] = useState<UpscalePreviewStatus[]>([]);
   const prevVaultUpscaleRef = useRef<Set<string>>(new Set());
@@ -184,6 +185,7 @@ export function VaultView({
     setUpscaleTarget(null);
     setImgUpscaleTarget(null);
     setUpscaleInitPreviewId(null);
+    setUpscaleSegment(null);
     setUpscaleStatus(null);
     setUpscalePreviews([]);
     setMkdirOpen(false);
@@ -2244,6 +2246,19 @@ export function VaultView({
                           )
                       : undefined
                   }
+                  onUpscaleSegment={
+                    mode === 'open' && activeMedia.key.startsWith('open:')
+                      ? (start, end) => {
+                          const rel = activeMedia.key.slice(5);
+                          const found = openEntries.find((x) => x.path === rel);
+                          if (found) {
+                            setUpscaleInitPreviewId(null);
+                            setUpscaleSegment({ start, end });
+                            setUpscaleTarget(found);
+                          }
+                        }
+                      : undefined
+                  }
                   onError={() => setVideoError(true)}
                 />
               )}
@@ -2329,9 +2344,11 @@ export function VaultView({
         aiAvailable={upscaleStatus?.ai_available}
         aiDevice={upscaleStatus?.ai_device}
         initialPreviewId={upscaleInitPreviewId}
+        initialSegment={upscaleSegment}
         onClose={() => {
           setUpscaleTarget(null);
           setUpscaleInitPreviewId(null);
+          setUpscaleSegment(null);
           refreshVaultPreviews();
         }}
         onEnqueued={() => {

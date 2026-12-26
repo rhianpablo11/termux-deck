@@ -2,9 +2,11 @@ import { FormEvent, PointerEvent, TouchEvent, WheelEvent, useEffect, useMemo, us
 import {
   Clock,
   Columns,
+  Cpu,
   Eye,
   Loader2,
   Lock,
+  Monitor,
   MoveHorizontal,
   RotateCcw,
   Sparkles,
@@ -21,6 +23,8 @@ import type {
   ImageUpscaleFormat,
   ImageUpscalePreview,
   ImageUpscaleProfile,
+  UpscaleAiModel,
+  UpscaleExecutionTarget,
   UpscaleOutputMode,
 } from '../lib/types';
 
@@ -49,6 +53,8 @@ export function ImageUpscaleModal({
 }: Props) {
   const [scale, setScale] = useState<2 | 4>(2);
   const [profile, setProfile] = useState<ImageUpscaleProfile>('ai');
+  const [aiModel, setAiModel] = useState<UpscaleAiModel>('auto');
+  const [execTarget, setExecTarget] = useState<UpscaleExecutionTarget>('auto');
   const [fmt, setFmt] = useState<ImageUpscaleFormat>('same');
   const [outputMode, setOutputMode] = useState<UpscaleOutputMode>('alongside');
 
@@ -79,6 +85,8 @@ export function ImageUpscaleModal({
   useEffect(() => {
     if (!open || !filePath) return;
     setScale(2);
+    setAiModel('auto');
+    setExecTarget('auto');
     setFmt('same');
     setOutputMode('alongside');
     setPreview(null);
@@ -145,7 +153,27 @@ export function ImageUpscaleModal({
     return scaleEst?.profiles?.[profile] || null;
   }, [scaleEst, profile]);
 
-  const isBlocked = Boolean(profileEst?.blocked);
+  const compatOnlineWorkers = useMemo(() => {
+    const list = estimate?.online_workers || [];
+    const scoped = source === 'vault' ? list.filter((w) => w.allow_vault) : list;
+    return scoped.filter((w) => w.enabled !== false);
+  }, [estimate?.online_workers, source]);
+
+  const hasRemoteAi = useMemo(
+    () => compatOnlineWorkers.some((w) => w.ai_available),
+    [compatOnlineWorkers]
+  );
+
+  const effectiveBlocked = useMemo(() => {
+    if (!profileEst) return null;
+    if (execTarget === 'local') return profileEst.blocked;
+    if (execTarget === 'remote') return profileEst.remote_blocked || null;
+    if (!profileEst.blocked) return null;
+    if (profileEst.remote_seconds && profileEst.remote_seconds > 0) return null;
+    return profileEst.blocked;
+  }, [profileEst, execTarget]);
+
+  const isBlocked = Boolean(effectiveBlocked);
 
   const handleGeneratePreview = async () => {
     setPreviewErr('');
@@ -156,8 +184,22 @@ export function ImageUpscaleModal({
       }
       const res =
         source === 'vault'
-          ? await api.vaultOpenPreviewImageUpscale({ path: filePath, scale, profile, fmt })
-          : await api.previewImageUpscale({ path: filePath, scale, profile, fmt });
+          ? await api.vaultOpenPreviewImageUpscale({
+              path: filePath,
+              scale,
+              profile,
+              fmt,
+              ai_model: aiModel,
+              execution_target: execTarget,
+            })
+          : await api.previewImageUpscale({
+              path: filePath,
+              scale,
+              profile,
+              fmt,
+              ai_model: aiModel,
+              execution_target: execTarget,
+            });
       setPreview(res);
       setZoom(1);
       setPan({ x: 0, y: 0 });
@@ -193,6 +235,8 @@ export function ImageUpscaleModal({
               fmt,
               output_mode: outputMode,
               preview_id: matchPreview,
+              ai_model: aiModel,
+              execution_target: execTarget,
             })
           : await api.applyImageUpscale({
               path: filePath,
@@ -201,6 +245,8 @@ export function ImageUpscaleModal({
               fmt,
               output_mode: outputMode,
               preview_id: matchPreview,
+              ai_model: aiModel,
+              execution_target: execTarget,
             });
       if (preview?.preview_id) {
         api.deleteImageUpscalePreview(preview.preview_id).catch(() => {});
@@ -455,7 +501,98 @@ export function ImageUpscaleModal({
           </div>
           {isBlocked && (
             <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
-              {profileEst?.blocked}
+              {effectiveBlocked}
+            </div>
+          )}
+        </div>
+
+        {/* Modelo de IA (Multi-modelo fotorrealista) */}
+        {profile === 'ai' && (
+          <div className="space-y-1.5">
+            <label className="text-xs text-zinc-400">Modelo de IA</label>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[11px]">
+              {(
+                [
+                  { id: 'auto', label: 'Auto', sub: hasRemoteAi ? 'PC: Máx Det.' : 'Cel: Realista' },
+                  { id: 'high_fidelity', label: 'Máx Detalhe', sub: 'High-Fidelity' },
+                  { id: 'general_v3', label: 'Realista', sub: 'General v3' },
+                  { id: 'lsdir_compact', label: 'Leve', sub: 'LSDIR Compact' },
+                  { id: 'anime_fast', label: 'Anime', sub: 'Rápido 2×' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    setAiModel(m.id);
+                    discardPreview();
+                  }}
+                  className={`rounded-xl border px-2 py-1.5 text-left transition ${
+                    aiModel === m.id
+                      ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                      : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  <div className="font-semibold truncate">{m.label}</div>
+                  <div className="text-[9px] opacity-75 truncate">{m.sub}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Onde processar (Servidor vs Worker PC) */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-xs text-zinc-400">Onde processar</label>
+            <span className={`inline-flex items-center gap-1 text-[10px] font-medium ${compatOnlineWorkers.length > 0 ? 'text-sky-300' : 'text-zinc-500'}`}>
+              <span className={`h-1.5 w-1.5 rounded-full ${compatOnlineWorkers.length > 0 ? 'bg-sky-400 animate-pulse' : 'bg-zinc-600'}`} />
+              {compatOnlineWorkers.length > 0 ? `${compatOnlineWorkers.length} Worker PC online` : 'Apenas este servidor'}
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5 text-xs">
+            {(
+              [
+                { id: 'auto', label: 'Automático', sub: 'Prefere PC' },
+                { id: 'local', label: 'Este servidor', sub: 'Direto aqui' },
+                { id: 'remote', label: 'Worker PC', sub: 'Zero-rastro' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  setExecTarget(opt.id);
+                  discardPreview();
+                }}
+                className={`rounded-xl border px-2 py-1.5 text-center transition ${
+                  execTarget === opt.id
+                    ? opt.id === 'remote'
+                      ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
+                      : 'border-violet-500/45 bg-violet-500/15 text-violet-200'
+                    : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                <div className="font-semibold text-[11px]">{opt.label}</div>
+                <div className="text-[9px] opacity-75">{opt.sub}</div>
+              </button>
+            ))}
+          </div>
+          {profileEst && (
+            <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
+              <div className="flex items-center justify-between rounded-lg border border-white/[0.06] bg-black/20 px-2 py-1">
+                <span className="inline-flex items-center gap-1 text-zinc-300 font-sans text-[11px]">
+                  <Cpu className="h-3 w-3 text-violet-300" /> Servidor
+                </span>
+                <span>{profileEst.seconds > 0 ? `~${profileEst.seconds}s` : '—'}</span>
+              </div>
+              <div className="flex items-center justify-between rounded-lg border border-white/[0.06] bg-black/20 px-2 py-1">
+                <span className="inline-flex items-center gap-1 text-zinc-300 font-sans text-[11px] truncate">
+                  <Monitor className="h-3 w-3 text-sky-300 shrink-0" />
+                  <span className="truncate">{profileEst.remote_worker_name || 'Worker PC'}</span>
+                </span>
+                <span>{profileEst.remote_seconds ? `~${profileEst.remote_seconds}s` : 'offline'}</span>
+              </div>
             </div>
           )}
         </div>

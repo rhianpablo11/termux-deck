@@ -3,6 +3,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -11,13 +12,24 @@ import cv2
 import ncnn
 import numpy as np
 
-from .config import DECK_DIR
-
-MODEL_DIR = DECK_DIR / "models" / "upscaler"
-MODEL_PARAM = MODEL_DIR / "realesr-animevideov3-x2.param"
-MODEL_BIN = MODEL_DIR / "realesr-animevideov3-x2.bin"
+from .ai_models import ensure_ai_model
 
 _STOP = False
+
+
+def _drain_stderr(pipe, buf: bytearray, max_bytes: int = 4096) -> None:
+    if pipe is None:
+        return
+    try:
+        while True:
+            chunk = pipe.read(1024)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                del buf[: len(buf) - max_bytes]
+    except Exception:
+        pass
 
 
 def _handle_sigterm(_signum, _frame) -> None:
@@ -55,13 +67,17 @@ def _infer_tile(net: ncnn.Net, tile_bgr: np.ndarray) -> np.ndarray:
 
 
 def upscale_frame_tiled(
-    net: ncnn.Net, frame_bgr: np.ndarray, tile_size: int = 256, pad: int = 8
+    net: ncnn.Net,
+    frame_bgr: np.ndarray,
+    model_scale: int = 2,
+    tile_size: int = 256,
+    pad: int = 8,
 ) -> np.ndarray:
     h, w = frame_bgr.shape[:2]
     if w <= tile_size and h <= tile_size:
         return _infer_tile(net, frame_bgr)
 
-    out = np.empty((h * 2, w * 2, 3), dtype=np.uint8)
+    out = np.empty((h * model_scale, w * model_scale, 3), dtype=np.uint8)
     for y in range(0, h, tile_size):
         for x in range(0, w, tile_size):
             x0 = max(0, x - pad)
@@ -71,13 +87,14 @@ def upscale_frame_tiled(
             crop = np.ascontiguousarray(frame_bgr[y0:y1, x0:x1])
             sr = _infer_tile(net, crop)
 
-            px0 = (x - x0) * 2
-            py0 = (y - y0) * 2
-            px1 = px0 + min(tile_size, w - x) * 2
-            py1 = py0 + min(tile_size, h - y) * 2
-            out[y * 2 : y * 2 + (py1 - py0), x * 2 : x * 2 + (px1 - px0)] = sr[
-                py0:py1, px0:px1
-            ]
+            px0 = (x - x0) * model_scale
+            py0 = (y - y0) * model_scale
+            px1 = px0 + min(tile_size, w - x) * model_scale
+            py1 = py0 + min(tile_size, h - y) * model_scale
+            out[
+                y * model_scale : y * model_scale + (py1 - py0),
+                x * model_scale : x * model_scale + (px1 - px0),
+            ] = sr[py0:py1, px0:px1]
     return out
 
 
@@ -109,14 +126,19 @@ def main() -> int:
     ap.add_argument("--audio-copy", action="store_true")
     ap.add_argument("--no-audio", action="store_true")
     ap.add_argument("--tile", type=int, default=256)
+    ap.add_argument("--model", default="lsdir_compact")
     args = ap.parse_args()
 
-    if not MODEL_PARAM.is_file() or not MODEL_BIN.is_file():
-        print("ERROR Modelo NCNN ausente em ~/.s9-deck/models/upscaler/", flush=True)
+    try:
+        param_path, bin_path, model_scale = ensure_ai_model(args.model)
+    except Exception as exc:
+        print(f"ERROR {exc}", flush=True)
         return 2
 
+    eff_tile = min(args.tile, 160) if model_scale == 4 else args.tile
+
     use_vk, dev_name = _pick_device()
-    print(f"DEVICE {dev_name} (vulkan={int(use_vk)})", flush=True)
+    print(f"DEVICE {dev_name} (vulkan={int(use_vk)}, model={param_path.stem}, scale={model_scale}x)", flush=True)
 
     net = ncnn.Net()
     net.opt.use_vulkan_compute = use_vk
@@ -124,7 +146,7 @@ def main() -> int:
     net.opt.use_fp16_storage = not use_vk
     net.opt.use_fp16_arithmetic = not use_vk
     net.opt.num_threads = max(1, min(6, args.threads))
-    if net.load_param(str(MODEL_PARAM)) != 0 or net.load_model(str(MODEL_BIN)) != 0:
+    if net.load_param(str(param_path)) != 0 or net.load_model(str(bin_path)) != 0:
         print("ERROR Falha ao carregar modelo NCNN.", flush=True)
         return 3
 
@@ -220,6 +242,8 @@ def main() -> int:
 
     dec_proc: Optional[subprocess.Popen] = None
     enc_proc: Optional[subprocess.Popen] = None
+    stderr_buf = bytearray()
+    stderr_thread: Optional[threading.Thread] = None
     done = 0
     t_start = time.monotonic()
 
@@ -230,6 +254,8 @@ def main() -> int:
         enc_proc = subprocess.Popen(
             enc_args, stdin=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=_lower_prio
         )
+        stderr_thread = threading.Thread(target=_drain_stderr, args=(enc_proc.stderr, stderr_buf, 4096), daemon=True)
+        stderr_thread.start()
         assert dec_proc.stdout is not None and enc_proc.stdin is not None
 
         while not _STOP:
@@ -237,7 +263,7 @@ def main() -> int:
             if len(raw) < frame_bytes:
                 break
             frame = np.frombuffer(raw, dtype=np.uint8).reshape((args.src_h, args.src_w, 3))
-            sr = upscale_frame_tiled(net, frame, tile_size=args.tile, pad=8)
+            sr = upscale_frame_tiled(net, frame, model_scale=model_scale, tile_size=eff_tile, pad=8)
             sh, sw = sr.shape[:2]
             if sw != args.dst_w or sh != args.dst_h:
                 interp = cv2.INTER_AREA if (args.dst_w < sw or args.dst_h < sh) else cv2.INTER_CUBIC
@@ -252,11 +278,13 @@ def main() -> int:
             enc_proc.stdin.close()
         except Exception:
             pass
-        enc_rc = enc_proc.wait(timeout=30.0)
+        enc_rc = enc_proc.wait(timeout=180.0)
+        if stderr_thread is not None:
+            stderr_thread.join(timeout=2.0)
         enc_err = ""
-        if enc_rc != 0 and enc_proc.stderr is not None:
+        if enc_rc != 0:
             try:
-                enc_err = enc_proc.stderr.read().decode("utf-8", errors="ignore").strip()[-300:]
+                enc_err = bytes(stderr_buf).decode("utf-8", errors="ignore").strip()[-300:]
             except Exception:
                 pass
         dec_proc.wait(timeout=5.0)

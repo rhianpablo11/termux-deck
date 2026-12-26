@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 
+from .ai_models import public_models_catalog, resolve_ai_model
 from .config import DECK_DIR, load_json, save_json_atomic
 from .file_manager import _is_forbidden
 from .telemetry import _get_battery_info
@@ -1120,6 +1121,7 @@ def _build_ai_worker_cmd(
     audio_codec: str,
     start_sec: float = 0.0,
     clip_sec: float = 0.0,
+    ai_model: str = "lsdir_compact",
 ) -> List[str]:
     cmd = [
         sys.executable,
@@ -1151,6 +1153,8 @@ def _build_ai_worker_cmd(
         str(maxrate_kbps),
         "--threads",
         str(threads),
+        "--model",
+        str(ai_model or "lsdir_compact"),
     ]
     if audio_codec.lower() == "aac":
         cmd.append("--audio-copy")
@@ -1172,6 +1176,10 @@ def _public_job(job: Dict[str, Any]) -> Dict[str, Any]:
         "output_name": job["output_name"],
         "target": job["target"],
         "profile": job["profile"],
+        "ai_model": str(job.get("ai_model") or "auto"),
+        "segment_start": job.get("segment_start"),
+        "segment_end": job.get("segment_end"),
+        "segment_mode": str(job.get("segment_mode") or "merged") if job.get("segment_start") is not None else "",
         "codec": job.get("codec", "h264"),
         "output_mode": job["output_mode"],
         "execution_target": exec_target,
@@ -1352,6 +1360,7 @@ def _public_preview_task(t: Dict[str, Any]) -> Dict[str, Any]:
         "maxrate_kbps": t["maxrate_kbps"],
         "codec": t["codec"],
         "profile": t["profile"],
+        "ai_model": str(t.get("ai_model") or "auto"),
         "target": t["target"],
         "error": t.get("error"),
     }
@@ -1507,6 +1516,7 @@ def _run_preview_task(preview_id: str) -> None:
             env["PYTHONPATH"] = backend_dir + (
                 ":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
             )
+            local_ai_model = resolve_ai_model(str(task.get("ai_model") or "auto"), "video", on_remote_worker=False)
             up_cmd = _build_ai_worker_cmd(
                 src,
                 up_out,
@@ -1523,6 +1533,7 @@ def _run_preview_task(preview_id: str) -> None:
                 info["audio_codec"],
                 start_sec=st,
                 clip_sec=clip_sec,
+                ai_model=local_ai_model,
             )
         else:
             up_cmd = _build_ffmpeg_dsp_cmd(
@@ -1849,6 +1860,7 @@ def start_preview(
     is_vault: bool = False,
     vault_rel_path: str = "",
     execution_target: str = "auto",
+    ai_model: str = "auto",
 ) -> Dict[str, Any]:
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise HTTPException(status_code=500, detail="ffmpeg/ffprobe não está instalado no servidor.")
@@ -1895,7 +1907,8 @@ def start_preview(
     clip_sec_r = round(clip_sec, 1)
     st_r = round(st, 1)
 
-    # Deduplicate if identical preview (same segment) is already queued or running
+    ai_model = (ai_model or "auto").strip().lower()
+    # Deduplicate if identical preview (same segment & model) is already queued or running
     with _LOCK:
         for existing in _load_previews_unlocked().values():
             if (
@@ -1903,6 +1916,7 @@ def start_preview(
                 and existing.get("target") == target
                 and existing.get("profile") == profile
                 and existing.get("codec") == codec
+                and str(existing.get("ai_model") or "auto") == ai_model
                 and str(existing.get("execution_target") or "auto") == execution_target
                 and abs(float(existing.get("clip_seconds") or 0.0) - clip_sec_r) < 0.15
                 and abs(float(existing.get("start_seconds") or 0.0) - st_r) < 0.5
@@ -1962,6 +1976,7 @@ def start_preview(
         "maxrate_kbps": enc["maxrate_kbps"],
         "codec": codec,
         "profile": profile,
+        "ai_model": ai_model,
         "target": target,
         "cancel_requested": False,
         "error": None,
@@ -2184,6 +2199,93 @@ def get_preview_meta_and_file(preview_id: str, side: str) -> Tuple[Dict[str, Any
     return meta, vid_file
 
 
+def _merge_upscaled_segment(
+    src: Path,
+    seg_up: Path,
+    dst_tmp: Path,
+    seg_start: float,
+    seg_end: float,
+    dur: float,
+    dst_w: int,
+    dst_h: int,
+    codec: str,
+    crf: int,
+    maxrate_kbps: int,
+    threads: int,
+    audio_codec: str,
+) -> None:
+    parts: List[str] = []
+    inputs: List[str] = []
+    if seg_start > 0.05:
+        parts.append(
+            f"[0:v]trim=0:{seg_start:.3f},setpts=PTS-STARTPTS,"
+            f"scale={dst_w}:{dst_h}:flags=bilinear,format=yuv420p[v0]"
+        )
+        inputs.append("[v0]")
+    parts.append(
+        f"[1:v]setpts=PTS-STARTPTS,"
+        f"scale={dst_w}:{dst_h}:flags=lanczos,format=yuv420p[v1]"
+    )
+    inputs.append("[v1]")
+    if seg_end < dur - 0.05:
+        parts.append(
+            f"[0:v]trim={seg_end:.3f},setpts=PTS-STARTPTS,"
+            f"scale={dst_w}:{dst_h}:flags=bilinear,format=yuv420p[v2]"
+        )
+        inputs.append("[v2]")
+    filter_complex = ";".join(parts) + f";{''.join(inputs)}concat=n={len(inputs)}:v=1:a=0[vout]"
+
+    cmd = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-i", str(src),
+        "-i", str(seg_up),
+        "-filter_complex", filter_complex,
+        "-map", "[vout]",
+        "-map", "0:a:0?",
+    ]
+    if codec == "hevc":
+        cmd += [
+            "-c:v", "libx265", "-preset", "superfast", "-crf", str(crf),
+            "-tag:v", "hvc1",
+            "-x265-params", f"log-level=error:pools={threads}:vbv-maxrate={maxrate_kbps}:vbv-bufsize={maxrate_kbps * 2}",
+        ]
+    else:
+        cmd += [
+            "-c:v", "libx264", "-preset", "superfast", "-crf", str(crf),
+            "-maxrate", f"{maxrate_kbps}k", "-bufsize", f"{maxrate_kbps * 2}k",
+            "-threads", str(threads),
+        ]
+    if audio_codec.lower() == "aac":
+        cmd += ["-c:a", "copy"]
+    else:
+        cmd += ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
+    cmd += ["-movflags", "+faststart", str(dst_tmp)]
+
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=600.0, check=False)
+    if res.returncode != 0 or not dst_tmp.is_file() or dst_tmp.stat().st_size < 1024:
+        dst_tmp.unlink(missing_ok=True)
+        detail = (res.stderr or "").strip()[-280:]
+        raise RuntimeError(f"Falha ao mesclar trecho no vídeo: {detail or f'código {res.returncode}'}")
+
+
+def _extract_segment_input(src: Path, seg_start: float, seg_end: float, dst_clip: Path) -> Path:
+    dst_clip.parent.mkdir(parents=True, exist_ok=True)
+    clip_dur = max(0.5, seg_end - seg_start)
+    cmd = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-ss", f"{seg_start:.3f}", "-i", str(src), "-t", f"{clip_dur:.3f}",
+        "-map", "0:v:0", "-an",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(dst_clip),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=120.0, check=False)
+    if res.returncode != 0 or not dst_clip.is_file() or dst_clip.stat().st_size < 500:
+        dst_clip.unlink(missing_ok=True)
+        detail = (res.stderr or "").strip()[-240:]
+        raise RuntimeError(f"Falha ao extrair trecho A→B: {detail or f'código {res.returncode}'}")
+    return dst_clip
+
+
 def enqueue_job(
     source_path: Path,
     target: str = "1080p",
@@ -2194,6 +2296,10 @@ def enqueue_job(
     is_vault: bool = False,
     vault_rel_path: str = "",
     execution_target: str = "auto",
+    ai_model: str = "auto",
+    segment_start: Optional[float] = None,
+    segment_end: Optional[float] = None,
+    segment_mode: str = "merged",
 ) -> Dict[str, Any]:
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise HTTPException(status_code=500, detail="ffmpeg/ffprobe não está instalado no servidor.")
@@ -2210,12 +2316,25 @@ def enqueue_job(
     codec = (codec or "h264").lower()
     output_mode = (output_mode or "alongside").lower()
     execution_target = (execution_target or "auto").lower()
+    ai_model = (ai_model or "auto").strip().lower()
+    segment_mode = "clip" if (segment_mode or "merged").strip().lower() == "clip" else "merged"
     if output_mode not in ("alongside", "subfolder"):
         raise HTTPException(status_code=400, detail="Destino inválido (use alongside ou subfolder).")
     if execution_target not in ("auto", "local", "remote"):
         raise HTTPException(status_code=400, detail="Destino de processamento inválido.")
 
     info = probe_video(src)
+    dur_total = float(info["duration"] or 0.0)
+    seg_s: Optional[float] = None
+    seg_e: Optional[float] = None
+    if segment_start is not None or segment_end is not None:
+        if segment_start is None or segment_end is None:
+            raise HTTPException(status_code=400, detail="Informe início (A) e fim (B) do trecho.")
+        seg_s = max(0.0, min(float(segment_start), dur_total if dur_total > 0 else float(segment_start)))
+        seg_e = max(0.0, min(float(segment_end), dur_total if dur_total > 0 else float(segment_end)))
+        if seg_e - seg_s < 0.5:
+            raise HTTPException(status_code=400, detail="O trecho A→B deve ter pelo menos 0.5 segundo.")
+
     dims = compute_target_dims(info["width"], info["height"], target)
     base_reason = _combo_block_reason(info, dims, target, profile, codec, check_local_ai=False)
     if base_reason:
@@ -2232,22 +2351,40 @@ def enqueue_job(
             )
     enc = _compute_encode_params(codec, profile, target, info["bitrate_kbps"])
 
-    output_path, tmp_path = _build_output_paths(
-        src, target, output_mode, allow_suffix=(origin == "manual")
-    )
+    if seg_s is not None and seg_e is not None:
+        dest_dir = (src.parent / "Upscaled") if output_mode == "subfolder" else src.parent
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        m1, s1 = divmod(int(round(seg_s)), 60)
+        m2, s2 = divmod(int(round(seg_e)), 60)
+        t_tag = f"{m1}m{s1:02d}s-{m2}m{s2:02d}s"
+        res_tag = str(TARGET_SPECS.get(target, {}).get("tag") or "[HD+]").strip("[]")
+        suffix = "Mesclado" if segment_mode == "merged" else "Trecho"
+        base_name = f"{src.stem} [{res_tag} Trecho {t_tag} {suffix}]" if segment_mode == "merged" else f"{src.stem} [{res_tag} {suffix} {t_tag}]"
+        output_path = dest_dir / f"{base_name}.mp4"
+        idx = 2
+        while output_path.exists():
+            output_path = dest_dir / f"{base_name} ({idx}).mp4"
+            idx += 1
+        tmp_path = dest_dir / f".{output_path.stem}{_TEMP_MARKER}{uuid.uuid4().hex[:6]}.mp4"
+    else:
+        output_path, tmp_path = _build_output_paths(
+            src, target, output_mode, allow_suffix=(origin == "manual")
+        )
 
     with _LOCK:
         jobs = _load_jobs_unlocked()
-        for j in jobs:
-            if (
-                j.get("source_path") == str(src)
-                and j.get("target") == target
-                and j.get("status") in ("queued", "running")
-            ):
-                raise HTTPException(
-                    status_code=409,
-                    detail="Este vídeo já está na fila ou sendo processado para essa resolução.",
-                )
+        if seg_s is None:
+            for j in jobs:
+                if (
+                    j.get("source_path") == str(src)
+                    and j.get("target") == target
+                    and j.get("segment_start") is None
+                    and j.get("status") in ("queued", "running")
+                ):
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Este vídeo já está na fila ou sendo processado para essa resolução.",
+                    )
 
         job: Dict[str, Any] = {
             "id": uuid.uuid4().hex[:12],
@@ -2258,6 +2395,10 @@ def enqueue_job(
             "tmp_path": str(tmp_path),
             "target": target,
             "profile": profile,
+            "ai_model": ai_model,
+            "segment_start": round(seg_s, 2) if seg_s is not None else None,
+            "segment_end": round(seg_e, 2) if seg_e is not None else None,
+            "segment_mode": segment_mode if seg_s is not None else "",
             "codec": codec,
             "crf": enc["crf"],
             "maxrate_kbps": enc["maxrate_kbps"],
@@ -2455,6 +2596,18 @@ def _run_job(job: Dict[str, Any]) -> None:
     src_fps = float(job.get("src_fps") or 24.0)
     duration = float(job.get("duration") or 0.0)
     is_ai = profile == "ai"
+    local_ai_model = resolve_ai_model(str(job.get("ai_model") or "auto"), "video", on_remote_worker=False)
+
+    seg_s = job.get("segment_start")
+    seg_e = job.get("segment_end")
+    seg_mode = str(job.get("segment_mode") or "merged")
+    is_segment = seg_s is not None and seg_e is not None
+    is_merged_seg = is_segment and seg_mode == "merged"
+    seg_start_f = float(seg_s) if is_segment else 0.0
+    seg_dur_f = max(0.5, float(seg_e) - float(seg_s)) if is_segment else duration
+    seg_tmp = (dest_dir / f".{output_path.stem}.segup.{job_id}.mp4") if is_merged_seg else tmp_path
+    work_crf = max(14, crf - 3) if is_merged_seg else crf
+    work_audio = "" if is_merged_seg else audio_codec
 
     env = os.environ.copy()
     if is_ai:
@@ -2462,34 +2615,41 @@ def _run_job(job: Dict[str, Any]) -> None:
         env["PYTHONPATH"] = backend_dir + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
         cmd = _build_ai_worker_cmd(
             src,
-            tmp_path,
+            seg_tmp,
             int(job["src_w"]),
             int(job["src_h"]),
             int(job["dst_w"]),
             int(job["dst_h"]),
             src_fps,
-            duration,
+            seg_dur_f,
             codec,
-            crf,
+            work_crf,
             maxrate_kbps,
             int(cfg["threads"]),
-            audio_codec,
+            work_audio,
+            start_sec=seg_start_f,
+            clip_sec=seg_dur_f if is_segment else 0.0,
+            ai_model=local_ai_model,
         )
     else:
         cmd = _build_ffmpeg_dsp_cmd(
             src,
-            tmp_path,
+            seg_tmp,
             int(job["dst_w"]),
             int(job["dst_h"]),
             profile,
             codec,
-            crf,
+            work_crf,
             maxrate_kbps,
             int(cfg["threads"]),
-            audio_codec,
+            work_audio,
+            start_sec=seg_start_f,
+            clip_sec=seg_dur_f if is_segment else 0.0,
         )
 
     _cleanup_tmp(str(tmp_path))
+    if is_merged_seg:
+        _cleanup_tmp(str(seg_tmp))
 
     with _LOCK:
         if job.get("cancel_requested"):
@@ -2654,7 +2814,40 @@ def _run_job(job: Dict[str, Any]) -> None:
             _save_jobs_unlocked()
         return
 
-    if rc == 0 and tmp_path.exists() and tmp_path.stat().st_size > 1024:
+    if rc == 0 and seg_tmp.exists() and seg_tmp.stat().st_size > 1024:
+        if is_merged_seg:
+            with _LOCK:
+                job["progress_pct"] = 92.0
+                job["speed"] = "mesclando"
+                _save_jobs_unlocked()
+            try:
+                _merge_upscaled_segment(
+                    src,
+                    seg_tmp,
+                    tmp_path,
+                    float(seg_s),
+                    float(seg_e),
+                    duration,
+                    int(job["dst_w"]),
+                    int(job["dst_h"]),
+                    codec,
+                    crf,
+                    maxrate_kbps,
+                    int(cfg["threads"]),
+                    audio_codec,
+                )
+            except Exception as exc:
+                _cleanup_tmp(str(seg_tmp))
+                _cleanup_tmp(str(tmp_path))
+                with _LOCK:
+                    job["status"] = "error"
+                    job["error"] = str(exc)[:300]
+                    job["eta_seconds"] = None
+                    job["finished_at"] = time.time()
+                    _save_jobs_unlocked()
+                return
+            finally:
+                _cleanup_tmp(str(seg_tmp))
         try:
             os.replace(str(tmp_path), str(output_path))
         except OSError as exc:
@@ -2679,6 +2872,8 @@ def _run_job(job: Dict[str, Any]) -> None:
             job["finished_at"] = time.time()
             _save_jobs_unlocked()
     else:
+        if is_merged_seg:
+            _cleanup_tmp(str(seg_tmp))
         _cleanup_tmp(str(tmp_path))
         with _LOCK:
             job["status"] = "error"
@@ -2715,6 +2910,24 @@ def _wait_thermal_if_needed() -> None:
 def worker_claim_job(worker: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     wid = str(worker["id"])
     now = time.time()
+
+    # Priority 0: interactive remote image upscaling (fast, zero-trace)
+    with _LOCK:
+        w_chk = next((item for item in _load_workers_unlocked() if item.get("id") == wid), None)
+        if w_chk is None:
+            raise HTTPException(status_code=401, detail="Worker revogado.")
+        if not w_chk.get("enabled", True):
+            return None
+        w_name = str(w_chk.get("name") or "Worker")
+        w_vault = bool(w_chk.get("allow_vault", True))
+        w_ai = bool(w_chk.get("ai_available", False))
+    try:
+        from . import image_upscaler as _img_up
+        img_task = _img_up.claim_remote_image_task(wid, w_name, w_vault, w_ai)
+        if img_task is not None:
+            return img_task
+    except Exception:
+        pass
 
     # Priority 1: queued previews (fast interactive feedback)
     candidate_pv: Optional[Dict[str, Any]] = None
@@ -2806,6 +3019,7 @@ def worker_claim_job(worker: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                         "duration": float(t_live.get("clip_seconds") or 5.0),
                         "target": t_live["target"],
                         "profile": t_live["profile"],
+                        "ai_model": resolve_ai_model(str(t_live.get("ai_model") or "auto"), "video", on_remote_worker=True),
                         "codec": t_live["codec"],
                         "crf": crf,
                         "maxrate_kbps": int(t_live.get("maxrate_kbps") or 4500),
@@ -2813,7 +3027,8 @@ def worker_claim_job(worker: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                         "file_size": int(orig_clip.stat().st_size),
                     }
 
-    # Priority 2: queued full video jobs
+    # Priority 2: queued video jobs (full or A->B segment)
+    cand_seg: Optional[Dict[str, Any]] = None
     with _LOCK:
         w_ref = next((item for item in _load_workers_unlocked() if item.get("id") == wid), None)
         if w_ref is None:
@@ -2836,6 +3051,9 @@ def worker_claim_job(worker: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             src = Path(str(j.get("source_path") or ""))
             if not src.is_file():
                 continue
+            if j.get("segment_start") is not None and j.get("segment_end") is not None:
+                cand_seg = dict(j)
+                break
             j["status"] = "running"
             j["started_at"] = now
             j["worker_heartbeat_at"] = now
@@ -2864,12 +3082,78 @@ def worker_claim_job(worker: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 "duration": float(j.get("duration") or 0.0),
                 "target": j["target"],
                 "profile": j["profile"],
+                "ai_model": resolve_ai_model(str(j.get("ai_model") or "auto"), "video", on_remote_worker=True),
                 "codec": j.get("codec", "h264"),
                 "crf": int(j.get("crf") or 22),
                 "maxrate_kbps": int(j.get("maxrate_kbps") or 4500),
                 "audio_codec": str(j.get("audio_codec") or ""),
                 "file_size": int(src.stat().st_size),
             }
+
+    if cand_seg is not None:
+        jid = cand_seg["id"]
+        seg_dir = UPSCALE_PREVIEW_DIR / f"seg_{jid}"
+        seg_in = seg_dir / "seg_in.mp4"
+        try:
+            _extract_segment_input(
+                Path(str(cand_seg["source_path"])),
+                float(cand_seg["segment_start"]),
+                float(cand_seg["segment_end"]),
+                seg_in,
+            )
+        except Exception as exc:
+            shutil.rmtree(seg_dir, ignore_errors=True)
+            with _LOCK:
+                j_err = next((x for x in _load_jobs_unlocked() if x.get("id") == jid), None)
+                if j_err and j_err.get("status") == "queued":
+                    j_err["status"] = "error"
+                    j_err["error"] = str(exc)[:300]
+                    j_err["finished_at"] = time.time()
+                    _save_jobs_unlocked()
+            return None
+        with _LOCK:
+            w_ref = next((item for item in _load_workers_unlocked() if item.get("id") == wid), None)
+            j_live = next((x for x in _load_jobs_unlocked() if x.get("id") == jid), None)
+            if w_ref and w_ref.get("enabled", True) and j_live and j_live.get("status") == "queued" and not j_live.get("cancel_requested"):
+                seg_dur = max(0.5, float(j_live["segment_end"]) - float(j_live["segment_start"]))
+                is_merged = str(j_live.get("segment_mode") or "merged") == "merged"
+                j_live["status"] = "running"
+                j_live["started_at"] = now
+                j_live["worker_heartbeat_at"] = now
+                j_live["assigned_worker_id"] = wid
+                j_live["assigned_worker_name"] = str(w_ref.get("name") or "Worker")
+                j_live["remote_seg_in"] = str(seg_in)
+                j_live["progress_pct"] = 0.0
+                j_live["fps"] = 0.0
+                j_live["speed"] = ""
+                j_live["eta_seconds"] = None
+                j_live["error"] = None
+                w_ref["busy_job_id"] = jid
+                w_ref["last_seen"] = now
+                _save_jobs_unlocked()
+                _save_workers_unlocked()
+                return {
+                    "kind": "job",
+                    "job_id": jid,
+                    "display_name": f"job-{jid}",
+                    "vault": bool(j_live.get("vault", False)),
+                    "input_ext": ".mp4",
+                    "src_w": int(j_live["src_w"]),
+                    "src_h": int(j_live["src_h"]),
+                    "dst_w": int(j_live["dst_w"]),
+                    "dst_h": int(j_live["dst_h"]),
+                    "fps": float(j_live.get("src_fps") or 24.0),
+                    "duration": seg_dur,
+                    "target": j_live["target"],
+                    "profile": j_live["profile"],
+                    "ai_model": resolve_ai_model(str(j_live.get("ai_model") or "auto"), "video", on_remote_worker=True),
+                    "codec": j_live.get("codec", "h264"),
+                    "crf": max(14, int(j_live.get("crf") or 22) - 3) if is_merged else int(j_live.get("crf") or 22),
+                    "maxrate_kbps": int(j_live.get("maxrate_kbps") or 4500),
+                    "audio_codec": "" if is_merged else "",
+                    "file_size": int(seg_in.stat().st_size),
+                }
+        shutil.rmtree(seg_dir, ignore_errors=True)
     return None
 
 
@@ -3011,6 +3295,10 @@ def worker_get_job_input(worker_id: str, job_id: str) -> Tuple[Path, bool]:
                 continue
             if j.get("assigned_worker_id") != worker_id or j.get("status") != "running":
                 raise HTTPException(status_code=403, detail="Este job não pertence a este worker.")
+            seg_in = str(j.get("remote_seg_in") or "")
+            if seg_in and Path(seg_in).is_file():
+                j["worker_heartbeat_at"] = time.time()
+                return Path(seg_in), bool(j.get("vault", False))
             src = Path(str(j.get("source_path") or ""))
             is_v = bool(j.get("vault", False))
             _check_source_allowed(src, is_v)
@@ -3091,6 +3379,72 @@ def worker_complete_job_from_tmp(worker_id: str, job_id: str) -> Dict[str, Any]:
         if not tmp_path.is_file() or tmp_path.stat().st_size <= 1024:
             _cleanup_tmp(str(tmp_path))
             raise HTTPException(status_code=400, detail="Arquivo enviado está vazio ou incompleto.")
+        seg_in_str = str(job.pop("remote_seg_in", "") or "")
+        if seg_in_str:
+            shutil.rmtree(Path(seg_in_str).parent, ignore_errors=True)
+        seg_s = job.get("segment_start")
+        seg_e = job.get("segment_end")
+        is_merged_seg = (
+            seg_s is not None and seg_e is not None and str(job.get("segment_mode") or "merged") == "merged"
+        )
+        if is_merged_seg:
+            seg_up_tmp = output_path.parent / f".{output_path.stem}.segup.{job_id}.mp4"
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(str(tmp_path), str(seg_up_tmp))
+            job["progress_pct"] = 93.0
+            job["speed"] = "mesclando"
+            job["worker_heartbeat_at"] = time.time()
+            _clear_worker_busy_unlocked(worker_id, job_id)
+            _save_jobs_unlocked()
+            job_snap = dict(job)
+            cfg_snap = dict(cfg)
+
+            def _bg_merge() -> None:
+                try:
+                    _merge_upscaled_segment(
+                        src,
+                        seg_up_tmp,
+                        tmp_path,
+                        float(seg_s),
+                        float(seg_e),
+                        float(job_snap.get("duration") or 0.0),
+                        int(job_snap["dst_w"]),
+                        int(job_snap["dst_h"]),
+                        str(job_snap.get("codec") or "h264"),
+                        int(job_snap.get("crf") or 22),
+                        int(job_snap.get("maxrate_kbps") or 4500),
+                        int(cfg_snap.get("threads", 4)),
+                        str(job_snap.get("audio_codec") or ""),
+                    )
+                    os.replace(str(tmp_path), str(output_path))
+                    subs_c = _copy_sidecar_subtitles(src, output_path) if cfg_snap.get("copy_subtitles", True) else 0
+                    with _LOCK:
+                        j2 = next((x for x in _load_jobs_unlocked() if x.get("id") == job_id), None)
+                        if j2:
+                            j2["status"] = "done"
+                            j2["progress_pct"] = 100.0
+                            j2["eta_seconds"] = 0
+                            j2["speed"] = ""
+                            j2["subtitles_copied"] = subs_c
+                            j2["error"] = None
+                            j2["finished_at"] = time.time()
+                            _save_jobs_unlocked()
+                except Exception as exc:
+                    _cleanup_tmp(str(tmp_path))
+                    with _LOCK:
+                        j2 = next((x for x in _load_jobs_unlocked() if x.get("id") == job_id), None)
+                        if j2:
+                            j2["status"] = "error"
+                            j2["error"] = str(exc)[:300]
+                            j2["eta_seconds"] = None
+                            j2["finished_at"] = time.time()
+                            _save_jobs_unlocked()
+                finally:
+                    _cleanup_tmp(str(seg_up_tmp))
+
+            threading.Thread(target=_bg_merge, daemon=True).start()
+            return {"ok": True, "job_id": job_id, "merging": True}
+
         output_path.parent.mkdir(parents=True, exist_ok=True)
         os.replace(str(tmp_path), str(output_path))
         subs_copied = 0
@@ -3115,6 +3469,9 @@ def worker_fail_job(worker_id: str, job_id: str, error: str, cancelled: bool = F
         if job.get("assigned_worker_id") != worker_id:
             raise HTTPException(status_code=403, detail="Este job não pertence a este worker.")
         _cleanup_tmp(job.get("tmp_path"))
+        seg_in_str = str(job.pop("remote_seg_in", "") or "")
+        if seg_in_str:
+            shutil.rmtree(Path(seg_in_str).parent, ignore_errors=True)
         job["status"] = "cancelled" if (cancelled or job.get("cancel_requested")) else "error"
         job["error"] = None if job["status"] == "cancelled" else (error.strip()[:400] or "Falha no Worker externo.")
         job["eta_seconds"] = None

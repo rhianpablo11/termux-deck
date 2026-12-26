@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -13,15 +14,19 @@ from fastapi import HTTPException
 from PIL import Image, ImageFilter, ImageOps
 
 from . import upscaler
+from .ai_models import AI_MODELS, ensure_ai_model, public_models_catalog, resolve_ai_model
 from .config import DECK_DIR, load_json, save_json_atomic
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 IMAGE_PREVIEW_DIR = (DECK_DIR / "cache" / "image_upscale_previews").resolve()
-AI_MODEL_DIR = DECK_DIR / "models" / "upscaler"
+REMOTE_IMAGE_DIR = (DECK_DIR / "cache" / "remote_images").resolve()
 MAX_OUT_DIM = 8192
 _PREVIEW_TTL_SEC = 1800
 _MAX_PREVIEWS = 12
 _SAFE_ID_RE = re.compile(r"^[a-f0-9]{12}$")
+
+_REMOTE_IMG_LOCK = threading.Lock()
+_REMOTE_IMAGE_TASKS: Dict[str, Dict[str, Any]] = {}
 
 _FORMAT_EXT = {
     "jpg": ".jpg",
@@ -128,19 +133,40 @@ def probe_image(src: Path) -> Dict[str, Any]:
         "file_size": int(file_size),
         "has_alpha": bool(has_alpha),
         "format": fmt,
+        "exif_ori": int(exif_ori),
     }
 
 
-def _estimate_image_seconds(in_w: int, in_h: int, scale: int, profile: str) -> int:
+def _estimate_image_seconds(in_w: int, in_h: int, scale: int, profile: str, ai_model: str = "general_v3") -> int:
     in_px = float(in_w * in_h)
     dst_px = in_px * float(scale * scale)
     if profile == "fast":
         return max(1, int(round(dst_px / 15_000_000.0)))
     if profile == "photo":
         return max(1, int(round(dst_px / 6_000_000.0)))
-    # AI (NCNN Vulkan / CPU NEON)
-    mult = 2.6 if scale == 4 else 1.0
-    return max(2, int(round((in_px / 90_000.0) * mult + 1.5)))
+    spec = AI_MODELS.get(ai_model, AI_MODELS["general_v3"])
+    l_mult = float(spec.get("local_mult", 0.56))
+    passes = 1 if int(spec.get("scale", 4)) >= scale else 2
+    base_pxs = 88_900.0 * l_mult
+    return max(2, int(round((in_px / max(1000.0, base_pxs)) * passes + 2.0)))
+
+
+def _estimate_remote_image_seconds(
+    in_w: int, in_h: int, scale: int, profile: str, worker: Optional[Dict[str, Any]], ai_model: str = "high_fidelity"
+) -> Optional[int]:
+    if not worker:
+        return None
+    if profile != "ai":
+        return 2
+    ai_in_pxs = float(worker.get("ai_in_pxs") or 0.0)
+    if ai_in_pxs <= 0:
+        ai_in_pxs = 320_000.0
+    spec = AI_MODELS.get(ai_model, AI_MODELS["high_fidelity"])
+    r_mult = float(spec.get("remote_mult", 0.06))
+    in_px = float(in_w * in_h)
+    passes = 1 if int(spec.get("scale", 4)) >= scale else 2
+    load_overhead = 7.0 if ai_model == "high_fidelity" else 2.5
+    return max(2, int(round((in_px / max(5000.0, ai_in_pxs * r_mult)) * passes + load_overhead)))
 
 
 def estimate_image(src: Path, is_vault: bool = False) -> Dict[str, Any]:
@@ -151,6 +177,9 @@ def estimate_image(src: Path, is_vault: bool = False) -> Dict[str, Any]:
     info = probe_image(resolved)
     ai = upscaler.ai_info()
     ai_ok = bool(ai["available"])
+    online_workers = upscaler.list_online_workers(is_vault=None, only_enabled=False)
+    best_dsp_worker = upscaler._best_online_worker(require_ai=False, is_vault=is_vault)
+    best_ai_worker = upscaler._best_online_worker(require_ai=True, is_vault=is_vault)
 
     scales: Dict[str, Any] = {}
     for scale in (2, 4):
@@ -163,12 +192,21 @@ def estimate_image(src: Path, is_vault: bool = False) -> Dict[str, Any]:
         )
         profiles: Dict[str, Any] = {}
         for prof in ("ai", "photo", "fast"):
-            blocked = dim_blocked
-            if prof == "ai" and not ai_ok and not blocked:
-                blocked = "IA Neural (NCNN/Real-ESRGAN) não está instalada neste servidor."
+            local_blocked = dim_blocked
+            if prof == "ai" and not ai_ok and not local_blocked:
+                local_blocked = "IA Neural (NCNN/Real-ESRGAN) não está instalada neste servidor."
+            w_pick = best_ai_worker if prof == "ai" else best_dsp_worker
+            remote_blocked = dim_blocked
+            if not remote_blocked and not w_pick:
+                remote_blocked = "Nenhum Worker PC compatível online."
+            local_model = resolve_ai_model("auto", "image", on_remote_worker=False)
+            remote_model = resolve_ai_model("auto", "image", on_remote_worker=True)
             profiles[prof] = {
-                "seconds": _estimate_image_seconds(info["width"], info["height"], scale, prof) if not blocked else 0,
-                "blocked": blocked,
+                "seconds": _estimate_image_seconds(info["width"], info["height"], scale, prof, local_model) if not local_blocked else 0,
+                "blocked": local_blocked,
+                "remote_seconds": _estimate_remote_image_seconds(info["width"], info["height"], scale, prof, w_pick, remote_model) if not remote_blocked else None,
+                "remote_blocked": remote_blocked,
+                "remote_worker_name": str(w_pick.get("name") or "") if w_pick else "",
             }
         scales[str(scale)] = {
             "dst_w": dst_w,
@@ -187,6 +225,8 @@ def estimate_image(src: Path, is_vault: bool = False) -> Dict[str, Any]:
         "format": info["format"],
         "ai_available": ai_ok,
         "ai_device": str(ai.get("device") or ""),
+        "online_workers": online_workers,
+        "models": public_models_catalog("image"),
         "scales": scales,
     }
 
@@ -230,7 +270,9 @@ def _upscale_image_dsp(src: Path, dst: Path, scale: int, profile: str, fmt: str)
     return f"{orig_w}×{orig_h}", f"{dst_w}×{dst_h}"
 
 
-def _run_ai_subprocess(src: Path, dst: Path, scale: int, fmt: str, threads: int = 4) -> None:
+def _run_ai_subprocess(
+    src: Path, dst: Path, scale: int, fmt: str, threads: int = 4, ai_model: str = "general_v3"
+) -> None:
     backend_dir = str(Path(__file__).resolve().parent.parent)
     env = os.environ.copy()
     env["PYTHONPATH"] = backend_dir + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
@@ -250,13 +292,15 @@ def _run_ai_subprocess(src: Path, dst: Path, scale: int, fmt: str, threads: int 
         str(max(1, min(6, threads))),
         "--tile",
         "256",
+        "--model",
+        ai_model,
     ]
     with upscaler._GPU_LOCK:
         res = subprocess.run(
             cmd,
             capture_output=True,
             text=True,
-            timeout=120.0,
+            timeout=180.0,
             env=env,
             check=False,
         )
@@ -264,6 +308,177 @@ def _run_ai_subprocess(src: Path, dst: Path, scale: int, fmt: str, threads: int 
         msg = (res.stdout or "").strip() or (res.stderr or "").strip()
         msg = msg[-260:] if msg else f"Código de saída {res.returncode}"
         raise HTTPException(status_code=500, detail=f"Falha na IA ao ampliar imagem: {msg}")
+
+
+# ---- Remote PC Worker Image Queue (zero-trace, Priority 0) ----
+
+def claim_remote_image_task(
+    worker_id: str, worker_name: str, allow_vault: bool, has_ai: bool
+) -> Optional[Dict[str, Any]]:
+    with _REMOTE_IMG_LOCK:
+        candidates = sorted(
+            [t for t in _REMOTE_IMAGE_TASKS.values() if t["status"] == "queued"],
+            key=lambda x: x["created_at"],
+        )
+        for t in candidates:
+            if t["vault"] and not allow_vault:
+                continue
+            if t["profile"] == "ai" and not has_ai:
+                continue
+            src = Path(t["source_path"])
+            if not src.is_file():
+                t["status"] = "error"
+                t["error"] = "Imagem de origem não encontrada."
+                t["event"].set()
+                continue
+            t["status"] = "running"
+            t["assigned_worker_id"] = worker_id
+            t["assigned_worker_name"] = worker_name
+            t["started_at"] = time.time()
+            return {
+                "kind": "image",
+                "job_id": t["id"],
+                "display_name": f"image-{t['id']}",
+                "vault": bool(t["vault"]),
+                "input_ext": src.suffix.lower() or ".png",
+                "scale": int(t["scale"]),
+                "profile": str(t["profile"]),
+                "ai_model": str(t["ai_model"]),
+                "fmt": str(t["fmt"]),
+                "exif_ori": int(t["exif_ori"]),
+                "file_size": int(src.stat().st_size),
+            }
+    return None
+
+
+def worker_get_image_input(worker_id: str, task_id: str) -> Path:
+    with _REMOTE_IMG_LOCK:
+        t = _REMOTE_IMAGE_TASKS.get(task_id)
+        if not t:
+            raise HTTPException(status_code=404, detail="Tarefa de imagem não encontrada.")
+        if t.get("assigned_worker_id") != worker_id or t.get("status") != "running":
+            raise HTTPException(status_code=403, detail="Esta imagem não pertence a este worker.")
+        src = Path(str(t["source_path"]))
+    upscaler._check_source_allowed(src, bool(t["vault"]))
+    if not src.is_file():
+        raise HTTPException(status_code=404, detail="Imagem de origem não encontrada.")
+    return src
+
+
+def worker_prepare_image_upload(worker_id: str, task_id: str) -> Tuple[Path, int]:
+    with _REMOTE_IMG_LOCK:
+        t = _REMOTE_IMAGE_TASKS.get(task_id)
+        if not t:
+            raise HTTPException(status_code=404, detail="Tarefa de imagem não encontrada.")
+        if t.get("assigned_worker_id") != worker_id or t.get("status") != "running":
+            raise HTTPException(status_code=403, detail="Esta imagem não pertence a este worker.")
+        tmp_up = Path(str(t["tmp_up"]))
+        tmp_up.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            free_bytes = shutil.disk_usage(str(tmp_up.parent)).free
+        except OSError:
+            free_bytes = 256 * 1024 * 1024
+        return tmp_up, free_bytes
+
+
+def worker_complete_image_upload(worker_id: str, task_id: str) -> Dict[str, Any]:
+    with _REMOTE_IMG_LOCK:
+        t = _REMOTE_IMAGE_TASKS.get(task_id)
+        if not t:
+            raise HTTPException(status_code=404, detail="Tarefa de imagem não encontrada.")
+        if t.get("assigned_worker_id") != worker_id or t.get("status") != "running":
+            raise HTTPException(status_code=403, detail="Esta imagem não pertence a este worker.")
+        tmp_up = Path(str(t["tmp_up"]))
+        if not tmp_up.is_file() or tmp_up.stat().st_size < 100:
+            tmp_up.unlink(missing_ok=True)
+            t["status"] = "error"
+            t["error"] = "Imagem enviada está vazia."
+            t["event"].set()
+            raise HTTPException(status_code=400, detail="Imagem enviada está vazia.")
+        t["status"] = "done"
+        t["event"].set()
+    return {"ok": True, "task_id": task_id}
+
+
+def worker_fail_image(worker_id: str, task_id: str, error: str) -> Dict[str, Any]:
+    with _REMOTE_IMG_LOCK:
+        t = _REMOTE_IMAGE_TASKS.get(task_id)
+        if not t:
+            raise HTTPException(status_code=404, detail="Tarefa de imagem não encontrada.")
+        if t.get("assigned_worker_id") != worker_id:
+            raise HTTPException(status_code=403, detail="Esta imagem não pertence a este worker.")
+        tmp_up = Path(str(t["tmp_up"]))
+        tmp_up.unlink(missing_ok=True)
+        t["status"] = "error"
+        t["error"] = (error or "Falha no Worker externo.").strip()[:300]
+        t["event"].set()
+    return {"ok": True, "status": "error"}
+
+
+def _run_image_on_remote_worker(
+    src: Path,
+    dst: Path,
+    scale: int,
+    profile: str,
+    ai_model: str,
+    out_fmt: str,
+    exif_ori: int,
+    is_vault: bool,
+    timeout: float = 120.0,
+) -> str:
+    REMOTE_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(REMOTE_IMAGE_DIR, 0o700)
+    except OSError:
+        pass
+    tid = uuid.uuid4().hex[:12]
+    tmp_up = REMOTE_IMAGE_DIR / f"{tid}.out.{out_fmt}"
+    evt = threading.Event()
+    task: Dict[str, Any] = {
+        "id": tid,
+        "source_path": str(src),
+        "vault": bool(is_vault),
+        "scale": int(scale),
+        "profile": str(profile),
+        "ai_model": str(ai_model),
+        "fmt": str(out_fmt),
+        "exif_ori": int(exif_ori),
+        "tmp_up": str(tmp_up),
+        "status": "queued",
+        "assigned_worker_id": None,
+        "assigned_worker_name": "",
+        "error": None,
+        "created_at": time.time(),
+        "event": evt,
+    }
+    with _REMOTE_IMG_LOCK:
+        _REMOTE_IMAGE_TASKS[tid] = task
+    try:
+        signaled = evt.wait(timeout=timeout)
+        with _REMOTE_IMG_LOCK:
+            st = task["status"]
+            err = task["error"]
+            w_name = str(task.get("assigned_worker_name") or "Worker PC")
+        if not signaled:
+            raise HTTPException(
+                status_code=504,
+                detail="Tempo esgotado aguardando o Worker PC processar a imagem.",
+            )
+        if st != "done" or not tmp_up.is_file():
+            raise HTTPException(
+                status_code=500,
+                detail=f"Worker PC falhou na imagem: {err or 'erro desconhecido'}",
+            )
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(str(tmp_up), str(dst))
+        return w_name
+    finally:
+        with _REMOTE_IMG_LOCK:
+            _REMOTE_IMAGE_TASKS.pop(tid, None)
+        try:
+            tmp_up.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _cleanup_old_previews() -> None:
@@ -299,6 +514,8 @@ def _public_preview(meta: Dict[str, Any]) -> Dict[str, Any]:
         "vault_rel_path": str(meta.get("vault_rel_path") or "") if is_v else "",
         "scale": int(meta.get("scale") or 2),
         "profile": str(meta.get("profile") or "ai"),
+        "ai_model": str(meta.get("ai_model") or "auto"),
+        "worker_name": str(meta.get("worker_name") or ""),
         "fmt": str(meta.get("fmt") or "same"),
         "orig_res": str(meta.get("orig_res") or ""),
         "dst_res": str(meta.get("dst_res") or ""),
@@ -312,14 +529,21 @@ def _public_preview(meta: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _validate_image_request(
-    src: Path, scale: int, profile: str, is_vault: bool
-) -> Dict[str, Any]:
+    src: Path,
+    scale: int,
+    profile: str,
+    is_vault: bool,
+    execution_target: str = "auto",
+) -> Tuple[Dict[str, Any], bool]:
     if src.suffix.lower() not in IMAGE_EXTENSIONS:
         raise HTTPException(status_code=400, detail="Formato de imagem não suportado.")
     if scale not in (2, 4):
         raise HTTPException(status_code=400, detail="Escala deve ser 2 ou 4.")
     if profile not in IMAGE_PROFILES:
         raise HTTPException(status_code=400, detail="Perfil deve ser 'ai', 'photo' ou 'fast'.")
+    exec_t = (execution_target or "auto").strip().lower()
+    if exec_t not in ("auto", "local", "remote"):
+        raise HTTPException(status_code=400, detail="Destino de processamento inválido.")
     upscaler._check_source_allowed(src, is_vault)
     info = probe_image(src)
     dst_w, dst_h = info["width"] * scale, info["height"] * scale
@@ -328,12 +552,22 @@ def _validate_image_request(
             status_code=400,
             detail=f"Saída ({dst_w}×{dst_h}) ultrapassa o limite seguro de {MAX_OUT_DIM}px.",
         )
+    has_remote = upscaler._best_online_worker(require_ai=(profile == "ai"), is_vault=is_vault) is not None
+    if exec_t == "remote":
+        if not has_remote:
+            raise HTTPException(
+                status_code=400,
+                detail="Nenhum Worker PC compatível está online no momento.",
+            )
+        return info, True
+    if exec_t == "auto" and has_remote:
+        return info, True
     if profile == "ai" and not upscaler.ai_info()["available"]:
         raise HTTPException(
             status_code=400,
             detail="IA Neural (NCNN/Real-ESRGAN) não está instalada neste servidor.",
         )
-    return info
+    return info, False
 
 
 def create_image_preview(
@@ -341,13 +575,16 @@ def create_image_preview(
     scale: int = 2,
     profile: str = "ai",
     fmt: str = "same",
+    ai_model: str = "auto",
+    execution_target: str = "auto",
     is_vault: bool = False,
     vault_rel_path: str = "",
 ) -> Dict[str, Any]:
     src = source_path.resolve()
     profile = (profile or "ai").strip().lower()
     fmt = (fmt or "same").strip().lower()
-    info = _validate_image_request(src, int(scale), profile, is_vault)
+    info, use_remote = _validate_image_request(src, int(scale), profile, is_vault, execution_target)
+    resolved_model = resolve_ai_model(ai_model, "image", on_remote_worker=use_remote)
 
     _cleanup_old_previews()
     IMAGE_PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
@@ -372,14 +609,23 @@ def create_image_preview(
     up_file = pdir / f"up{out_ext}"
 
     t0 = time.monotonic()
+    worker_name = ""
     try:
         with Image.open(str(src)) as raw:
             norm = ImageOps.exif_transpose(raw)
             _save_pil_atomic(norm, orig_file, orig_fmt)
 
         cfg = upscaler.load_config()
-        if profile == "ai":
-            _run_ai_subprocess(src, up_file, int(scale), out_fmt, threads=int(cfg.get("threads", 4)))
+        if use_remote:
+            worker_name = _run_image_on_remote_worker(
+                src, up_file, int(scale), profile, resolved_model, out_fmt, int(info.get("exif_ori", 1)), is_vault
+            )
+            orig_res = f"{info['width']}×{info['height']}"
+            dst_res = f"{info['width'] * int(scale)}×{info['height'] * int(scale)}"
+        elif profile == "ai":
+            _run_ai_subprocess(
+                src, up_file, int(scale), out_fmt, threads=int(cfg.get("threads", 4)), ai_model=resolved_model
+            )
             orig_res = f"{info['width']}×{info['height']}"
             dst_res = f"{info['width'] * int(scale)}×{info['height'] * int(scale)}"
         else:
@@ -394,6 +640,9 @@ def create_image_preview(
             "vault_rel_path": vault_rel_path if is_vault else "",
             "scale": int(scale),
             "profile": profile,
+            "ai_model": resolved_model,
+            "execution_target": execution_target,
+            "worker_name": worker_name,
             "fmt": fmt,
             "orig_res": orig_res,
             "dst_res": dst_res,
@@ -472,6 +721,8 @@ def apply_image_upscale(
     fmt: str = "same",
     output_mode: str = "alongside",
     preview_id: Optional[str] = None,
+    ai_model: str = "auto",
+    execution_target: str = "auto",
     is_vault: bool = False,
 ) -> Dict[str, Any]:
     src = source_path.resolve()
@@ -480,7 +731,8 @@ def apply_image_upscale(
     output_mode = (output_mode or "alongside").strip().lower()
     if output_mode not in ("alongside", "subfolder"):
         raise HTTPException(status_code=400, detail="Destino inválido.")
-    info = _validate_image_request(src, int(scale), profile, is_vault)
+    info, use_remote = _validate_image_request(src, int(scale), profile, is_vault, execution_target)
+    resolved_model = resolve_ai_model(ai_model, "image", on_remote_worker=use_remote)
 
     out_ext = _resolve_out_ext(src, fmt)
     out_fmt = _fmt_from_ext(out_ext)
@@ -504,12 +756,14 @@ def apply_image_upscale(
             if mf.is_file():
                 meta = load_json(mf, {})
                 cand = IMAGE_PREVIEW_DIR / preview_id / f"up{meta.get('up_ext', out_ext)}"
+                model_ok = (ai_model or "auto").lower() == "auto" or str(meta.get("ai_model") or "") == resolved_model
                 if (
                     cand.is_file()
                     and str(meta.get("source_path")) == str(src)
                     and int(meta.get("scale") or 0) == int(scale)
                     and str(meta.get("profile") or "") == profile
                     and str(meta.get("fmt") or "") == fmt
+                    and model_ok
                     and bool(meta.get("vault", False)) == bool(is_vault)
                 ):
                     shutil.copy2(str(cand), str(tmp_path))
@@ -517,8 +771,14 @@ def apply_image_upscale(
                     reused = True
 
         if not reused:
-            if profile == "ai":
-                _run_ai_subprocess(src, tmp_path, int(scale), out_fmt, threads=int(cfg.get("threads", 4)))
+            if use_remote:
+                _run_image_on_remote_worker(
+                    src, tmp_path, int(scale), profile, resolved_model, out_fmt, int(info.get("exif_ori", 1)), is_vault
+                )
+            elif profile == "ai":
+                _run_ai_subprocess(
+                    src, tmp_path, int(scale), out_fmt, threads=int(cfg.get("threads", 4)), ai_model=resolved_model
+                )
             else:
                 _upscale_image_dsp(src, tmp_path, int(scale), profile, out_fmt)
             os.replace(str(tmp_path), str(output_path))
@@ -602,12 +862,15 @@ def _cli_main() -> int:
     ap.add_argument("--fmt", choices=("jpg", "png", "webp"), default="png")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--tile", type=int, default=256)
+    ap.add_argument("--model", default="general_v3")
     args = ap.parse_args()
 
-    param_path, bin_path, model_scale = _pick_ai_model(args.scale)
-    if not param_path.is_file() or not bin_path.is_file():
-        print("Modelo NCNN ausente em models/upscaler/.", file=sys.stderr)
+    try:
+        param_path, bin_path, model_scale = ensure_ai_model(args.model)
+    except Exception as exc:
+        print(f"Modelo NCNN ausente: {exc}", file=sys.stderr)
         return 2
+    eff_tile = min(args.tile, 160) if model_scale == 4 else args.tile
 
     use_vk = False
     try:
@@ -643,10 +906,10 @@ def _cli_main() -> int:
             rgb = im.convert("RGB")
 
     bgr = np.ascontiguousarray(np.array(rgb, dtype=np.uint8)[:, :, ::-1])
-    passes = 1 if (model_scale == args.scale) else 2
+    passes = 1 if (model_scale >= args.scale) else 2
     cur = bgr
     for _ in range(passes):
-        cur = _upscale_array_tiled(net, cur, model_scale, args.tile, 8, ncnn, np)
+        cur = _upscale_array_tiled(net, cur, model_scale, eff_tile, 8, ncnn, np)
 
     out_rgb = cur[:, :, ::-1]
     out_img = Image.fromarray(out_rgb)

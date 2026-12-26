@@ -479,8 +479,20 @@ export interface UpscaleWorkerCreateResult {
   token: string;
 }
 
+export type UpscaleAiModel = 'auto' | 'lsdir_compact' | 'general_v3' | 'high_fidelity' | 'anime_fast';
+export type UpscaleSegmentMode = 'merged' | 'clip';
 export type ImageUpscaleProfile = 'ai' | 'photo' | 'fast';
 export type ImageUpscaleFormat = 'same' | 'jpg' | 'png' | 'webp';
+
+export interface UpscaleAiModelInfo {
+  key: UpscaleAiModel;
+  label: string;
+  desc: string;
+  scale: number;
+  size_mb: number;
+  images_only: boolean;
+  downloaded: boolean;
+}
 
 export interface ImageUpscaleEstimate {
   width: number;
@@ -491,6 +503,8 @@ export interface ImageUpscaleEstimate {
   format: string;
   ai_available: boolean;
   ai_device: string;
+  online_workers?: UpscaleWorkerItem[];
+  models?: UpscaleAiModelInfo[];
   scales: Record<
     '2' | '4',
     {
@@ -500,7 +514,13 @@ export interface ImageUpscaleEstimate {
       blocked: string | null;
       profiles: Record<
         ImageUpscaleProfile,
-        { seconds: number; blocked: string | null }
+        {
+          seconds: number;
+          blocked: string | null;
+          remote_seconds?: number | null;
+          remote_blocked?: string | null;
+          remote_worker_name?: string;
+        }
       >;
     }
   >;
@@ -514,6 +534,8 @@ export interface ImageUpscalePreview {
   vault_rel_path: string;
   scale: 2 | 4;
   profile: ImageUpscaleProfile;
+  ai_model?: UpscaleAiModel;
+  worker_name?: string;
   fmt: ImageUpscaleFormat;
   orig_res: string;
   dst_res: string;
@@ -540,6 +562,10 @@ export interface UpscaleWatchFolder {
   path: string;
   target: UpscaleTarget;
   profile: UpscaleProfile;
+  ai_model?: UpscaleAiModel;
+  segment_start?: number | null;
+  segment_end?: number | null;
+  segment_mode?: UpscaleSegmentMode | '';
   codec?: UpscaleCodec;
   recursive: boolean;
   enabled: boolean;
@@ -563,6 +589,10 @@ export interface UpscaleJob {
   output_name: string;
   target: UpscaleTarget;
   profile: UpscaleProfile;
+  ai_model?: UpscaleAiModel;
+  segment_start?: number | null;
+  segment_end?: number | null;
+  segment_mode?: UpscaleSegmentMode | '';
   codec?: UpscaleCodec;
   output_mode: UpscaleOutputMode;
   execution_target?: UpscaleExecutionTarget;
@@ -649,6 +679,7 @@ export interface UpscalePreviewStatus {
   maxrate_kbps: number;
   codec: UpscaleCodec;
   profile: UpscaleProfile;
+  ai_model?: UpscaleAiModel;
   target: UpscaleTarget;
   error: string | null;
   orig_url?: string;

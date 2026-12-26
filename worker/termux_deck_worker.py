@@ -30,6 +30,87 @@ from typing import Any, Dict, List, Optional, Tuple
 MODEL_URL = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip"
 MODEL_BASE = "realesr-animevideov3-x2"
 
+AI_MODELS: Dict[str, Dict[str, Any]] = {
+    "lsdir_compact": {
+        "base": "4xLSDIRCompactC3",
+        "scale": 4,
+        "tile": 160,
+        "url_base": "https://raw.githubusercontent.com/upscayl/custom-models/main/models/4xLSDIRCompactC3",
+    },
+    "general_v3": {
+        "base": "RealESRGAN_General_x4_v3",
+        "scale": 4,
+        "tile": 160,
+        "url_base": "https://raw.githubusercontent.com/upscayl/custom-models/main/models/RealESRGAN_General_x4_v3",
+    },
+    "high_fidelity": {
+        "base": "high-fidelity-4x",
+        "scale": 4,
+        "tile": 160,
+        "url_base": "https://raw.githubusercontent.com/upscayl/upscayl/main/resources/models/high-fidelity-4x",
+    },
+    "anime_fast": {
+        "base": "realesr-animevideov3-x2",
+        "scale": 2,
+        "tile": 200,
+        "url_base": "",
+    },
+}
+_MODEL_DL_LOCK = threading.Lock()
+
+
+def _download_atomic_url(url: str, dst: Path, timeout: float = 120.0) -> None:
+    tmp = dst.with_name(f".{dst.name}.tmp")
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "termux-deck-worker/1.5"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp, open(str(tmp), "wb") as out:
+            while True:
+                chunk = resp.read(64 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+        if not tmp.is_file() or tmp.stat().st_size < 128:
+            raise RuntimeError(f"Download vazio: {url}")
+        os.replace(str(tmp), str(dst))
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _ensure_ai_model(model_key: str, model_dir: Path, auto_download: bool = True) -> Tuple[Path, Path, int, str]:
+    key = (model_key or "general_v3").strip().lower()
+    if key not in AI_MODELS:
+        key = "general_v3"
+    spec = AI_MODELS[key]
+    param = model_dir / f"{spec['base']}.param"
+    mbin = model_dir / f"{spec['base']}.bin"
+    if param.is_file() and mbin.is_file() and mbin.stat().st_size > 1024:
+        return param, mbin, int(spec["scale"]), str(spec["base"])
+
+    url_base = str(spec.get("url_base") or "")
+    if url_base and auto_download:
+        with _MODEL_DL_LOCK:
+            model_dir.mkdir(parents=True, exist_ok=True)
+            if not (param.is_file() and mbin.is_file() and mbin.stat().st_size > 1024):
+                try:
+                    _log(f"  Baixando modelo IA '{spec['base']}' para {model_dir}...")
+                    _download_atomic_url(f"{url_base}.param", param, timeout=60.0)
+                    _download_atomic_url(f"{url_base}.bin", mbin, timeout=180.0)
+                    _log(f"  Modelo '{spec['base']}' pronto!")
+                    return param, mbin, int(spec["scale"]), str(spec["base"])
+                except Exception as exc:
+                    _log(f"  Aviso: falha ao baixar '{spec['base']}': {exc}")
+            else:
+                return param, mbin, int(spec["scale"]), str(spec["base"])
+
+    fb_p, fb_b = _ensure_ncnn_model(model_dir, auto_download)
+    if fb_p.is_file() and fb_b.is_file():
+        return fb_p, fb_b, 2, MODEL_BASE
+    raise RuntimeError(f"Modelo NCNN '{spec['base']}' ausente em {model_dir}.")
+
 _STOP_EVENT = threading.Event()
 _ACTIVE_DIR: Optional[Path] = None
 _ACTIVE_PROCS: List[subprocess.Popen] = []
@@ -533,10 +614,10 @@ def _bench_ai_single(param: str, mbin: str, use_vk: bool, gpu_idx: int, threads:
     # Single 160x160 tile avoids 4x tile splitting overhead during startup calibration
     bw, bh = 160, 160
     frame = np.zeros((bh, bw, 3), dtype=np.uint8)
-    _ncnn_upscale_frame(net, frame, max(tile, 160), 8, ncnn, np)
+    _ncnn_upscale_frame(net, frame, max(tile, 160), 8, 2, ncnn, np)
     t0 = time.monotonic()
     for _ in range(4):
-        _ncnn_upscale_frame(net, frame, max(tile, 160), 8, ncnn, np)
+        _ncnn_upscale_frame(net, frame, max(tile, 160), 8, 2, ncnn, np)
     dt = max(0.02, time.monotonic() - t0)
     # Keep net alive until process termination to avoid ncnn Windows Vulkan destructor crash (0xC0000409)
     _NCNN_NET_CACHE[("bench", param, mbin, use_vk, gpu_idx, fp16_vk, threads)] = net
@@ -769,24 +850,28 @@ def _ncnn_infer_tile(net, tile_bgr, ncnn_mod, np_mod):
     return np_mod.clip(arr.transpose(1, 2, 0)[:, :, ::-1] * 255.0 + 0.5, 0, 255).astype(np_mod.uint8)
 
 
-def _ncnn_upscale_frame(net, frame_bgr, tile_size: int, pad: int, ncnn_mod, np_mod):
+def _ncnn_upscale_frame(net, frame_bgr, tile_size: int, pad: int, model_scale: int, ncnn_mod, np_mod):
     h, w = frame_bgr.shape[:2]
-    if w <= tile_size and h <= tile_size:
+    eff_tile = min(tile_size, 160) if model_scale >= 4 else tile_size
+    if w <= eff_tile and h <= eff_tile:
         return _ncnn_infer_tile(net, frame_bgr, ncnn_mod, np_mod)
-    out = np_mod.empty((h * 2, w * 2, 3), dtype=np_mod.uint8)
-    for y in range(0, h, tile_size):
-        for x in range(0, w, tile_size):
+    out = np_mod.empty((h * model_scale, w * model_scale, 3), dtype=np_mod.uint8)
+    for y in range(0, h, eff_tile):
+        for x in range(0, w, eff_tile):
             x0 = max(0, x - pad)
             y0 = max(0, y - pad)
-            x1 = min(w, x + tile_size + pad)
-            y1 = min(h, y + tile_size + pad)
+            x1 = min(w, x + eff_tile + pad)
+            y1 = min(h, y + eff_tile + pad)
             crop = np_mod.ascontiguousarray(frame_bgr[y0:y1, x0:x1])
             sr = _ncnn_infer_tile(net, crop, ncnn_mod, np_mod)
-            px0 = (x - x0) * 2
-            py0 = (y - y0) * 2
-            px1 = px0 + min(tile_size, w - x) * 2
-            py1 = py0 + min(tile_size, h - y) * 2
-            out[y * 2 : y * 2 + (py1 - py0), x * 2 : x * 2 + (px1 - px0)] = sr[py0:py1, px0:px1]
+            px0 = (x - x0) * model_scale
+            py0 = (y - y0) * model_scale
+            px1 = px0 + min(eff_tile, w - x) * model_scale
+            py1 = py0 + min(eff_tile, h - y) * model_scale
+            out[
+                y * model_scale : y * model_scale + (py1 - py0),
+                x * model_scale : x * model_scale + (px1 - px0),
+            ] = sr[py0:py1, px0:px1]
     return out
 
 
@@ -988,18 +1073,29 @@ def _run_dsp_job(
 _NCNN_NET_CACHE: Dict[Tuple[Any, ...], Any] = {}
 
 
-def _get_cached_ncnn_net(ai_info: Dict[str, Any], threads: int, ncnn_mod):
+def _get_cached_ncnn_net(
+    ai_info: Dict[str, Any],
+    threads: int,
+    ncnn_mod,
+    model_key: str = "general_v3",
+    model_dir: Optional[Path] = None,
+    auto_download: bool = True,
+) -> Tuple[Any, int, str]:
     use_vk = bool(ai_info["use_vk"])
     gpu_idx = int(ai_info.get("gpu_idx", -1))
     fp16_vk = bool(ai_info.get("fp16_vk", True))
-    key = (str(ai_info["param"]), str(ai_info["bin"]), use_vk, gpu_idx, fp16_vk, threads)
+    if model_dir is not None:
+        p_path, b_path, model_scale, model_name = _ensure_ai_model(model_key, model_dir, auto_download)
+    else:
+        p_path, b_path, model_scale, model_name = Path(ai_info["param"]), Path(ai_info["bin"]), 2, MODEL_BASE
+    key = (str(p_path), str(b_path), use_vk, gpu_idx, fp16_vk, threads)
     net = _NCNN_NET_CACHE.get(key)
     if net is not None:
-        return net
+        return net, model_scale, model_name
     if use_vk:
-        _log(f"  Carregando modelo Vulkan na GPU [{gpu_idx}] {ai_info.get('gpu_name', '')} (1ª vez pode levar ~10-20s)...")
+        _log(f"  Carregando modelo '{model_name}' ({model_scale}×) na GPU [{gpu_idx}] {ai_info.get('gpu_name', '')} (1ª vez pode levar ~10-20s)...")
     else:
-        _log("  Carregando modelo NCNN na CPU...")
+        _log(f"  Carregando modelo '{model_name}' ({model_scale}×) na CPU...")
     net = ncnn_mod.Net()
     net.opt.use_vulkan_compute = use_vk
     if use_vk and gpu_idx >= 0 and hasattr(net, "set_vulkan_device"):
@@ -1013,10 +1109,104 @@ def _get_cached_ncnn_net(ai_info: Dict[str, Any], threads: int, ncnn_mod):
         net.opt.use_fp16_storage = True
         net.opt.use_fp16_arithmetic = True
     net.opt.num_threads = threads
-    if net.load_param(ai_info["param"]) != 0 or net.load_model(ai_info["bin"]) != 0:
-        raise RuntimeError("Falha ao carregar modelo NCNN.")
+    if net.load_param(str(p_path)) != 0 or net.load_model(str(b_path)) != 0:
+        raise RuntimeError(f"Falha ao carregar modelo NCNN '{model_name}'.")
     _NCNN_NET_CACHE[key] = net
-    return net
+    return net, model_scale, model_name
+
+
+def _apply_exif_cv2(img, exif_ori: int, cv2_mod):
+    if exif_ori == 2:
+        return cv2_mod.flip(img, 1)
+    if exif_ori == 3:
+        return cv2_mod.rotate(img, cv2_mod.ROTATE_180)
+    if exif_ori == 4:
+        return cv2_mod.flip(img, 0)
+    if exif_ori == 5:
+        return cv2_mod.flip(cv2_mod.rotate(img, cv2_mod.ROTATE_90_CLOCKWISE), 1)
+    if exif_ori == 6:
+        return cv2_mod.rotate(img, cv2_mod.ROTATE_90_CLOCKWISE)
+    if exif_ori == 7:
+        return cv2_mod.flip(cv2_mod.rotate(img, cv2_mod.ROTATE_90_COUNTERCLOCKWISE), 1)
+    if exif_ori == 8:
+        return cv2_mod.rotate(img, cv2_mod.ROTATE_90_COUNTERCLOCKWISE)
+    return img
+
+
+def _run_image_job(
+    job: Dict[str, Any],
+    in_path: Path,
+    out_path: Path,
+    ai_info: Dict[str, Any],
+    threads: int,
+    tile: int,
+    model_dir: Path,
+    auto_download: bool,
+) -> None:
+    import cv2  # type: ignore
+    import numpy as np  # type: ignore
+
+    scale = int(job.get("scale") or 2)
+    profile = str(job.get("profile") or "ai").lower()
+    fmt = str(job.get("fmt") or "png").lower()
+    exif_ori = int(job.get("exif_ori") or 1)
+    model_key = str(job.get("ai_model") or "high_fidelity")
+
+    img = cv2.imread(str(in_path), cv2.IMREAD_UNCHANGED)
+    if img is None:
+        raise RuntimeError("Não foi possível ler a imagem recebida.")
+    img = _apply_exif_cv2(img, exif_ori, cv2)
+
+    alpha = None
+    keep_alpha = fmt in ("png", "webp") and img.ndim == 3 and img.shape[2] == 4
+    if img.ndim == 2:
+        bgr = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    elif img.shape[2] == 4:
+        if keep_alpha:
+            alpha = img[:, :, 3]
+        bgr = img[:, :, :3]
+    else:
+        bgr = img
+
+    h, w = bgr.shape[:2]
+    dst_w, dst_h = w * scale, h * scale
+
+    if profile == "ai":
+        import ncnn  # type: ignore
+        net, model_scale, model_name = _get_cached_ncnn_net(
+            ai_info, threads, ncnn, model_key=model_key, model_dir=model_dir, auto_download=auto_download
+        )
+        _log(f"  Imagem IA: modelo='{model_name}' ({model_scale}×) · {w}×{h} → {dst_w}×{dst_h}")
+        passes = 1 if model_scale >= scale else 2
+        cur = np.ascontiguousarray(bgr)
+        for _ in range(passes):
+            cur = _ncnn_upscale_frame(net, cur, tile, 8, model_scale, ncnn, np)
+        if cur.shape[1] != dst_w or cur.shape[0] != dst_h:
+            interp = cv2.INTER_AREA if (dst_w < cur.shape[1] or dst_h < cur.shape[0]) else cv2.INTER_CUBIC
+            cur = cv2.resize(cur, (dst_w, dst_h), interpolation=interp)
+        out_bgr = cur
+    else:
+        work = cv2.bilateralFilter(bgr, 5, 22, 22) if profile == "photo" else bgr
+        up = cv2.resize(work, (dst_w, dst_h), interpolation=cv2.INTER_LANCZOS4)
+        sigma = 1.4 if profile == "photo" else 1.0
+        amount = 1.2 if profile == "photo" else 0.85
+        blur = cv2.GaussianBlur(up, (0, 0), sigma)
+        out_bgr = cv2.addWeighted(up, 1.0 + amount, blur, -amount, 0)
+
+    if alpha is not None:
+        alpha_up = cv2.resize(alpha, (dst_w, dst_h), interpolation=cv2.INTER_LANCZOS4)
+        final_img = cv2.merge([out_bgr[:, :, 0], out_bgr[:, :, 1], out_bgr[:, :, 2], alpha_up])
+    else:
+        final_img = out_bgr
+
+    params: List[int] = []
+    if fmt in ("jpg", "jpeg"):
+        params = [int(cv2.IMWRITE_JPEG_QUALITY), 94]
+    elif fmt == "webp":
+        params = [int(cv2.IMWRITE_WEBP_QUALITY), 92]
+    ok = cv2.imwrite(str(out_path), final_img, params)
+    if not ok or not out_path.is_file() or out_path.stat().st_size < 100:
+        raise RuntimeError("Falha ao gravar imagem ampliada.")
 
 
 def _run_ai_ncnn_job(
@@ -1028,6 +1218,8 @@ def _run_ai_ncnn_job(
     threads: int,
     tile: int,
     report_cb,
+    model_dir: Optional[Path] = None,
+    auto_download: bool = True,
 ) -> None:
     import cv2  # type: ignore
     import ncnn  # type: ignore
@@ -1041,13 +1233,16 @@ def _run_ai_ncnn_job(
     crf = int(job["crf"])
     maxrate = int(job["maxrate_kbps"])
     audio_codec = str(job.get("audio_codec") or "").lower()
+    model_key = str(job.get("ai_model") or "general_v3")
 
-    net = _get_cached_ncnn_net(ai_info, threads, ncnn)
+    net, model_scale, model_name = _get_cached_ncnn_net(
+        ai_info, threads, ncnn, model_key=model_key, model_dir=model_dir, auto_download=auto_download
+    )
     if ai_info.get("use_vk"):
         mode_lbl = "FP16-storage" if ai_info.get("fp16_vk", True) else "FP32"
-        _log(f"  IA usando GPU Vulkan [{ai_info.get('gpu_idx', 0)}] {ai_info.get('gpu_name', '')} ({mode_lbl})")
+        _log(f"  IA [{model_name} · {model_scale}×] em GPU Vulkan [{ai_info.get('gpu_idx', 0)}] {ai_info.get('gpu_name', '')} ({mode_lbl})")
     else:
-        _log("  IA usando CPU (ncnn-cpu)")
+        _log(f"  IA [{model_name} · {model_scale}×] em CPU (ncnn-cpu)")
 
     # Always encode AI output with software libx264/libx265: CPU sits idle during GPU inference,
     # and Kaby Lake/older QSV rejects tall vertical resolutions (>2160px) or raw bgr24 pipe edge cases.
@@ -1092,7 +1287,7 @@ def _run_ai_ncnn_job(
             if len(raw) < frame_bytes:
                 break
             frame = np.frombuffer(raw, dtype=np.uint8).reshape((src_h, src_w, 3))
-            sr = _ncnn_upscale_frame(net, frame, tile, 8, ncnn, np)
+            sr = _ncnn_upscale_frame(net, frame, tile, 8, model_scale, ncnn, np)
             sh, sw = sr.shape[:2]
             if sw != dst_w or sh != dst_h:
                 interp = cv2.INTER_AREA if (dst_w < sw or dst_h < sh) else cv2.INTER_CUBIC
@@ -1146,27 +1341,44 @@ def _process_job(
     tile: int,
     force_secure_wipe: bool,
     hb_payload: Optional[Dict[str, Any]] = None,
+    model_dir: Optional[Path] = None,
+    auto_download: bool = True,
 ) -> None:
     global _ACTIVE_DIR, _ACTIVE_SECURE_WIPE
     job_id = str(job["job_id"])
     kind = str(job.get("kind") or "job")
     is_preview = kind == "preview"
-    api_prefix = f"/api/upscaler/worker/previews/{job_id}" if is_preview else f"/api/upscaler/worker/jobs/{job_id}"
-    kind_label = "Prévia" if is_preview else "Job"
+    is_image = kind == "image"
+    if is_image:
+        api_prefix = f"/api/upscaler/worker/images/{job_id}"
+        kind_label = "Imagem"
+    elif is_preview:
+        api_prefix = f"/api/upscaler/worker/previews/{job_id}"
+        kind_label = "Prévia"
+    else:
+        api_prefix = f"/api/upscaler/worker/jobs/{job_id}"
+        kind_label = "Job"
     is_vault = bool(job.get("vault", False))
     display = str(job.get("display_name") or job_id)
     secure_wipe = is_vault or force_secure_wipe
-    in_ext = str(job.get("input_ext") or ".mp4")
+    in_ext = str(job.get("input_ext") or (".png" if is_image else ".mp4"))
+    out_ext = f".{str(job.get('fmt') or 'png').lower()}" if is_image else ".mp4"
     tmpdir, in_ram = _create_job_tmpdir(int(job.get("file_size") or 0))
     _ACTIVE_DIR = tmpdir
     _ACTIVE_SECURE_WIPE = secure_wipe
     in_path = tmpdir / f"in{in_ext}"
-    out_path = tmpdir / "out.mp4"
+    out_path = tmpdir / f"out{out_ext}"
 
-    _log(
-        f"▶ {kind_label} {display} ({job['src_w']}×{job['src_h']} → {job['dst_w']}×{job['dst_h']} · "
-        f"{job['profile']} · {job['codec'].upper()} · temp={'RAM' if in_ram else 'disk'})"
-    )
+    if is_image:
+        _log(
+            f"▶ {kind_label} {display} ({job.get('scale', 2)}× · "
+            f"{job.get('profile', 'ai')} · model={job.get('ai_model', 'auto')} · temp={'RAM' if in_ram else 'disk'})"
+        )
+    else:
+        _log(
+            f"▶ {kind_label} {display} ({job['src_w']}×{job['src_h']} → {job['dst_w']}×{job['dst_h']} · "
+            f"{job['profile']} · {job['codec'].upper()} · temp={'RAM' if in_ram else 'disk'})"
+        )
 
     cancel_flag = False
     is_tty = bool(hasattr(sys.stdout, "isatty") and sys.stdout.isatty())
@@ -1225,13 +1437,41 @@ def _process_job(
             in_path,
             lambda: _STOP_EVENT.is_set() or cancel_flag,
         )
+        if is_image:
+            _run_image_job(
+                job,
+                in_path,
+                out_path,
+                ai_info,
+                threads,
+                tile,
+                model_dir or (Path.home() / ".termux-deck-worker" / "models"),
+                auto_download,
+            )
+            if not out_path.is_file() or out_path.stat().st_size < 100:
+                raise RuntimeError("Imagem de saída está vazia.")
+            client.upload_stream(f"{api_prefix}/upload", out_path)
+            _log(f"✔ {kind_label} concluída e enviada: {display} (rastro local apagado)")
+            return
+
         _report(1.0, 0.0, "", None)
 
         if job["profile"] == "ai":
             if not ai_info.get("available"):
                 raise RuntimeError("IA Neural indisponível neste worker.")
             if ai_info.get("backend", "").startswith("ncnn-"):
-                _run_ai_ncnn_job(job, in_path, out_path, ai_info, hw_encoders, threads, tile, _report)
+                _run_ai_ncnn_job(
+                    job,
+                    in_path,
+                    out_path,
+                    ai_info,
+                    hw_encoders,
+                    threads,
+                    tile,
+                    _report,
+                    model_dir=model_dir or (Path.home() / ".termux-deck-worker" / "models"),
+                    auto_download=auto_download,
+                )
             else:
                 raise RuntimeError("Backend realesrgan-cli para vídeo não configurado — instale 'ncnn opencv-python-headless numpy'.")
         else:
@@ -1355,7 +1595,7 @@ def main() -> int:
     ap.add_argument("--threads", type=int, default=default_threads)
     ap.add_argument("--tile", type=int, default=default_tile, help="Tamanho do tile IA (200 recomendado para GPUs 2 GB)")
     ap.add_argument("--gpu", default=default_gpu, help="Seleção de GPU Vulkan: auto, cpu ou índice (ex.: 1)")
-    ap.add_argument("--poll", type=float, default=3.0, help="Intervalo de verificação da fila (s)")
+    ap.add_argument("--poll", type=float, default=2.0, help="Intervalo de verificação da fila (s)")
     ap.add_argument("--secure-wipe", action="store_true", default=default_secure, help="Sobrescreve arquivos temp com zeros em todos os jobs (sempre ativo no Cofre)")
     ap.add_argument("--skip-benchmark", action="store_true")
     ap.add_argument("--rebenchmark", action="store_true", help="Ignora o cache de benchmark e recalibra o hardware")
@@ -1518,8 +1758,24 @@ def main() -> int:
 
             job = res.get("job")
             if job:
-                hb_payload["busy_job_id"] = f"preview:{job['job_id']}" if job.get("kind") == "preview" else job["job_id"]
-                _process_job(client, job, ai_info, hw_encoders, args.threads, args.tile, args.secure_wipe, hb_payload=hb_payload)
+                if job.get("kind") == "image":
+                    hb_payload["busy_job_id"] = f"image:{job['job_id']}"
+                elif job.get("kind") == "preview":
+                    hb_payload["busy_job_id"] = f"preview:{job['job_id']}"
+                else:
+                    hb_payload["busy_job_id"] = job["job_id"]
+                _process_job(
+                    client,
+                    job,
+                    ai_info,
+                    hw_encoders,
+                    args.threads,
+                    args.tile,
+                    args.secure_wipe,
+                    hb_payload=hb_payload,
+                    model_dir=Path(args.model_dir),
+                    auto_download=not args.no_auto_download,
+                )
                 hb_payload["busy_job_id"] = None
                 try:
                     client.json_req("POST", "/api/upscaler/worker/heartbeat", hb_payload)

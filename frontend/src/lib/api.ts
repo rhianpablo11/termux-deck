@@ -26,6 +26,7 @@ import type {
   ImageUpscaleFormat,
   ImageUpscalePreview,
   ImageUpscaleProfile,
+  UpscaleAiModel,
   UpscaleCodec,
   UpscaleConfig,
   UpscaleEstimateResult,
@@ -34,6 +35,7 @@ import type {
   UpscaleOutputMode,
   UpscalePreviewStatus,
   UpscaleProfile,
+  UpscaleSegmentMode,
   UpscaleStatus,
   UpscaleTarget,
   UpscaleWorkerCreateResult,
@@ -637,6 +639,10 @@ export const api = {
     codec: UpscaleCodec;
     output_mode: UpscaleOutputMode;
     execution_target?: UpscaleExecutionTarget;
+    ai_model?: UpscaleAiModel;
+    segment_start?: number | null;
+    segment_end?: number | null;
+    segment_mode?: UpscaleSegmentMode;
   }) =>
     request<UpscaleJob>('/api/upscaler/enqueue', {
       method: 'POST',
@@ -650,6 +656,7 @@ export const api = {
     start_sec?: number;
     clip_seconds?: number;
     execution_target?: UpscaleExecutionTarget;
+    ai_model?: UpscaleAiModel;
   }) =>
     request<UpscalePreviewStatus>('/api/upscaler/preview', {
       method: 'POST',
@@ -700,6 +707,10 @@ export const api = {
     codec: UpscaleCodec;
     output_mode: UpscaleOutputMode;
     execution_target?: UpscaleExecutionTarget;
+    ai_model?: UpscaleAiModel;
+    segment_start?: number | null;
+    segment_end?: number | null;
+    segment_mode?: UpscaleSegmentMode;
   }) =>
     request<UpscaleJob>('/api/vault/open/upscaler/enqueue', {
       method: 'POST',
@@ -713,6 +724,7 @@ export const api = {
     start_sec?: number;
     clip_seconds?: number;
     execution_target?: UpscaleExecutionTarget;
+    ai_model?: UpscaleAiModel;
   }) =>
     request<UpscalePreviewStatus>('/api/vault/open/upscaler/preview', {
       method: 'POST',
@@ -750,6 +762,8 @@ export const api = {
     scale: 2 | 4;
     profile: ImageUpscaleProfile;
     fmt: ImageUpscaleFormat;
+    ai_model?: UpscaleAiModel;
+    execution_target?: UpscaleExecutionTarget;
   }) =>
     request<ImageUpscalePreview>('/api/upscaler/image/preview', {
       method: 'POST',
@@ -762,6 +776,8 @@ export const api = {
     fmt: ImageUpscaleFormat;
     output_mode: UpscaleOutputMode;
     preview_id?: string | null;
+    ai_model?: UpscaleAiModel;
+    execution_target?: UpscaleExecutionTarget;
   }) =>
     request<ImageUpscaleApplyResult>('/api/upscaler/image/apply', {
       method: 'POST',
@@ -782,6 +798,8 @@ export const api = {
     scale: 2 | 4;
     profile: ImageUpscaleProfile;
     fmt: ImageUpscaleFormat;
+    ai_model?: UpscaleAiModel;
+    execution_target?: UpscaleExecutionTarget;
   }) =>
     request<ImageUpscalePreview>('/api/vault/open/upscaler/image/preview', {
       method: 'POST',
@@ -794,6 +812,8 @@ export const api = {
     fmt: ImageUpscaleFormat;
     output_mode: UpscaleOutputMode;
     preview_id?: string | null;
+    ai_model?: UpscaleAiModel;
+    execution_target?: UpscaleExecutionTarget;
   }) =>
     request<ImageUpscaleApplyResult>('/api/vault/open/upscaler/image/apply', {
       method: 'POST',

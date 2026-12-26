@@ -1648,6 +1648,10 @@ def api_upscaler_enqueue(
         origin="manual",
         is_vault=False,
         execution_target=body.execution_target,
+        ai_model=body.ai_model,
+        segment_start=body.segment_start,
+        segment_end=body.segment_end,
+        segment_mode=body.segment_mode,
     )
 
 
@@ -1667,6 +1671,7 @@ def api_upscaler_preview(
         clip_seconds=body.clip_seconds,
         is_vault=False,
         execution_target=body.execution_target,
+        ai_model=body.ai_model,
     )
 
 
@@ -1788,6 +1793,10 @@ def api_vault_upscaler_enqueue(
         is_vault=True,
         vault_rel_path=body.path,
         execution_target=body.execution_target,
+        ai_model=body.ai_model,
+        segment_start=body.segment_start,
+        segment_end=body.segment_end,
+        segment_mode=body.segment_mode,
     )
 
 
@@ -1809,6 +1818,7 @@ def api_vault_upscaler_preview(
         is_vault=True,
         vault_rel_path=body.path,
         execution_target=body.execution_target,
+        ai_model=body.ai_model,
     )
 
 
@@ -1909,6 +1919,8 @@ def api_upscaler_image_preview(
         scale=body.scale,
         profile=body.profile,
         fmt=body.fmt,
+        ai_model=body.ai_model,
+        execution_target=body.execution_target,
         is_vault=False,
     )
 
@@ -1956,6 +1968,8 @@ def api_upscaler_image_apply(
         fmt=body.fmt,
         output_mode=body.output_mode,
         preview_id=body.preview_id,
+        ai_model=body.ai_model,
+        execution_target=body.execution_target,
         is_vault=False,
     )
 
@@ -1984,6 +1998,8 @@ def api_vault_upscaler_image_preview(
         scale=body.scale,
         profile=body.profile,
         fmt=body.fmt,
+        ai_model=body.ai_model,
+        execution_target=body.execution_target,
         is_vault=True,
         vault_rel_path=body.path,
     )
@@ -2004,6 +2020,8 @@ def api_vault_upscaler_image_apply(
         fmt=body.fmt,
         output_mode=body.output_mode,
         preview_id=body.preview_id,
+        ai_model=body.ai_model,
+        execution_target=body.execution_target,
         is_vault=True,
     )
 
@@ -2190,6 +2208,55 @@ def api_upscaler_worker_preview_fail(
     worker: Dict[str, Any] = Depends(_require_worker),
 ) -> Dict[str, Any]:
     return upscaler.worker_fail_preview(worker["id"], preview_id, error=body.error, cancelled=body.cancelled)
+
+
+@app.get("/api/upscaler/worker/images/{task_id}/input")
+def api_upscaler_worker_image_input(
+    task_id: str,
+    worker: Dict[str, Any] = Depends(_require_worker),
+):
+    src = image_upscaler.worker_get_image_input(worker["id"], task_id)
+    return FastFileResponse(
+        str(src),
+        media_type="application/octet-stream",
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@app.post("/api/upscaler/worker/images/{task_id}/upload")
+async def api_upscaler_worker_image_upload(
+    task_id: str,
+    request: Request,
+    worker: Dict[str, Any] = Depends(_require_worker),
+) -> Dict[str, Any]:
+    tmp_path, free_bytes = image_upscaler.worker_prepare_image_upload(worker["id"], task_id)
+    written = 0
+    max_allowed = max(10 * 1024 * 1024, min(150 * 1024 * 1024, free_bytes - 64 * 1024 * 1024))
+    try:
+        with open(str(tmp_path), "wb") as fh:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                written += len(chunk)
+                if written > max_allowed:
+                    raise HTTPException(status_code=507, detail="Imagem excede limite seguro.")
+                fh.write(chunk)
+    except HTTPException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        tmp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail=f"Falha ao gravar imagem: {exc}") from exc
+    return image_upscaler.worker_complete_image_upload(worker["id"], task_id)
+
+
+@app.post("/api/upscaler/worker/images/{task_id}/fail")
+def api_upscaler_worker_image_fail(
+    task_id: str,
+    body: UpscaleWorkerFail,
+    worker: Dict[str, Any] = Depends(_require_worker),
+) -> Dict[str, Any]:
+    return image_upscaler.worker_fail_image(worker["id"], task_id, error=body.error)
 
 
 # --- Terminal WebSocket (autenticado + permissão 'terminal') ---

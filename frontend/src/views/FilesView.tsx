@@ -148,6 +148,7 @@ export function FilesView({
     size: number;
   } | null>(null);
   const [upscaleInitPreviewId, setUpscaleInitPreviewId] = useState<string | null>(null);
+  const [upscaleSegment, setUpscaleSegment] = useState<{ start: number; end: number } | null>(null);
   const [upscaleStatus, setUpscaleStatus] = useState<UpscaleStatus | null>(null);
   const [upscalePreviews, setUpscalePreviews] = useState<UpscalePreviewStatus[]>([]);
   const prevActiveUpscaleRef = useRef<Set<string>>(new Set());
@@ -606,6 +607,7 @@ export function FilesView({
 
   const openUpscaleModal = (entry: FileEntry) => {
     setUpscaleInitPreviewId(null);
+    setUpscaleSegment(null);
     setUpscaleTarget({ path: entry.path, name: entry.name, size: entry.size });
   };
 
@@ -1662,9 +1664,11 @@ export function FilesView({
         aiAvailable={upscaleStatus?.ai_available}
         aiDevice={upscaleStatus?.ai_device}
         initialPreviewId={upscaleInitPreviewId}
+        initialSegment={upscaleSegment}
         onClose={() => {
           setUpscaleTarget(null);
           setUpscaleInitPreviewId(null);
+          setUpscaleSegment(null);
           refreshUpscalePreviews();
         }}
         onEnqueued={() => refreshUpscaler()}
@@ -2212,6 +2216,19 @@ export function FilesView({
                     setVideoSubs(refreshed);
                     onNotify('ok', `Legenda salva: ${saved.filename}`);
                   }}
+                  onUpscaleSegment={
+                    !activeMedia.protected
+                      ? (start, end) => {
+                          setUpscaleInitPreviewId(null);
+                          setUpscaleSegment({ start, end });
+                          setUpscaleTarget({
+                            path: activeMedia.path,
+                            name: activeMedia.name,
+                            size: activeMedia.size,
+                          });
+                        }
+                      : undefined
+                  }
                   onCompatSeek={(sec) => {
                     setVideoError(false);
                     setCompatStart(sec);
