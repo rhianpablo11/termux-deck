@@ -399,6 +399,7 @@ class UpscalePreviewRequest(BaseModel):
     profile: str = Field(default="cinema")
     codec: str = Field(default="h264")
     start_sec: Optional[float] = Field(default=None, ge=0.0)
+    clip_seconds: Optional[float] = Field(default=None, ge=0.5, le=15.0)
     execution_target: str = Field(default="auto")
 
     @validator("execution_target")

@@ -1734,7 +1734,7 @@ def _generate_preview_view_mirror(pdir: Path, up_out: Path) -> None:
                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16",
                 "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(up_view),
             ],
-            timeout=60.0,
+            timeout=120.0,
             check=False,
             preexec_fn=_lp,
         )
@@ -1768,7 +1768,7 @@ def _prepare_preview_orig_clip(task: Dict[str, Any]) -> Path:
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(tmp_orig),
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=45.0, check=False)
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=90.0, check=False)
     if res.returncode != 0 or not tmp_orig.is_file() or tmp_orig.stat().st_size < 500:
         tmp_orig.unlink(missing_ok=True)
         detail = (res.stderr or "").strip()[-240:] or f"código {res.returncode}"
@@ -1845,6 +1845,7 @@ def start_preview(
     profile: str = "cinema",
     codec: str = "h264",
     start_sec: Optional[float] = None,
+    clip_seconds: Optional[float] = None,
     is_vault: bool = False,
     vault_rel_path: str = "",
     execution_target: str = "auto",
@@ -1881,7 +1882,20 @@ def start_preview(
                 detail="IA Neural indisponível aqui e nenhum Worker PC com IA está online.",
             )
 
-    # Deduplicate if identical preview is already queued or running
+    dur = float(info["duration"] or 0.0)
+    if clip_seconds is not None:
+        want = max(0.5, min(15.0, float(clip_seconds)))
+        clip_sec = min(want, dur) if dur > 0.3 else want
+    else:
+        clip_sec = _choose_preview_clip_seconds(info, profile)
+    if start_sec is None:
+        st = max(0.0, (dur * 0.25) if dur > clip_sec + 1.0 else 0.0)
+    else:
+        st = max(0.0, min(float(start_sec), max(0.0, dur - clip_sec)))
+    clip_sec_r = round(clip_sec, 1)
+    st_r = round(st, 1)
+
+    # Deduplicate if identical preview (same segment) is already queued or running
     with _LOCK:
         for existing in _load_previews_unlocked().values():
             if (
@@ -1890,16 +1904,11 @@ def start_preview(
                 and existing.get("profile") == profile
                 and existing.get("codec") == codec
                 and str(existing.get("execution_target") or "auto") == execution_target
+                and abs(float(existing.get("clip_seconds") or 0.0) - clip_sec_r) < 0.15
+                and abs(float(existing.get("start_seconds") or 0.0) - st_r) < 0.5
                 and existing.get("status") in ("queued", "running")
             ):
                 return _public_preview_task(existing)
-
-    dur = float(info["duration"] or 0.0)
-    clip_sec = _choose_preview_clip_seconds(info, profile)
-    if start_sec is None:
-        st = max(0.0, (dur * 0.25) if dur > clip_sec + 1.0 else 0.0)
-    else:
-        st = max(0.0, min(float(start_sec), max(0.0, dur - clip_sec)))
 
     enc = _compute_encode_params(codec, profile, target, info["bitrate_kbps"])
     cfg = load_config()

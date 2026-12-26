@@ -78,7 +78,20 @@ export function UpscaleModal({
   const [preview, setPreview] = useState<UpscalePreviewStatus | null>(null);
   const [savedPreviews, setSavedPreviews] = useState<UpscalePreviewStatus[]>([]);
   const [previewErr, setPreviewErr] = useState('');
+  const [previewClipSec, setPreviewClipSec] = useState<number>(5);
+  const [previewStartSec, setPreviewStartSec] = useState<number>(0);
   const autoSelectedRef = useRef(false);
+  const clipCustomRef = useRef(false);
+  const startCustomRef = useRef(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open]);
 
   const refreshSavedPreviews = useCallback(async () => {
     if (!filePath) return [];
@@ -94,11 +107,15 @@ export function UpscaleModal({
   useEffect(() => {
     if (!open || !filePath) return;
     autoSelectedRef.current = false;
+    clipCustomRef.current = false;
+    startCustomRef.current = false;
     setTarget('1080p');
     setProfile('cinema');
     setCodec('hevc');
     setOutputMode('alongside');
     setExecTarget('auto');
+    setPreviewClipSec(5);
+    setPreviewStartSec(0);
     setPreview(null);
     setPreviewErr('');
     setEstimate(null);
@@ -113,9 +130,13 @@ export function UpscaleModal({
         null;
       if (pick) {
         autoSelectedRef.current = true;
+        clipCustomRef.current = true;
+        startCustomRef.current = true;
         setTarget(pick.target);
         setProfile(pick.profile);
         setCodec(pick.codec);
+        setPreviewClipSec(pick.clip_seconds || 5);
+        setPreviewStartSec(pick.start_seconds || 0);
         setPreview(pick);
         if (pick.status === 'error' && pick.error) setPreviewErr(pick.error);
       }
@@ -215,6 +236,63 @@ export function UpscaleModal({
     return currentProfileEst.blocked;
   }, [currentProfileEst, execTarget]);
 
+  const videoDuration = estimate?.duration || 0;
+
+  useEffect(() => {
+    if (!open || !estimate || clipCustomRef.current) return;
+    const defClip =
+      currentProfileEst?.preview_clip_seconds && currentProfileEst.preview_clip_seconds > 0
+        ? currentProfileEst.preview_clip_seconds
+        : profile === 'ai'
+        ? 1
+        : 5;
+    setPreviewClipSec(defClip);
+  }, [open, estimate, profile, currentProfileEst?.preview_clip_seconds]);
+
+  const effectiveClipSec = useMemo(() => {
+    const raw = Math.max(0.5, Math.min(15, previewClipSec));
+    if (videoDuration > 0.3) return Math.min(raw, Number(videoDuration.toFixed(1)));
+    return raw;
+  }, [previewClipSec, videoDuration]);
+
+  const maxStartSec = useMemo(() => {
+    if (videoDuration <= 0) return 0;
+    return Math.max(0, Number((videoDuration - effectiveClipSec).toFixed(1)));
+  }, [videoDuration, effectiveClipSec]);
+
+  useEffect(() => {
+    if (!open || !estimate) return;
+    if (!startCustomRef.current) {
+      const defStart =
+        videoDuration > effectiveClipSec + 1.0
+          ? Number((videoDuration * 0.25).toFixed(1))
+          : 0;
+      setPreviewStartSec(Math.min(defStart, maxStartSec));
+    } else if (previewStartSec > maxStartSec) {
+      setPreviewStartSec(maxStartSec);
+    }
+  }, [open, estimate, videoDuration, effectiveClipSec, maxStartSec, previewStartSec]);
+
+  const clampedStartSec = Math.max(0, Math.min(previewStartSec, maxStartSec));
+
+  const previewEstSec = useMemo(() => {
+    if (!currentProfileEst || effectiveBlocked) return 0;
+    const useRemote =
+      execTarget === 'remote' ||
+      (execTarget === 'auto' && Boolean(currentProfileEst.remote_seconds && currentProfileEst.remote_seconds > 0));
+    if (useRemote && currentProfileEst.remote_seconds && currentProfileEst.remote_seconds > 0 && videoDuration > 0) {
+      const scaled = currentProfileEst.remote_seconds * (effectiveClipSec / Math.max(0.5, videoDuration));
+      return Math.max(2, Math.round(scaled)) + 3;
+    }
+    if (currentProfileEst.preview_clip_seconds > 0 && currentProfileEst.preview_seconds > 0) {
+      return Math.max(
+        1,
+        Math.round(currentProfileEst.preview_seconds * (effectiveClipSec / currentProfileEst.preview_clip_seconds))
+      );
+    }
+    return 0;
+  }, [currentProfileEst, effectiveBlocked, execTarget, effectiveClipSec, videoDuration]);
+
   const resetPreview = () => {
     // Keep saved previews on disk so the user can reopen them anytime within 2h!
     setPreview(null);
@@ -223,6 +301,8 @@ export function UpscaleModal({
 
   const handleStartPreview = async () => {
     setPreviewErr('');
+    const clipVal = Number(effectiveClipSec.toFixed(1));
+    const startVal = Number(clampedStartSec.toFixed(1));
     try {
       const started =
         source === 'vault'
@@ -231,6 +311,8 @@ export function UpscaleModal({
               target,
               profile,
               codec,
+              clip_seconds: clipVal,
+              start_sec: startVal,
               execution_target: execTarget,
             })
           : await api.startUpscalePreview({
@@ -238,6 +320,8 @@ export function UpscaleModal({
               target,
               profile,
               codec,
+              clip_seconds: clipVal,
+              start_sec: startVal,
               execution_target: execTarget,
             });
       setPreview(started);
@@ -338,18 +422,31 @@ export function UpscaleModal({
   ];
 
   const isBlocked = Boolean(effectiveBlocked);
+  const clipPresets = [0.5, 1, 2, 3, 5, 10];
+  const startPresets: { label: string; value: number }[] = [
+    { label: 'Início', value: 0 },
+    { label: '25%', value: Number((maxStartSec * 0.25).toFixed(1)) },
+    { label: '50%', value: Number((maxStartSec * 0.5).toFixed(1)) },
+    { label: '75%', value: Number((maxStartSec * 0.75).toFixed(1)) },
+    { label: 'Final', value: maxStartSec },
+  ];
+  const showLocalAiLongWarn =
+    profile === 'ai' &&
+    effectiveClipSec >= 5 &&
+    (execTarget === 'local' || (!currentProfileEst?.remote_seconds && execTarget === 'auto'));
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4 overflow-hidden"
       onClick={() => !busy && onClose()}
     >
       <form
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
-        className={`glass-card w-full ${isPreviewDone ? 'max-w-4xl' : 'max-w-lg'} max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 my-auto transition-all`}
+        className={`glass-card w-full ${isPreviewDone ? 'max-w-4xl' : 'max-w-lg'} max-h-[94dvh] sm:max-h-[92dvh] rounded-b-none sm:rounded-2xl flex flex-col overflow-hidden transition-all`}
       >
-        <div className="flex items-center justify-between gap-2">
+        {/* Sticky Header */}
+        <div className="shrink-0 flex items-center justify-between gap-2 px-4 py-3 sm:px-5 border-b border-white/[0.07]">
           <div className="flex items-center gap-2 min-w-0">
             <Wand2 className="h-4 w-4 text-violet-400 shrink-0" />
             <h3 className="text-sm font-semibold text-zinc-100 truncate">
@@ -375,11 +472,15 @@ export function UpscaleModal({
             type="button"
             disabled={busy}
             onClick={onClose}
-            className="text-zinc-400 hover:text-zinc-100"
+            className="rounded-lg p-2 -mr-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100 transition"
+            aria-label="Fechar"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
+
+        {/* Scrollable Body */}
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-3.5 sm:px-5 space-y-3.5">
 
         <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12] px-3 py-2 text-xs text-zinc-300 space-y-0.5">
           <div className="truncate font-medium">{fileName}</div>
@@ -668,6 +769,109 @@ export function UpscaleModal({
           </div>
         </div>
 
+        {/* Configuração da Prévia (Duração + Trecho do vídeo) */}
+        <div className="rounded-xl border border-violet-500/20 bg-violet-500/[0.04] p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-violet-200">
+              <Eye className="h-3.5 w-3.5 text-violet-300" />
+              Trecho da Prévia
+            </span>
+            {!isBlocked && previewEstSec > 0 && (
+              <span className="rounded-full border border-violet-400/30 bg-violet-500/15 px-2 py-0.5 font-mono text-[10px] text-violet-200">
+                ~{formatUpscaleEta(previewEstSec)}
+              </span>
+            )}
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
+              <span>Duração do trecho</span>
+              <span className="font-mono text-zinc-200">{effectiveClipSec}s</span>
+            </div>
+            <div className="grid grid-cols-6 gap-1 text-[11px]">
+              {clipPresets.map((sec) => {
+                const disabled = videoDuration > 0 && sec > videoDuration + 0.05;
+                const active = Math.abs(effectiveClipSec - sec) < 0.08;
+                return (
+                  <button
+                    key={sec}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => {
+                      clipCustomRef.current = true;
+                      setPreviewClipSec(sec);
+                      resetPreview();
+                    }}
+                    className={`rounded-lg border py-1.5 font-mono font-medium transition disabled:opacity-35 disabled:cursor-not-allowed ${
+                      active
+                        ? 'border-violet-400/55 bg-violet-500/25 text-violet-100'
+                        : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                    }`}
+                  >
+                    {sec}s
+                  </button>
+                );
+              })}
+            </div>
+            {showLocalAiLongWarn && (
+              <p className="text-[10px] text-amber-300/90 leading-snug pt-0.5">
+                Dica: com IA Neural neste servidor, prévias de 5s+ podem demorar bastante. Para testes rápidos, prefira 0.5s–2s ou use o Worker PC.
+              </p>
+            )}
+          </div>
+
+          {videoDuration > 0.5 && (
+            <div className="space-y-1.5 pt-0.5">
+              <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                <span className="text-zinc-400">Parte do vídeo</span>
+                <span className="font-mono text-[10px] sm:text-[11px] text-zinc-200">
+                  {formatDurationShort(clampedStartSec)} →{' '}
+                  {formatDurationShort(Math.min(videoDuration, clampedStartSec + effectiveClipSec))}{' '}
+                  <span className="text-zinc-500">(de {formatDurationShort(videoDuration)})</span>
+                </span>
+              </div>
+              <div className="py-1.5">
+                <input
+                  type="range"
+                  min={0}
+                  max={Math.max(0.1, maxStartSec)}
+                  step={0.5}
+                  disabled={maxStartSec <= 0}
+                  value={clampedStartSec}
+                  onChange={(e) => {
+                    startCustomRef.current = true;
+                    setPreviewStartSec(Number(e.target.value));
+                  }}
+                  className="w-full h-2 accent-violet-400 disabled:opacity-40 cursor-pointer"
+                />
+              </div>
+              <div className="grid grid-cols-5 gap-1 text-[10px]">
+                {startPresets.map((pt) => {
+                  const active = maxStartSec > 0 ? Math.abs(clampedStartSec - pt.value) <= Math.max(0.6, maxStartSec * 0.04) : pt.value === 0;
+                  return (
+                    <button
+                      key={pt.label}
+                      type="button"
+                      disabled={maxStartSec <= 0 && pt.value > 0}
+                      onClick={() => {
+                        startCustomRef.current = true;
+                        setPreviewStartSec(pt.value);
+                      }}
+                      className={`rounded-lg border py-1 font-medium transition disabled:opacity-35 disabled:cursor-not-allowed ${
+                        active
+                          ? 'border-sky-400/50 bg-sky-500/20 text-sky-200'
+                          : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                      }`}
+                    >
+                      {pt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Prévias salvas (expiram em 2h) */}
         {savedPreviews.length > 0 && (
           <div className="space-y-1.5">
@@ -691,13 +895,17 @@ export function UpscaleModal({
                       type="button"
                       onClick={() => {
                         autoSelectedRef.current = true;
+                        clipCustomRef.current = true;
+                        startCustomRef.current = true;
                         setTarget(pv.target);
                         setProfile(pv.profile);
                         setCodec(pv.codec);
+                        setPreviewClipSec(pv.clip_seconds || 5);
+                        setPreviewStartSec(pv.start_seconds || 0);
                         setPreview(pv);
                         setPreviewErr(pv.status === 'error' && pv.error ? pv.error : '');
                       }}
-                      className="inline-flex items-center gap-1.5 font-mono"
+                      className="inline-flex flex-wrap items-center gap-1.5 font-mono text-left"
                     >
                       {pv.status === 'queued' && (
                         <span className="h-2 w-2 rounded-full bg-sky-400 shrink-0" title="Na fila" />
@@ -714,6 +922,9 @@ export function UpscaleModal({
                       <span>{pv.dst_res}</span>
                       <span className="text-zinc-400">{pv.profile}</span>
                       <span className="text-emerald-300">{pv.codec.toUpperCase()}</span>
+                      <span className="text-sky-300/90 text-[10px]">
+                        @ {formatDurationShort(pv.start_seconds)} · {pv.clip_seconds}s
+                      </span>
                       {pv.status === 'running' && (
                         <span className="text-violet-200">{Math.round(pv.progress_pct)}%</span>
                       )}
@@ -724,7 +935,7 @@ export function UpscaleModal({
                     <button
                       type="button"
                       onClick={() => handleDeleteSavedPreview(pv.preview_id)}
-                      className="ml-0.5 text-zinc-500 hover:text-red-300"
+                      className="ml-0.5 p-0.5 text-zinc-500 hover:text-red-300"
                       title="Remover prévia salva"
                     >
                       <Trash2 className="h-3 w-3" />
@@ -749,8 +960,8 @@ export function UpscaleModal({
               <span className="inline-flex items-center gap-1.5 text-sky-200 font-medium">
                 <Clock className="h-3.5 w-3.5 shrink-0" />
                 {preview.waiting_worker
-                  ? `Prévia (${preview.clip_seconds}s) aguardando Worker PC conectar...`
-                  : `Na fila de prévias (${preview.clip_seconds}s) — pode fechar e voltar depois`}
+                  ? `Prévia (@ ${formatDurationShort(preview.start_seconds)} · ${preview.clip_seconds}s) aguardando Worker PC...`
+                  : `Na fila de prévias (@ ${formatDurationShort(preview.start_seconds)} · ${preview.clip_seconds}s)`}
               </span>
               <button
                 type="button"
@@ -773,7 +984,9 @@ export function UpscaleModal({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex flex-wrap items-center gap-1.5 text-violet-200 font-medium">
                 <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
-                <span>Gerando prévia ({preview.clip_seconds}s) — pode fechar e voltar depois</span>
+                <span>
+                  Gerando prévia (@ {formatDurationShort(preview.start_seconds)} · {preview.clip_seconds}s)
+                </span>
                 {preview.assigned_worker_name && (
                   <span className="rounded border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-200">
                     PC: {preview.assigned_worker_name}
@@ -826,8 +1039,10 @@ export function UpscaleModal({
             ? 'Mesmo se o Cofre trancar depois, a tarefa continua rodando em 2º plano e fica oculta até você destrancar novamente.'
             : 'Controle inteligente de bitrate evita arquivos gigantes. Cria uma cópia sem alterar o original e copia legendas.'}
         </p>
+        </div>
 
-        <div className="flex flex-wrap justify-between gap-2">
+        {/* Sticky Footer */}
+        <div className="shrink-0 border-t border-white/[0.08] px-4 py-3 sm:px-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2">
           <button
             type="button"
             disabled={isPreviewActive || busy || isBlocked}
@@ -837,21 +1052,26 @@ export function UpscaleModal({
                 ? 'Envia a prévia para o Worker PC escolhido'
                 : 'Gerar prévia curta antes de enfileirar'
             }
-            className="btn-secondary text-xs border-violet-500/35 text-violet-200 hover:bg-violet-500/15"
+            className="btn-secondary w-full sm:w-auto py-2.5 sm:py-2 text-xs border-violet-500/35 text-violet-200 hover:bg-violet-500/15"
           >
             <Eye className="h-3.5 w-3.5" />
-            {currentProfileEst && currentProfileEst.preview_clip_seconds > 0
-              ? `Prévia ${currentProfileEst.preview_clip_seconds}s`
-              : 'Prévia Antes/Depois'}
+            {`Prévia ${effectiveClipSec}s${
+              previewEstSec > 0 && !isBlocked ? ` (~${formatUpscaleEta(previewEstSec)})` : ''
+            }`}
           </button>
-          <div className="flex gap-2">
-            <button type="button" disabled={busy} onClick={onClose} className="btn-secondary text-xs">
+          <div className="grid grid-cols-2 sm:flex gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onClose}
+              className="btn-secondary py-2.5 sm:py-2 text-xs"
+            >
               Fechar
             </button>
             <button
               type="submit"
               disabled={busy || isBlocked}
-              className="btn-primary text-xs"
+              className="btn-primary py-2.5 sm:py-2 text-xs"
             >
               {busy ? (
                 <>

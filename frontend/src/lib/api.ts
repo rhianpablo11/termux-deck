@@ -648,6 +648,7 @@ export const api = {
     profile: UpscaleProfile;
     codec: UpscaleCodec;
     start_sec?: number;
+    clip_seconds?: number;
     execution_target?: UpscaleExecutionTarget;
   }) =>
     request<UpscalePreviewStatus>('/api/upscaler/preview', {
@@ -698,6 +699,7 @@ export const api = {
     profile: UpscaleProfile;
     codec: UpscaleCodec;
     start_sec?: number;
+    clip_seconds?: number;
     execution_target?: UpscaleExecutionTarget;
   }) =>
     request<UpscalePreviewStatus>('/api/vault/open/upscaler/preview', {

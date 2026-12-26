@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Eye,
   Maximize,
@@ -38,6 +39,16 @@ function fmtEta(sec: number | null | undefined): string {
   return `${s}s`;
 }
 
+function fmtTimestamp(sec: number | null | undefined): string {
+  if (sec === null || sec === undefined || sec < 0) return '0:00';
+  const total = Math.floor(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
 export function UpscalePreviewCompare({ preview }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -55,6 +66,7 @@ export function UpscalePreviewCompare({ preview }: Props) {
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [nativeFs, setNativeFs] = useState(false);
   const [pseudoFs, setPseudoFs] = useState(false);
+  const [interacting, setInteracting] = useState(false);
   const [upError, setUpError] = useState(false);
   const [origError, setOrigError] = useState(false);
 
@@ -79,6 +91,8 @@ export function UpscalePreviewCompare({ preview }: Props) {
     setOrigError(false);
     setSplitPct(50);
     setHoldOriginal(false);
+    setPseudoFs(false);
+    setInteracting(false);
     savedTimeRef.current = 0;
   }, [preview.preview_id, preview.clip_seconds]);
 
@@ -131,7 +145,7 @@ export function UpscalePreviewCompare({ preview }: Props) {
     return () => cancelAnimationFrame(rafId);
   }, [playing]);
 
-  // Restore time & play state cleanly when switching Cortina <-> Lado a lado
+  // Restore time & play state cleanly when switching Cortina <-> Lado a lado or portal fullscreen
   useEffect(() => {
     const a = origRef.current;
     const b = upRef.current;
@@ -153,7 +167,7 @@ export function UpscalePreviewCompare({ preview }: Props) {
     }, 60);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode]);
+  }, [mode, pseudoFs]);
 
   const switchMode = (next: 'split' | 'side') => {
     if (next === mode) return;
@@ -163,7 +177,7 @@ export function UpscalePreviewCompare({ preview }: Props) {
     setMode(next);
   };
 
-  const togglePlay = () => {
+  const togglePlay = async () => {
     const a = origRef.current;
     const b = upRef.current;
     if (!a || !b) return;
@@ -179,9 +193,8 @@ export function UpscalePreviewCompare({ preview }: Props) {
       }
       a.playbackRate = speed;
       b.playbackRate = speed;
-      a.play().catch(() => {});
-      b.play().catch(() => {});
-      setPlaying(true);
+      await Promise.allSettled([a.play(), b.play()]);
+      setPlaying(!a.paused);
     }
   };
 
@@ -209,18 +222,33 @@ export function UpscalePreviewCompare({ preview }: Props) {
     seekBoth((a?.currentTime ?? curTime) + delta);
   };
 
+  const clampPan = (x: number, y: number, z: number) => {
+    if (z <= 1.01) return { x: 0, y: 0 };
+    const rect = stageRef.current?.getBoundingClientRect();
+    const maxX = rect ? rect.width * (z - 1) * 0.55 : 400;
+    const maxY = rect ? rect.height * (z - 1) * 0.55 : 400;
+    return {
+      x: Math.max(-maxX, Math.min(maxX, x)),
+      y: Math.max(-maxY, Math.min(maxY, y)),
+    };
+  };
+
   const setZoomLevel = (next: number) => {
     const clamped = Math.max(1, Math.min(6, Math.round(next * 20) / 20));
-    setZoom(clamped);
     if (clamped <= 1.01) {
       setZoom(1);
       setPan({ x: 0, y: 0 });
+    } else {
+      setZoom(clamped);
+      setPan((prev) => clampPan(prev.x, prev.y, clamped));
     }
   };
 
   const toggleFullscreen = async () => {
     const el = containerRef.current;
     if (!el) return;
+    savedTimeRef.current = origRef.current?.currentTime || curTime;
+    wasPlayingRef.current = playing;
     if (pseudoFs) {
       setPseudoFs(false);
       return;
@@ -234,7 +262,7 @@ export function UpscalePreviewCompare({ preview }: Props) {
         await el.requestFullscreen();
         return;
       } catch {
-        // fallback to CSS pseudo-fullscreen on mobile browsers/WebViews
+        // fallback to CSS pseudo-fullscreen portal on mobile browsers/WebViews
       }
     }
     setPseudoFs(true);
@@ -246,6 +274,14 @@ export function UpscalePreviewCompare({ preview }: Props) {
     return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
   };
 
+  const updateCurtainFromClientX = (clientX: number) => {
+    if (!stageRef.current) return;
+    const rect = stageRef.current.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const pct = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
+    setSplitPct(pct);
+  };
+
   const onStageWheel = (ev: ReactWheelEvent<HTMLDivElement>) => {
     ev.preventDefault();
     setZoomLevel(ev.deltaY < 0 ? zoom * 1.2 : zoom / 1.2);
@@ -253,6 +289,7 @@ export function UpscalePreviewCompare({ preview }: Props) {
 
   const onStagePointerDown = (ev: ReactPointerEvent<HTMLDivElement>) => {
     activePointersRef.current.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    setInteracting(true);
     try {
       ev.currentTarget.setPointerCapture(ev.pointerId);
     } catch {
@@ -262,16 +299,19 @@ export function UpscalePreviewCompare({ preview }: Props) {
       draggingCurtainRef.current = false;
       pinchStartDistRef.current = getPinchDist();
       pinchStartZoomRef.current = zoom;
-    } else if (activePointersRef.current.size === 1 && zoom > 1) {
-      panStartRef.current = { x: ev.clientX, y: ev.clientY, panX: pan.x, panY: pan.y };
+    } else if (activePointersRef.current.size === 1) {
+      if (zoom > 1) {
+        panStartRef.current = { x: ev.clientX, y: ev.clientY, panX: pan.x, panY: pan.y };
+      } else if (mode === 'split' && !holdOriginal) {
+        draggingCurtainRef.current = true;
+        updateCurtainFromClientX(ev.clientX);
+      }
     }
   };
 
   const onStagePointerMove = (ev: ReactPointerEvent<HTMLDivElement>) => {
     if (draggingCurtainRef.current && stageRef.current) {
-      const rect = stageRef.current.getBoundingClientRect();
-      const pct = Math.max(0, Math.min(100, ((ev.clientX - rect.left) / rect.width) * 100));
-      setSplitPct(pct);
+      updateCurtainFromClientX(ev.clientX);
       return;
     }
     if (!activePointersRef.current.has(ev.pointerId)) return;
@@ -287,7 +327,7 @@ export function UpscalePreviewCompare({ preview }: Props) {
     if (zoom > 1) {
       const dx = ev.clientX - panStartRef.current.x;
       const dy = ev.clientY - panStartRef.current.y;
-      setPan({ x: panStartRef.current.panX + dx, y: panStartRef.current.panY + dy });
+      setPan(clampPan(panStartRef.current.panX + dx, panStartRef.current.panY + dy, zoom));
     }
   };
 
@@ -301,6 +341,9 @@ export function UpscalePreviewCompare({ preview }: Props) {
       const [rem] = Array.from(activePointersRef.current.values());
       panStartRef.current = { x: rem.x, y: rem.y, panX: pan.x, panY: pan.y };
     }
+    if (activePointersRef.current.size === 0) {
+      setInteracting(false);
+    }
     if (ev.currentTarget.hasPointerCapture?.(ev.pointerId)) {
       try {
         ev.currentTarget.releasePointerCapture(ev.pointerId);
@@ -313,6 +356,7 @@ export function UpscalePreviewCompare({ preview }: Props) {
   const onCurtainDown = (ev: ReactPointerEvent<HTMLDivElement>) => {
     ev.stopPropagation();
     draggingCurtainRef.current = true;
+    setInteracting(true);
     try {
       stageRef.current?.setPointerCapture(ev.pointerId);
     } catch {
@@ -320,24 +364,49 @@ export function UpscalePreviewCompare({ preview }: Props) {
     }
   };
 
-  const isInteracting = activePointersRef.current.size > 0;
   const transformStyle = {
     transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
     transformOrigin: 'center center',
-    transition: isInteracting ? 'none' : 'transform 120ms ease-out',
+    transition: interacting ? 'none' : 'transform 120ms ease-out',
   };
 
-  const splitHeightClass = isFullscreen ? 'h-[calc(100vh-195px)]' : 'h-[260px] sm:h-[360px]';
-  const sideHeightClass = isFullscreen ? 'h-[calc((100vh-205px)/2)] sm:h-[calc(100vh-195px)]' : 'h-[185px] sm:h-[300px]';
+  const onOrigLoadedMetadata = (e: React.SyntheticEvent<HTMLVideoElement>) => {
+    const el = e.currentTarget;
+    if (Number.isFinite(el.duration) && el.duration > 0) setDuration(el.duration);
+    if (el.paused && el.currentTime === 0) {
+      try {
+        el.currentTime = 0.01;
+      } catch {
+        // ignore
+      }
+    }
+  };
 
-  return (
+  const onUpLoadedMetadata = (e: React.SyntheticEvent<HTMLVideoElement>) => {
+    const el = e.currentTarget;
+    if (el.paused && el.currentTime === 0) {
+      try {
+        el.currentTime = 0.01;
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const splitHeightClass = isFullscreen ? 'flex-1 min-h-0' : 'h-[260px] sm:h-[360px]';
+  const sideHeightClass = isFullscreen ? 'h-full min-h-0' : 'h-[185px] sm:h-[300px]';
+
+  const segStart = preview.start_seconds || 0;
+  const segEnd = segStart + (preview.clip_seconds || duration);
+
+  const content = (
     <div
       ref={containerRef}
       className={`rounded-2xl border border-white/[0.1] bg-[#06080D] p-2.5 sm:p-3.5 space-y-2 ${
         pseudoFs
-          ? 'fixed inset-0 z-[70] flex flex-col justify-between rounded-none border-0 p-3'
+          ? 'fixed inset-0 z-[90] flex flex-col justify-between h-[100dvh] w-screen rounded-none border-0 bg-[#06080D] p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2'
           : nativeFs
-          ? 'flex flex-col justify-between w-screen h-screen rounded-none border-0 p-4'
+          ? 'flex flex-col justify-between w-screen h-[100dvh] rounded-none border-0 p-4 space-y-2'
           : ''
       }`}
     >
@@ -477,7 +546,7 @@ export function UpscalePreviewCompare({ preview }: Props) {
 
       {/* Stage */}
       {mode === 'split' ? (
-        <div className="space-y-1.5">
+        <div className={isFullscreen ? 'flex-1 min-h-0 flex flex-col gap-1.5' : 'space-y-1.5'}>
           <div
             ref={stageRef}
             onWheel={onStageWheel}
@@ -486,7 +555,7 @@ export function UpscalePreviewCompare({ preview }: Props) {
             onPointerUp={onStagePointerUp}
             onPointerCancel={onStagePointerUp}
             className={`relative w-full overflow-hidden rounded-xl bg-black select-none touch-none ${splitHeightClass} ${
-              zoom > 1 ? 'cursor-grab active:cursor-grabbing' : ''
+              zoom > 1 ? 'cursor-grab active:cursor-grabbing' : 'cursor-ew-resize'
             }`}
           >
             {/* Left: Original */}
@@ -498,10 +567,7 @@ export function UpscalePreviewCompare({ preview }: Props) {
                 loop
                 playsInline
                 preload="auto"
-                onLoadedMetadata={(e) => {
-                  const d = e.currentTarget.duration;
-                  if (Number.isFinite(d) && d > 0) setDuration(d);
-                }}
+                onLoadedMetadata={onOrigLoadedMetadata}
                 onError={() => setOrigError(true)}
                 className="h-full w-full object-contain pointer-events-none"
                 style={transformStyle}
@@ -520,6 +586,7 @@ export function UpscalePreviewCompare({ preview }: Props) {
                 loop
                 playsInline
                 preload="auto"
+                onLoadedMetadata={onUpLoadedMetadata}
                 onError={() => setUpError(true)}
                 className="h-full w-full object-contain pointer-events-none"
                 style={transformStyle}
@@ -561,21 +628,23 @@ export function UpscalePreviewCompare({ preview }: Props) {
               </span>
             )}
             <span className="pointer-events-none absolute bottom-2 left-2 z-10 rounded bg-black/65 px-1.5 py-0.5 text-[10px] text-zinc-300">
-              {zoom > 1 ? `${zoom.toFixed(1)}× · arraste p/ mover` : 'Pinça (2 dedos) para zoom'}
+              {zoom > 1 ? `${zoom.toFixed(1)}× · arraste p/ mover` : 'Arraste p/ comparar · pinça p/ zoom'}
             </span>
           </div>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            step={0.5}
-            value={effectiveSplit}
-            onChange={(e) => {
-              setHoldOriginal(false);
-              setSplitPct(Number(e.target.value));
-            }}
-            className="w-full accent-violet-400"
-          />
+          <div className="shrink-0 py-1">
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={0.5}
+              value={effectiveSplit}
+              onChange={(e) => {
+                setHoldOriginal(false);
+                setSplitPct(Number(e.target.value));
+              }}
+              className="w-full h-7 accent-violet-400 cursor-pointer"
+            />
+          </div>
         </div>
       ) : (
         <div
@@ -585,7 +654,11 @@ export function UpscalePreviewCompare({ preview }: Props) {
           onPointerMove={onStagePointerMove}
           onPointerUp={onStagePointerUp}
           onPointerCancel={onStagePointerUp}
-          className={`grid grid-cols-1 sm:grid-cols-2 gap-1.5 sm:gap-2 select-none touch-none ${
+          className={`${
+            isFullscreen
+              ? 'flex-1 min-h-0 grid grid-cols-1 sm:grid-cols-2 grid-rows-2 sm:grid-rows-1 gap-1.5 sm:gap-2'
+              : 'grid grid-cols-1 sm:grid-cols-2 gap-1.5 sm:gap-2'
+          } select-none ${zoom > 1 || isFullscreen ? 'touch-none' : 'touch-pan-y'} ${
             zoom > 1 ? 'cursor-grab active:cursor-grabbing' : ''
           }`}
         >
@@ -597,10 +670,7 @@ export function UpscalePreviewCompare({ preview }: Props) {
               loop
               playsInline
               preload="auto"
-              onLoadedMetadata={(e) => {
-                const d = e.currentTarget.duration;
-                if (Number.isFinite(d) && d > 0) setDuration(d);
-              }}
+              onLoadedMetadata={onOrigLoadedMetadata}
               onError={() => setOrigError(true)}
               className="h-full w-full object-contain pointer-events-none"
               style={transformStyle}
@@ -617,6 +687,7 @@ export function UpscalePreviewCompare({ preview }: Props) {
               loop
               playsInline
               preload="auto"
+              onLoadedMetadata={onUpLoadedMetadata}
               onError={() => setUpError(true)}
               className="h-full w-full object-contain pointer-events-none"
               style={transformStyle}
@@ -634,7 +705,7 @@ export function UpscalePreviewCompare({ preview }: Props) {
       )}
 
       {/* Timeline scrubber */}
-      <div className="flex items-center gap-2 font-mono text-[10px] text-zinc-400">
+      <div className="shrink-0 flex items-center gap-2 font-mono text-[10px] text-zinc-400">
         <span className="w-9 text-right">{curTime.toFixed(1)}s</span>
         <input
           type="range"
@@ -643,13 +714,19 @@ export function UpscalePreviewCompare({ preview }: Props) {
           step={0.05}
           value={Math.min(curTime, duration)}
           onChange={(e) => seekBoth(Number(e.target.value))}
-          className="flex-1 accent-emerald-400"
+          className="flex-1 h-7 accent-emerald-400 cursor-pointer"
         />
         <span className="w-9">{duration.toFixed(1)}s</span>
       </div>
 
       {/* Metrics strip */}
-      <div className="grid grid-cols-3 gap-1.5 sm:gap-2 text-[10px] sm:text-[11px]">
+      <div className="shrink-0 grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-2 text-[10px] sm:text-[11px]">
+        <div className="rounded-lg bg-white/[0.04] px-2 py-1.5">
+          <div className="text-zinc-500 text-[9px] sm:text-[10px]">Trecho</div>
+          <div className="font-mono text-sky-200 truncate">
+            {fmtTimestamp(segStart)} → {fmtTimestamp(segEnd)} · {preview.clip_seconds}s
+          </div>
+        </div>
         <div className="rounded-lg bg-white/[0.04] px-2 py-1.5">
           <div className="text-zinc-500 text-[9px] sm:text-[10px]">Resolução</div>
           <div className="font-mono text-zinc-200 truncate">
@@ -678,4 +755,9 @@ export function UpscalePreviewCompare({ preview }: Props) {
       </div>
     </div>
   );
+
+  if (pseudoFs && typeof document !== 'undefined') {
+    return createPortal(content, document.body);
+  }
+  return content;
 }

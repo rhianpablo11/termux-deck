@@ -1663,6 +1663,7 @@ def api_upscaler_preview(
         profile=body.profile,
         codec=body.codec,
         start_sec=body.start_sec,
+        clip_seconds=body.clip_seconds,
         is_vault=False,
         execution_target=body.execution_target,
     )
@@ -1791,6 +1792,7 @@ def api_vault_upscaler_preview(
         profile=body.profile,
         codec=body.codec,
         start_sec=body.start_sec,
+        clip_seconds=body.clip_seconds,
         is_vault=True,
         vault_rel_path=body.path,
         execution_target=body.execution_target,
