@@ -201,6 +201,17 @@ def _detect_gpu_name() -> str:
     return ""
 
 
+def _subproc_kwargs(include_stdin: bool = True) -> Dict[str, Any]:
+    kw: Dict[str, Any] = {}
+    if include_stdin:
+        kw["stdin"] = subprocess.DEVNULL
+    if platform.system() == "Windows":
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if flags:
+            kw["creationflags"] = flags
+    return kw
+
+
 def _find_best_ffmpeg() -> str:
     # On Windows, tools like GNU Octave may put a stripped ffmpeg.exe ahead of Winget/Gyan FFmpeg.
     candidates: List[str] = []
@@ -225,7 +236,7 @@ def _find_best_ffmpeg() -> str:
         seen.add(norm)
         # Prefer a build that supports libx264 (skip stripped builds)
         try:
-            res = subprocess.run([c, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=4.0, check=False)
+            res = subprocess.run([c, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=4.0, check=False, **_subproc_kwargs())
             if "libx264" in (res.stdout or "") and "libx265" in (res.stdout or ""):
                 return c
         except Exception:
@@ -278,7 +289,7 @@ def _probe_hw_encoders() -> List[str]:
             "-",
         ]
         try:
-            res = subprocess.run(cmd, capture_output=True, timeout=6.0, check=False)
+            res = subprocess.run(cmd, capture_output=True, timeout=6.0, check=False, **_subproc_kwargs())
             if res.returncode == 0:
                 working.append(enc)
         except Exception:
@@ -473,7 +484,7 @@ def _probe_ai_subprocess(
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, env=env, check=False)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, env=env, check=False, **_subproc_kwargs())
         # Accept AI_PXS even if Windows ncnn throws a tear-down exit code after successful inference
         for line in reversed((res.stdout or "").splitlines()):
             line = line.strip()
@@ -581,7 +592,7 @@ def _bench_one_dsp(codec: str, enc_list: List[str], threads: int) -> Tuple[float
     ]
     t0 = time.monotonic()
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=25.0, check=False)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=25.0, check=False, **_subproc_kwargs())
         dt = max(0.05, time.monotonic() - t0)
         if res.returncode == 0:
             return round((1280.0 * 720.0 * 12.0) / dt, 1), chosen_name
@@ -837,7 +848,7 @@ def _run_dsp_job(
         "-nostats",
         str(out_path),
     ]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, **_subproc_kwargs())
     _register_proc(proc)
     fps = 0.0
     speed = ""
@@ -942,6 +953,11 @@ def _run_ai_ncnn_job(
     audio_codec = str(job.get("audio_codec") or "").lower()
 
     net = _get_cached_ncnn_net(ai_info, threads, ncnn)
+    if ai_info.get("use_vk"):
+        mode_lbl = "FP16-storage" if ai_info.get("fp16_vk", True) else "FP32"
+        _log(f"  IA usando GPU Vulkan [{ai_info.get('gpu_idx', 0)}] {ai_info.get('gpu_name', '')} ({mode_lbl})")
+    else:
+        _log("  IA usando CPU (ncnn-cpu)")
 
     enc_args, _is_vaapi = _pick_encoder(codec, hw_encoders, "veryfast", crf, maxrate, threads)
     if _is_vaapi:
@@ -966,8 +982,8 @@ def _run_ai_ncnn_job(
     frame_bytes = src_w * src_h * 3
     total_frames = max(1, int(round(duration * fps))) if duration > 0 else 0
 
-    dec_proc = subprocess.Popen(dec_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    enc_proc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    dec_proc = subprocess.Popen(dec_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **_subproc_kwargs())
+    enc_proc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, **_subproc_kwargs(include_stdin=False))
     _register_proc(dec_proc)
     _register_proc(enc_proc)
     done = 0
@@ -1120,6 +1136,63 @@ def _load_worker_config() -> Dict[str, Any]:
         return {}
 
 
+def _bench_cache_path() -> Path:
+    return Path.home() / ".termux-deck-worker" / "benchmark.json"
+
+
+def _bench_cache_key(ffmpeg_bin: str, gpu_pref: str, tile: int, threads: int, ai_info: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "ffmpeg_bin": ffmpeg_bin,
+        "gpu_pref": (gpu_pref or "auto").strip().lower(),
+        "tile": int(tile),
+        "threads": int(threads),
+        "vk_candidates": [[int(i), str(n)] for i, n in (ai_info.get("vk_candidates") or [])],
+    }
+
+
+def _load_bench_cache(key: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    p = _bench_cache_path()
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict) or data.get("key") != key:
+            return None
+        if float(data.get("ai_in_pxs") or 0.0) <= 0 and float(data.get("dsp_out_pxs_h264") or 0.0) <= 0:
+            return None
+        return data
+    except Exception:
+        return None
+
+
+def _save_bench_cache(key: Dict[str, Any], ai_info: Dict[str, Any], hw_encoders: List[str], ai_pxs: float, dsp_h264: float, dsp_hevc: float) -> None:
+    if ai_pxs <= 0 and dsp_h264 <= 0:
+        return
+    p = _bench_cache_path()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "key": key,
+            "saved_at": time.time(),
+            "gpu_idx": int(ai_info.get("gpu_idx", -1)),
+            "gpu_name": str(ai_info.get("gpu_name") or ""),
+            "use_vk": bool(ai_info.get("use_vk", False)),
+            "fp16_vk": bool(ai_info.get("fp16_vk", True)),
+            "backend": str(ai_info.get("backend") or ""),
+            "hw_encoders": list(hw_encoders),
+            "ai_in_pxs": float(ai_pxs),
+            "dsp_out_pxs_h264": float(dsp_h264),
+            "dsp_out_pxs_hevc": float(dsp_hevc),
+        }
+        p.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        try:
+            os.chmod(p, 0o600)
+        except OSError:
+            pass
+    except Exception:
+        pass
+
+
 def main() -> int:
     _configure_stdio_utf8()
     signal.signal(signal.SIGINT, _handle_signal)
@@ -1143,6 +1216,7 @@ def main() -> int:
     ap.add_argument("--poll", type=float, default=3.0, help="Intervalo de verificação da fila (s)")
     ap.add_argument("--secure-wipe", action="store_true", default=default_secure, help="Sobrescreve arquivos temp com zeros em todos os jobs (sempre ativo no Cofre)")
     ap.add_argument("--skip-benchmark", action="store_true")
+    ap.add_argument("--rebenchmark", action="store_true", help="Ignora o cache de benchmark e recalibra o hardware")
     ap.add_argument("--no-auto-download", action="store_true")
     ap.add_argument("--model-dir", default=default_model_dir)
     ap.add_argument("--once", action="store_true", help="Executa no máximo 1 job e encerra")
@@ -1226,9 +1300,33 @@ def main() -> int:
 
     ai_pxs = dsp_h264 = dsp_hevc = 0.0
     if not args.skip_benchmark and ffmpeg_ok:
-        _log("Calibrando velocidade neste hardware (benchmark isolado)...")
-        ai_pxs, dsp_h264, dsp_hevc = _run_benchmark(ai_info, hw_encoders, args.threads, args.tile)
-        gpu_name = ai_info.get("gpu_name") or gpu_name
+        cache_key = _bench_cache_key(_FFMPEG_BIN, args.gpu, args.tile, args.threads, ai_info)
+        cached = None if (args.rebenchmark or args.self_test) else _load_bench_cache(cache_key)
+        if cached is not None:
+            ai_info["gpu_idx"] = int(cached.get("gpu_idx", ai_info.get("gpu_idx", -1)))
+            ai_info["gpu_name"] = str(cached.get("gpu_name") or ai_info.get("gpu_name") or "")
+            ai_info["use_vk"] = bool(cached.get("use_vk", False))
+            ai_info["fp16_vk"] = bool(cached.get("fp16_vk", True))
+            ai_info["backend"] = str(cached.get("backend") or ai_info.get("backend") or "")
+            hw_encoders[:] = list(cached.get("hw_encoders") or [])
+            ai_pxs = float(cached.get("ai_in_pxs") or 0.0)
+            dsp_h264 = float(cached.get("dsp_out_pxs_h264") or 0.0)
+            dsp_hevc = float(cached.get("dsp_out_pxs_hevc") or 0.0)
+            gpu_name = ai_info.get("gpu_name") or gpu_name
+            _log(
+                f"Calibração carregada do cache (use --rebenchmark p/ refazer): "
+                f"IA={ai_pxs / 1000:.0f}k px/s ({ai_info.get('backend') or 'off'} · {gpu_name or 'CPU'}) | "
+                f"H.264={dsp_h264 / 1e6:.1f}M px/s | HEVC={dsp_hevc / 1e6:.1f}M px/s"
+            )
+        else:
+            _log("Calibrando velocidade neste hardware (benchmark isolado)...")
+            ai_pxs, dsp_h264, dsp_hevc = _run_benchmark(ai_info, hw_encoders, args.threads, args.tile)
+            gpu_name = ai_info.get("gpu_name") or gpu_name
+            _save_bench_cache(cache_key, ai_info, hw_encoders, ai_pxs, dsp_h264, dsp_hevc)
+            _log(
+                f"Benchmark: IA={ai_pxs / 1000:.0f}k px/s ({ai_info.get('backend') or 'off'} · {gpu_name or 'CPU'}) | "
+                f"H.264={dsp_h264 / 1e6:.1f}M px/s | HEVC={dsp_hevc / 1e6:.1f}M px/s"
+            )
         hb_payload.update(
             {
                 "gpu_name": gpu_name[:160],
@@ -1238,10 +1336,6 @@ def main() -> int:
                 "dsp_out_pxs_h264": dsp_h264,
                 "dsp_out_pxs_hevc": dsp_hevc,
             }
-        )
-        _log(
-            f"Benchmark: IA={ai_pxs / 1000:.0f}k px/s ({ai_info.get('backend') or 'off'} · {gpu_name or 'CPU'}) | "
-            f"H.264={dsp_h264 / 1e6:.1f}M px/s | HEVC={dsp_hevc / 1e6:.1f}M px/s"
         )
 
     if args.self_test:

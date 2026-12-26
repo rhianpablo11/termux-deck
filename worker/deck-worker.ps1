@@ -1,7 +1,7 @@
 # Termux Deck - CLI para gerenciar o Worker PC no Windows (PowerShell)
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('setup', 'configure', 'start', 'stop', 'restart', 'toggle', 'status', 'logs', 'test', 'help')]
+    [ValidateSet('setup', 'configure', 'start', 'run', 'stop', 'restart', 'toggle', 'status', 'logs', 'test', 'rebench', 'help')]
     [string]$Command = 'status',
     [string]$Server = '',
     [string]$Token = '',
@@ -105,10 +105,22 @@ function Invoke-Start {
     }
 }
 
+function Invoke-Run {
+    if (-not (Test-Path $VenvPy)) { throw 'Ambiente virtual ausente. Execute: .\deck-worker.ps1 setup' }
+    if (-not (Test-Path $CfgFile)) { throw 'Nao configurado. Execute: .\deck-worker.ps1 configure' }
+    $env:Path = ([System.Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path', 'User'))
+    $env:PYTHONUTF8 = '1'
+    $env:PYTHONIOENCODING = 'utf-8'
+    & $VenvPy -u $WorkerPy
+}
+
 function Invoke-Stop {
     $running = Test-WorkerRunning
     if ($running -gt 0) {
-        Stop-Process -Id $running -ErrorAction SilentlyContinue
+        & taskkill /PID $running /T /F 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Stop-Process -Id $running -Force -ErrorAction SilentlyContinue
+        }
         Start-Sleep -Seconds 1
         Write-Host ("Worker desligado (PID " + $running + ").") -ForegroundColor Yellow
     } else {
@@ -137,6 +149,7 @@ switch ($Command) {
     'setup'     { Invoke-Setup }
     'configure' { Invoke-Configure }
     'start'     { Invoke-Start }
+    'run'       { Invoke-Run }
     'stop'      { Invoke-Stop }
     'restart'   { Invoke-Stop; Invoke-Start }
     'toggle'    { if ((Test-WorkerRunning) -gt 0) { Invoke-Stop } else { Invoke-Start } }
@@ -154,6 +167,17 @@ switch ($Command) {
             Write-Host 'Sem log ativo.'
         }
     }
-    'test'      { & $VenvPy $WorkerPy --self-test }
-    'help'      { Write-Host 'Comandos: setup | configure | start | stop | restart | toggle | status | logs [-Follow] | test' }
+    'test'      {
+        $env:Path = ([System.Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path', 'User'))
+        $env:PYTHONUTF8 = '1'
+        $env:PYTHONIOENCODING = 'utf-8'
+        & $VenvPy -u $WorkerPy --self-test
+    }
+    'rebench'   {
+        $env:Path = ([System.Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path', 'User'))
+        $env:PYTHONUTF8 = '1'
+        $env:PYTHONIOENCODING = 'utf-8'
+        & $VenvPy -u $WorkerPy --self-test --rebenchmark
+    }
+    'help'      { Write-Host 'Comandos: setup | configure | start | run | stop | restart | toggle | status | logs [-Follow] | test | rebench' }
 }
