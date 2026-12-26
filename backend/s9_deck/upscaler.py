@@ -734,11 +734,18 @@ def worker_heartbeat(worker_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         w["busy_job_id"] = str(busy_id)[:32] if busy_id else None
 
         if busy_id:
-            for j in _load_jobs_unlocked():
-                if j.get("id") == busy_id and j.get("assigned_worker_id") == worker_id:
-                    j["worker_heartbeat_at"] = now
-                    cancel_active = bool(j.get("cancel_requested"))
-                    break
+            if str(busy_id).startswith("preview:"):
+                pid = str(busy_id).split(":", 1)[1]
+                pt = _load_previews_unlocked().get(pid)
+                if pt and pt.get("assigned_worker_id") == worker_id:
+                    pt["worker_heartbeat_at"] = now
+                    cancel_active = bool(pt.get("cancel_requested"))
+            else:
+                for j in _load_jobs_unlocked():
+                    if j.get("id") == busy_id and j.get("assigned_worker_id") == worker_id:
+                        j["worker_heartbeat_at"] = now
+                        cancel_active = bool(j.get("cancel_requested"))
+                        break
 
         new_caps = (
             w.get("hostname"),
@@ -1321,6 +1328,8 @@ def clear_vault_previews() -> None:
 
 def _public_preview_task(t: Dict[str, Any]) -> Dict[str, Any]:
     is_v = bool(t.get("vault", False))
+    exec_t = str(t.get("execution_target") or "auto")
+    status = t["status"]
     out: Dict[str, Any] = {
         "preview_id": t["preview_id"],
         "source_name": str(t.get("source_name") or Path(str(t.get("source_path") or "")).name),
@@ -1328,7 +1337,10 @@ def _public_preview_task(t: Dict[str, Any]) -> Dict[str, Any]:
         "vault": is_v,
         "vault_rel_path": str(t.get("vault_rel_path") or "") if is_v else "",
         "created_at": t.get("created_at", 0),
-        "status": t["status"],
+        "status": status,
+        "execution_target": exec_t,
+        "assigned_worker_name": str(t.get("assigned_worker_name") or ""),
+        "waiting_worker": status == "queued" and exec_t == "remote",
         "progress_pct": round(float(t.get("progress_pct") or 0.0), 1),
         "fps": round(float(t.get("fps") or 0.0), 1),
         "eta_seconds": t.get("eta_seconds"),
@@ -1707,19 +1719,121 @@ def _run_preview_task(preview_id: str) -> None:
             _GPU_LOCK.release()
 
 
+def _generate_preview_view_mirror(pdir: Path, up_out: Path) -> None:
+    up_view = pdir / "up_view.mp4"
+    try:
+        def _lp() -> None:
+            try:
+                os.nice(14)
+            except Exception:
+                pass
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(up_out), "-map", "0:v:0", "-an",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16",
+                "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(up_view),
+            ],
+            timeout=60.0,
+            check=False,
+            preexec_fn=_lp,
+        )
+    except Exception:
+        pass
+
+
+def _prepare_preview_orig_clip(task: Dict[str, Any]) -> Path:
+    pid = str(task["preview_id"])
+    src = Path(str(task["source_path"]))
+    is_v = bool(task.get("vault", False))
+    _check_source_allowed(src, is_v)
+    if not src.is_file():
+        raise HTTPException(status_code=404, detail="Vídeo de origem não encontrado.")
+    pdir = UPSCALE_PREVIEW_DIR / pid
+    pdir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(pdir, 0o700)
+    except OSError:
+        pass
+    orig_out = pdir / "orig.mp4"
+    if orig_out.is_file() and orig_out.stat().st_size > 1024:
+        return orig_out
+    st = float(task.get("start_seconds") or 0.0)
+    clip_sec = float(task.get("clip_seconds") or 5.0)
+    tmp_orig = pdir / ".orig.tmp.mp4"
+    cmd = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-ss", f"{st:.3f}", "-i", str(src), "-t", f"{clip_sec:.3f}",
+        "-map", "0:v:0", "-an",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(tmp_orig),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=45.0, check=False)
+    if res.returncode != 0 or not tmp_orig.is_file() or tmp_orig.stat().st_size < 500:
+        tmp_orig.unlink(missing_ok=True)
+        detail = (res.stderr or "").strip()[-240:] or f"código {res.returncode}"
+        raise RuntimeError(f"Falha ao recortar clipe original da prévia: {detail}")
+    os.replace(str(tmp_orig), str(orig_out))
+    return orig_out
+
+
+def _requeue_stale_remote_previews() -> None:
+    now = time.time()
+    changed = False
+    with _LOCK:
+        for t in _load_previews_unlocked().values():
+            if t.get("status") != "running" or not t.get("assigned_worker_id"):
+                continue
+            hb = float(t.get("worker_heartbeat_at") or t.get("started_at") or now)
+            if (now - hb) > _REMOTE_HEARTBEAT_TIMEOUT:
+                wid = str(t.get("assigned_worker_id") or "")
+                _clear_worker_busy_unlocked(wid, f"preview:{t['preview_id']}")
+                retries = int(t.get("remote_retries") or 0) + 1
+                t["remote_retries"] = retries
+                t["assigned_worker_id"] = None
+                t["assigned_worker_name"] = ""
+                t["worker_heartbeat_at"] = None
+                if retries <= 2:
+                    t["status"] = "queued"
+                    t["progress_pct"] = 0.0
+                    t["fps"] = 0.0
+                    t["error"] = "Worker desconectou — prévia reenfileirada."
+                else:
+                    t["status"] = "error"
+                    t["error"] = "Worker externo perdeu conexão repetidamente na prévia."
+                changed = True
+        if changed:
+            _save_previews_unlocked()
+
+
 def _preview_worker_loop() -> None:
     while True:
+        _requeue_stale_remote_previews()
         next_id: Optional[str] = None
+        now = time.time()
+        local_ai_ok = ai_info()["available"]
         with _LOCK:
             tasks = _load_previews_unlocked()
             queued = sorted(
                 [t for t in tasks.values() if t.get("status") == "queued" and not t.get("cancel_requested")],
                 key=lambda x: float(x.get("created_at") or 0.0),
             )
-            if queued:
-                next_id = queued[0]["preview_id"]
+            for t in queued:
+                exec_t = str(t.get("execution_target") or "auto")
+                if exec_t == "remote":
+                    continue
+                prof = str(t.get("profile") or "cinema")
+                is_v = bool(t.get("vault", False))
+                if exec_t == "auto":
+                    if prof == "ai" and not local_ai_ok:
+                        continue
+                    compat_w = _best_online_worker(require_ai=(prof == "ai"), is_vault=is_v)
+                    if compat_w is not None and (now - float(t.get("created_at") or 0.0)) < _AUTO_REMOTE_GRACE_SEC:
+                        continue
+                next_id = t["preview_id"]
+                break
         if next_id is None:
-            _PREVIEW_WAKE.wait(timeout=15.0)
+            _PREVIEW_WAKE.wait(timeout=4.0)
             _PREVIEW_WAKE.clear()
             continue
         _run_preview_task(next_id)
@@ -1733,6 +1847,7 @@ def start_preview(
     start_sec: Optional[float] = None,
     is_vault: bool = False,
     vault_rel_path: str = "",
+    execution_target: str = "auto",
 ) -> Dict[str, Any]:
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise HTTPException(status_code=500, detail="ffmpeg/ffprobe não está instalado no servidor.")
@@ -1746,9 +1861,25 @@ def start_preview(
     target = (target or "1080p").lower()
     profile = (profile or "cinema").lower()
     codec = (codec or "h264").lower()
+    execution_target = (execution_target or "auto").lower()
+    if execution_target not in ("auto", "local", "remote"):
+        raise HTTPException(status_code=400, detail="Destino de processamento inválido.")
+
     info = probe_video(src)
     dims = compute_target_dims(info["width"], info["height"], target)
-    _validate_request_combo(info, dims, target, profile, codec)
+    base_reason = _combo_block_reason(info, dims, target, profile, codec, check_local_ai=False)
+    if base_reason:
+        raise HTTPException(status_code=400, detail=base_reason)
+    if profile == "ai":
+        local_ai = ai_info()["available"]
+        remote_ai = _best_online_worker(require_ai=True, is_vault=is_vault) is not None
+        if execution_target == "local" and not local_ai:
+            raise HTTPException(status_code=400, detail="IA Neural não está instalada neste servidor.")
+        if execution_target == "auto" and not local_ai and not remote_ai:
+            raise HTTPException(
+                status_code=400,
+                detail="IA Neural indisponível aqui e nenhum Worker PC com IA está online.",
+            )
 
     # Deduplicate if identical preview is already queued or running
     with _LOCK:
@@ -1758,6 +1889,7 @@ def start_preview(
                 and existing.get("target") == target
                 and existing.get("profile") == profile
                 and existing.get("codec") == codec
+                and str(existing.get("execution_target") or "auto") == execution_target
                 and existing.get("status") in ("queued", "running")
             ):
                 return _public_preview_task(existing)
@@ -1798,11 +1930,23 @@ def start_preview(
         "vault_rel_path": vault_rel_path if is_vault else "",
         "created_at": created_at,
         "status": "queued",
+        "execution_target": execution_target,
+        "assigned_worker_id": None,
+        "assigned_worker_name": "",
+        "worker_heartbeat_at": None,
+        "remote_retries": 0,
         "progress_pct": 0.0,
         "fps": 0.0,
         "eta_seconds": est_prev_sec,
         "clip_seconds": round(clip_sec, 1),
         "start_seconds": round(st, 1),
+        "src_w": int(info["width"]),
+        "src_h": int(info["height"]),
+        "dst_w": int(dims["dst_w"]),
+        "dst_h": int(dims["dst_h"]),
+        "src_fps": float(info["fps"]),
+        "duration": round(dur, 2),
+        "crf": int(enc["crf"]),
         "orig_res": f"{info['width']}×{info['height']}",
         "dst_res": f"{dims['dst_w']}×{dims['dst_h']}",
         "src_size_bytes": info["file_size"],
@@ -2478,6 +2622,105 @@ def _wait_thermal_if_needed() -> None:
 def worker_claim_job(worker: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     wid = str(worker["id"])
     now = time.time()
+
+    # Priority 1: queued previews (fast interactive feedback)
+    candidate_pv: Optional[Dict[str, Any]] = None
+    with _LOCK:
+        w_ref = next((item for item in _load_workers_unlocked() if item.get("id") == wid), None)
+        if w_ref is None:
+            raise HTTPException(status_code=401, detail="Worker revogado.")
+        if not w_ref.get("enabled", True):
+            return None
+        allow_vault = bool(w_ref.get("allow_vault", True))
+        has_ai = bool(w_ref.get("ai_available", False))
+        pv_sorted = sorted(
+            [
+                t
+                for t in _load_previews_unlocked().values()
+                if t.get("status") == "queued" and not t.get("cancel_requested")
+            ],
+            key=lambda x: float(x.get("created_at") or 0.0),
+        )
+        for t in pv_sorted:
+            exec_t = str(t.get("execution_target") or "auto")
+            if exec_t == "local":
+                continue
+            is_v = bool(t.get("vault", False))
+            if is_v and not allow_vault:
+                continue
+            if t.get("profile") == "ai" and not has_ai:
+                continue
+            if not Path(str(t.get("source_path") or "")).is_file():
+                continue
+            candidate_pv = dict(t)
+            break
+
+    if candidate_pv is not None:
+        pid = candidate_pv["preview_id"]
+        try:
+            orig_clip = _prepare_preview_orig_clip(candidate_pv)
+        except Exception as exc:
+            with _LOCK:
+                t_err = _load_previews_unlocked().get(pid)
+                if t_err and t_err.get("status") == "queued":
+                    t_err["status"] = "error"
+                    t_err["error"] = str(exc)[:300]
+                    _save_previews_unlocked()
+            orig_clip = None
+        if orig_clip is not None:
+            with _LOCK:
+                w_ref = next((item for item in _load_workers_unlocked() if item.get("id") == wid), None)
+                t_live = _load_previews_unlocked().get(pid)
+                if w_ref and w_ref.get("enabled", True) and t_live and t_live.get("status") == "queued" and not t_live.get("cancel_requested"):
+                    t_live["status"] = "running"
+                    t_live["started_at"] = now
+                    t_live["worker_heartbeat_at"] = now
+                    t_live["assigned_worker_id"] = wid
+                    t_live["assigned_worker_name"] = str(w_ref.get("name") or "Worker")
+                    t_live["progress_pct"] = 0.0
+                    t_live["fps"] = 0.0
+                    t_live["error"] = None
+                    w_ref["busy_job_id"] = f"preview:{pid}"
+                    w_ref["last_seen"] = now
+                    _save_previews_unlocked()
+                    _save_workers_unlocked()
+                    is_v = bool(t_live.get("vault", False))
+                    # Fallback dims if legacy queued entry lacked them
+                    if "src_w" not in t_live:
+                        p_info = probe_video(Path(t_live["source_path"]))
+                        p_dims = compute_target_dims(p_info["width"], p_info["height"], str(t_live["target"]))
+                        src_w, src_h = p_info["width"], p_info["height"]
+                        dst_w, dst_h = p_dims["dst_w"], p_dims["dst_h"]
+                        src_fps = p_info["fps"]
+                        crf = int(_compute_encode_params(str(t_live["codec"]), str(t_live["profile"]), str(t_live["target"]), p_info["bitrate_kbps"])["crf"])
+                    else:
+                        src_w, src_h = int(t_live["src_w"]), int(t_live["src_h"])
+                        dst_w, dst_h = int(t_live["dst_w"]), int(t_live["dst_h"])
+                        src_fps = float(t_live.get("src_fps") or 24.0)
+                        crf = int(t_live.get("crf") or 22)
+                    return {
+                        "kind": "preview",
+                        "preview_id": pid,
+                        "job_id": pid,
+                        "display_name": f"vault-preview-{pid}" if is_v else str(t_live.get("source_name") or pid),
+                        "vault": is_v,
+                        "input_ext": ".mp4",
+                        "src_w": src_w,
+                        "src_h": src_h,
+                        "dst_w": dst_w,
+                        "dst_h": dst_h,
+                        "fps": src_fps,
+                        "duration": float(t_live.get("clip_seconds") or 5.0),
+                        "target": t_live["target"],
+                        "profile": t_live["profile"],
+                        "codec": t_live["codec"],
+                        "crf": crf,
+                        "maxrate_kbps": int(t_live.get("maxrate_kbps") or 4500),
+                        "audio_codec": "",
+                        "file_size": int(orig_clip.stat().st_size),
+                    }
+
+    # Priority 2: queued full video jobs
     with _LOCK:
         w_ref = next((item for item in _load_workers_unlocked() if item.get("id") == wid), None)
         if w_ref is None:
@@ -2515,6 +2758,7 @@ def worker_claim_job(worker: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             _save_jobs_unlocked()
             _save_workers_unlocked()
             return {
+                "kind": "job",
                 "job_id": j["id"],
                 "display_name": f"vault-{j['id']}" if is_v else j["source_name"],
                 "vault": is_v,
@@ -2534,6 +2778,137 @@ def worker_claim_job(worker: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 "file_size": int(src.stat().st_size),
             }
     return None
+
+
+def worker_get_preview_input(worker_id: str, preview_id: str) -> Path:
+    with _LOCK:
+        t = _load_previews_unlocked().get(preview_id)
+        if not t:
+            raise HTTPException(status_code=404, detail="Prévia não encontrada.")
+        if t.get("assigned_worker_id") != worker_id or t.get("status") != "running":
+            raise HTTPException(status_code=403, detail="Esta prévia não pertence a este worker.")
+        orig_clip = UPSCALE_PREVIEW_DIR / preview_id / "orig.mp4"
+        if not orig_clip.is_file():
+            raise HTTPException(status_code=404, detail="Clipe original da prévia não encontrado.")
+        t["worker_heartbeat_at"] = time.time()
+        return orig_clip
+
+
+def worker_update_preview_progress(
+    worker_id: str,
+    preview_id: str,
+    progress_pct: float,
+    fps: float,
+    speed: str,
+    eta_seconds: Optional[int],
+) -> Dict[str, Any]:
+    with _LOCK:
+        t = _load_previews_unlocked().get(preview_id)
+        if not t:
+            raise HTTPException(status_code=404, detail="Prévia não encontrada.")
+        if t.get("assigned_worker_id") != worker_id:
+            raise HTTPException(status_code=403, detail="Esta prévia não pertence a este worker.")
+        t["worker_heartbeat_at"] = time.time()
+        t["progress_pct"] = max(0.0, min(99.9, float(progress_pct)))
+        t["fps"] = max(0.0, float(fps))
+        t["eta_seconds"] = eta_seconds
+        return {"ok": True, "cancel_requested": bool(t.get("cancel_requested"))}
+
+
+def worker_prepare_preview_upload(worker_id: str, preview_id: str) -> Tuple[Path, int]:
+    with _LOCK:
+        t = _load_previews_unlocked().get(preview_id)
+        if not t:
+            raise HTTPException(status_code=404, detail="Prévia não encontrada.")
+        if t.get("assigned_worker_id") != worker_id or t.get("status") != "running":
+            raise HTTPException(status_code=403, detail="Esta prévia não pertence a este worker.")
+        if t.get("cancel_requested"):
+            raise HTTPException(status_code=409, detail="Prévia cancelada pelo usuário.")
+        pdir = UPSCALE_PREVIEW_DIR / preview_id
+        pdir.mkdir(parents=True, exist_ok=True)
+        try:
+            free_bytes = shutil.disk_usage(str(pdir)).free
+        except OSError:
+            free_bytes = 512 * 1024 * 1024
+        t["worker_heartbeat_at"] = time.time()
+        return pdir / ".up.tmp.mp4", free_bytes
+
+
+def worker_complete_preview_upload(worker_id: str, preview_id: str) -> Dict[str, Any]:
+    with _LOCK:
+        t = _load_previews_unlocked().get(preview_id)
+        if not t:
+            raise HTTPException(status_code=404, detail="Prévia não encontrada.")
+        if t.get("assigned_worker_id") != worker_id or t.get("status") != "running":
+            raise HTTPException(status_code=403, detail="Esta prévia não pertence a este worker.")
+        pdir = UPSCALE_PREVIEW_DIR / preview_id
+        tmp_up = pdir / ".up.tmp.mp4"
+        up_out = pdir / "up.mp4"
+        orig_out = pdir / "orig.mp4"
+        if t.get("cancel_requested"):
+            shutil.rmtree(pdir, ignore_errors=True)
+            t["status"] = "cancelled"
+            t["eta_seconds"] = None
+            _clear_worker_busy_unlocked(worker_id, f"preview:{preview_id}")
+            _save_previews_unlocked()
+            return {"ok": False, "cancelled": True}
+        if not tmp_up.is_file() or tmp_up.stat().st_size < 500:
+            tmp_up.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail="Prévia enviada está vazia ou incompleta.")
+        os.replace(str(tmp_up), str(up_out))
+        codec = str(t.get("codec") or "h264")
+        elapsed = max(0.2, time.time() - float(t.get("started_at") or time.time()))
+        dur = float(t.get("duration") or 0.0)
+        clip_sec = float(t.get("clip_seconds") or 5.0)
+        clip_orig_bytes = orig_out.stat().st_size if orig_out.is_file() else 0
+        clip_up_bytes = up_out.stat().st_size
+        ratio = (dur / clip_sec) if (dur > 0 and clip_sec > 0) else 1.0
+
+    if codec == "hevc":
+        _generate_preview_view_mirror(pdir, up_out)
+
+    with _LOCK:
+        t = _load_previews_unlocked().get(preview_id)
+        if t:
+            t.update(
+                {
+                    "status": "done",
+                    "progress_pct": 100.0,
+                    "eta_seconds": 0,
+                    "elapsed_seconds": round(elapsed, 1),
+                    "clip_orig_bytes": clip_orig_bytes,
+                    "clip_up_bytes": clip_up_bytes,
+                    "est_output_bytes": int(clip_up_bytes * ratio),
+                    "est_total_seconds": int(elapsed * ratio),
+                    "error": None,
+                }
+            )
+            persisted = {
+                **_public_preview_task(t),
+                "source_path": t["source_path"],
+                "vault_rel_path": t.get("vault_rel_path", ""),
+            }
+            save_json_atomic(pdir / "meta.json", persisted, mode=0o600)
+            _clear_worker_busy_unlocked(worker_id, f"preview:{preview_id}")
+            _save_previews_unlocked()
+    return {"ok": True, "preview_id": preview_id}
+
+
+def worker_fail_preview(worker_id: str, preview_id: str, error: str, cancelled: bool = False) -> Dict[str, Any]:
+    with _LOCK:
+        t = _load_previews_unlocked().get(preview_id)
+        if not t:
+            raise HTTPException(status_code=404, detail="Prévia não encontrada.")
+        if t.get("assigned_worker_id") != worker_id:
+            raise HTTPException(status_code=403, detail="Esta prévia não pertence a este worker.")
+        tmp_up = UPSCALE_PREVIEW_DIR / preview_id / ".up.tmp.mp4"
+        tmp_up.unlink(missing_ok=True)
+        t["status"] = "cancelled" if (cancelled or t.get("cancel_requested")) else "error"
+        t["error"] = None if t["status"] == "cancelled" else (error.strip()[:400] or "Falha no Worker externo.")
+        t["eta_seconds"] = None
+        _clear_worker_busy_unlocked(worker_id, f"preview:{preview_id}")
+        _save_previews_unlocked()
+        return {"ok": True, "status": t["status"]}
 
 
 def worker_get_job_input(worker_id: str, job_id: str) -> Tuple[Path, bool]:
@@ -2773,6 +3148,11 @@ def start_worker() -> None:
             if t.get("status") == "running":
                 sp = Path(str(t.get("source_path") or ""))
                 if sp.is_file():
+                    if t.get("assigned_worker_id"):
+                        _clear_worker_busy_unlocked(str(t["assigned_worker_id"]), f"preview:{t['preview_id']}")
+                        t["assigned_worker_id"] = None
+                        t["assigned_worker_name"] = ""
+                        t["worker_heartbeat_at"] = None
                     t["status"] = "queued"
                     t["progress_pct"] = 0.0
                     t["fps"] = 0.0

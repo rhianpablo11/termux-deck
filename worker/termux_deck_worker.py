@@ -202,7 +202,12 @@ def _probe_hw_encoders() -> List[str]:
     ]
     working: List[str] = []
     for enc, extra in candidates:
-        vf = "format=nv12,hwupload" if enc.endswith("_vaapi") else "format=yuv420p"
+        if enc.endswith("_vaapi"):
+            vf = "format=nv12,hwupload"
+        elif enc.endswith("_qsv"):
+            vf = "format=nv12"
+        else:
+            vf = "format=yuv420p"
         cmd = [
             "ffmpeg",
             "-hide_banner",
@@ -263,7 +268,27 @@ def _ensure_ncnn_model(model_dir: Path, auto_download: bool) -> Tuple[Path, Path
     return param, mbin
 
 
-def _detect_ai_backend(model_dir: Path, auto_download: bool) -> Dict[str, Any]:
+_SOFTWARE_GPU_WORDS = ("llvmpipe", "swiftshader", "lavapipe", "software")
+_DISCRETE_GPU_WORDS = ("nvidia", "geforce", "rtx", "gtx", "quadro", "tesla", "radeon rx", "intel arc", "arc a", "arc b")
+
+
+def _list_vulkan_gpus(ncnn_mod) -> List[Tuple[int, str, bool]]:
+    found: List[Tuple[int, str, bool]] = []
+    try:
+        count = ncnn_mod.get_gpu_count()
+        for i in range(count):
+            name = str(ncnn_mod.get_gpu_info(i).device_name() or "").strip()
+            low = name.lower()
+            if not name or any(w in low for w in _SOFTWARE_GPU_WORDS):
+                continue
+            is_discrete = any(w in low for w in _DISCRETE_GPU_WORDS)
+            found.append((i, name, is_discrete))
+    except Exception:
+        pass
+    return found
+
+
+def _detect_ai_backend(model_dir: Path, auto_download: bool, gpu_pref: str = "auto") -> Dict[str, Any]:
     # 1. Preferred: Python ncnn + cv2 + numpy (zero intermediate frame files on disk)
     try:
         import cv2  # noqa: F401
@@ -272,23 +297,34 @@ def _detect_ai_backend(model_dir: Path, auto_download: bool) -> Dict[str, Any]:
 
         param, mbin = _ensure_ncnn_model(model_dir, auto_download)
         if param.is_file() and mbin.is_file():
-            use_vk = False
+            gpus = _list_vulkan_gpus(ncnn)
+            if gpus:
+                _log("GPUs Vulkan detectadas: " + ", ".join(f"[{i}] {n}" for i, n, _d in gpus))
+            pref = (gpu_pref or "auto").strip().lower()
+            chosen_idx = -1
             dev_name = "CPU"
-            try:
-                for i in range(ncnn.get_gpu_count()):
-                    name = str(ncnn.get_gpu_info(i).device_name() or "")
-                    low = name.lower()
-                    if name and "llvmpipe" not in low and "swiftshader" not in low:
-                        use_vk = True
-                        dev_name = name
-                        break
-            except Exception:
-                pass
+            use_vk = False
+            candidates: List[Tuple[int, str]] = []
+            if pref != "cpu" and gpus:
+                if pref.isdigit():
+                    target_i = int(pref)
+                    match = [g for g in gpus if g[0] == target_i]
+                    if match:
+                        candidates.append((match[0][0], match[0][1]))
+                else:
+                    # Prefer discrete GPU (e.g. NVIDIA/RTX/GTX/RX/Arc) over integrated (Intel HD/UHD)
+                    ordered = sorted(gpus, key=lambda g: (0 if g[2] else 1, g[0]))
+                    candidates = [(i, n) for i, n, _d in ordered]
+            if candidates:
+                chosen_idx, dev_name = candidates[0]
+                use_vk = True
             return {
                 "available": True,
                 "backend": "ncnn-vulkan" if use_vk else "ncnn-cpu",
                 "gpu_name": dev_name if use_vk else _detect_gpu_name(),
                 "use_vk": use_vk,
+                "gpu_idx": chosen_idx,
+                "vk_candidates": candidates,
                 "param": str(param),
                 "bin": str(mbin),
                 "cli_path": "",
@@ -309,6 +345,8 @@ def _detect_ai_backend(model_dir: Path, auto_download: bool) -> Dict[str, Any]:
             "backend": "realesrgan-cli",
             "gpu_name": _detect_gpu_name() or "Vulkan GPU",
             "use_vk": True,
+            "gpu_idx": 0,
+            "vk_candidates": [],
             "param": "",
             "bin": "",
             "cli_path": cli,
@@ -319,10 +357,62 @@ def _detect_ai_backend(model_dir: Path, auto_download: bool) -> Dict[str, Any]:
         "backend": "",
         "gpu_name": _detect_gpu_name(),
         "use_vk": False,
+        "gpu_idx": -1,
+        "vk_candidates": [],
         "param": "",
         "bin": "",
         "cli_path": "",
     }
+
+
+def _bench_ai_single(param: str, mbin: str, use_vk: bool, gpu_idx: int, threads: int, tile: int) -> float:
+    import ncnn  # type: ignore
+    import numpy as np  # type: ignore
+
+    net = ncnn.Net()
+    net.opt.use_vulkan_compute = use_vk
+    if use_vk and gpu_idx >= 0 and hasattr(net, "set_vulkan_device"):
+        net.set_vulkan_device(gpu_idx)
+    net.opt.use_fp16_packed = True
+    net.opt.use_fp16_storage = not use_vk
+    net.opt.use_fp16_arithmetic = not use_vk
+    net.opt.num_threads = threads
+    if net.load_param(param) != 0 or net.load_model(mbin) != 0:
+        raise RuntimeError("Falha ao carregar modelo NCNN.")
+    frame = np.zeros((240, 320, 3), dtype=np.uint8)
+    _ncnn_upscale_frame(net, frame, tile, 8, ncnn, np)
+    t0 = time.monotonic()
+    for _ in range(3):
+        _ncnn_upscale_frame(net, frame, tile, 8, ncnn, np)
+    dt = max(0.02, time.monotonic() - t0)
+    return round((3.0 * 320.0 * 240.0) / dt, 1)
+
+
+def _probe_ai_subprocess(param: str, mbin: str, use_vk: bool, gpu_idx: int, threads: int, tile: int, timeout_s: float = 20.0) -> Optional[float]:
+    cmd = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--bench-ai-only",
+        "--bench-param", param,
+        "--bench-bin", mbin,
+        "--bench-gpu-idx", str(gpu_idx if use_vk else -1),
+        "--threads", str(threads),
+        "--tile", str(tile),
+    ]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, check=False)
+        if res.returncode == 0:
+            for line in reversed((res.stdout or "").splitlines()):
+                line = line.strip()
+                if line.startswith("AI_PXS="):
+                    val = float(line.split("=", 1)[1])
+                    if val > 0:
+                        return val
+    except subprocess.TimeoutExpired:
+        _log(f"Aviso: Vulkan GPU [{gpu_idx}] excedeu {timeout_s:.0f}s no warmup.")
+    except Exception as exc:
+        _log(f"Aviso no teste IA isolado: {exc}")
+    return None
 
 
 def _pick_encoder(codec: str, hw_encoders: List[str], preset: str, crf: int, maxrate: int, threads: int) -> Tuple[List[str], bool]:
@@ -425,30 +515,35 @@ def _run_benchmark(ai_info: Dict[str, Any], hw_encoders: List[str], threads: int
         except Exception:
             pass
 
-    # Benchmark AI on 3 synthetic 320x240 frames (if Python ncnn available)
+    # Crash-proof AI benchmark in isolated subprocess (auto-falls back across GPUs -> CPU)
     if ai_info.get("available") and ai_info.get("backend", "").startswith("ncnn-"):
-        try:
-            import ncnn  # type: ignore
-            import numpy as np  # type: ignore
-
-            net = ncnn.Net()
-            use_vk = bool(ai_info["use_vk"])
-            net.opt.use_vulkan_compute = use_vk
-            net.opt.use_fp16_packed = True
-            net.opt.use_fp16_storage = not use_vk
-            net.opt.use_fp16_arithmetic = not use_vk
-            net.opt.num_threads = threads
-            if net.load_param(ai_info["param"]) == 0 and net.load_model(ai_info["bin"]) == 0:
-                frame = np.zeros((240, 320, 3), dtype=np.uint8)
-                # Warmup 1 frame (compiles Vulkan shaders)
-                _ncnn_upscale_frame(net, frame, tile, 8, ncnn, np)
-                t0 = time.monotonic()
-                for _ in range(3):
-                    _ncnn_upscale_frame(net, frame, tile, 8, ncnn, np)
-                dt = max(0.02, time.monotonic() - t0)
-                ai_pxs = round((3.0 * 320.0 * 240.0) / dt, 1)
-        except Exception as exc:
-            _log(f"Aviso no benchmark IA: {exc}")
+        vk_candidates: List[Tuple[int, str]] = list(ai_info.get("vk_candidates") or [])
+        if ai_info.get("use_vk") and vk_candidates:
+            picked = False
+            for idx, name in vk_candidates:
+                _log(f"Testando IA Vulkan em [{idx}] {name}...")
+                pxs = _probe_ai_subprocess(ai_info["param"], ai_info["bin"], True, idx, threads, tile, timeout_s=20.0)
+                if pxs and pxs > 0:
+                    ai_pxs = pxs
+                    ai_info["gpu_idx"] = idx
+                    ai_info["gpu_name"] = name
+                    ai_info["use_vk"] = True
+                    ai_info["backend"] = "ncnn-vulkan"
+                    picked = True
+                    break
+                _log(f"Aviso: [{idx}] {name} falhou ou travou no Vulkan — tentando próxima opção...")
+            if not picked:
+                _log("Usando fallback seguro: IA em CPU (ncnn-cpu).")
+                ai_info["use_vk"] = False
+                ai_info["gpu_idx"] = -1
+                ai_info["backend"] = "ncnn-cpu"
+                pxs = _probe_ai_subprocess(ai_info["param"], ai_info["bin"], False, -1, threads, tile, timeout_s=25.0)
+                if pxs:
+                    ai_pxs = pxs
+        else:
+            pxs = _probe_ai_subprocess(ai_info["param"], ai_info["bin"], False, -1, threads, tile, timeout_s=25.0)
+            if pxs:
+                ai_pxs = pxs
 
     return ai_pxs, dsp_h264, dsp_hevc
 
@@ -703,7 +798,10 @@ def _run_ai_ncnn_job(
 
     net = ncnn.Net()
     use_vk = bool(ai_info["use_vk"])
+    gpu_idx = int(ai_info.get("gpu_idx", -1))
     net.opt.use_vulkan_compute = use_vk
+    if use_vk and gpu_idx >= 0 and hasattr(net, "set_vulkan_device"):
+        net.set_vulkan_device(gpu_idx)
     net.opt.use_fp16_packed = True
     net.opt.use_fp16_storage = not use_vk
     net.opt.use_fp16_arithmetic = not use_vk
@@ -798,6 +896,10 @@ def _process_job(
 ) -> None:
     global _ACTIVE_DIR, _ACTIVE_SECURE_WIPE
     job_id = str(job["job_id"])
+    kind = str(job.get("kind") or "job")
+    is_preview = kind == "preview"
+    api_prefix = f"/api/upscaler/worker/previews/{job_id}" if is_preview else f"/api/upscaler/worker/jobs/{job_id}"
+    kind_label = "Prévia" if is_preview else "Job"
     is_vault = bool(job.get("vault", False))
     display = str(job.get("display_name") or job_id)
     secure_wipe = is_vault or force_secure_wipe
@@ -809,7 +911,7 @@ def _process_job(
     out_path = tmpdir / "out.mp4"
 
     _log(
-        f"▶ Job {display} ({job['src_w']}×{job['src_h']} → {job['dst_w']}×{job['dst_h']} · "
+        f"▶ {kind_label} {display} ({job['src_w']}×{job['src_h']} → {job['dst_w']}×{job['dst_h']} · "
         f"{job['profile']} · {job['codec'].upper()} · temp={'RAM' if in_ram else 'disk'})"
     )
 
@@ -820,7 +922,7 @@ def _process_job(
         try:
             res = client.json_req(
                 "POST",
-                f"/api/upscaler/worker/jobs/{job_id}/progress",
+                f"{api_prefix}/progress",
                 {"progress_pct": pct, "fps": fps, "speed": speed, "eta_seconds": eta},
                 timeout=10.0,
             )
@@ -832,7 +934,7 @@ def _process_job(
 
     try:
         client.download_stream(
-            f"/api/upscaler/worker/jobs/{job_id}/input",
+            f"{api_prefix}/input",
             in_path,
             lambda: _STOP_EVENT.is_set(),
         )
@@ -848,19 +950,19 @@ def _process_job(
         else:
             _run_dsp_job(job, in_path, out_path, hw_encoders, threads, _report)
 
-        if not out_path.is_file() or out_path.stat().st_size <= 1024:
+        if not out_path.is_file() or out_path.stat().st_size <= (500 if is_preview else 1024):
             raise RuntimeError("Saída gerada está vazia.")
         _report(99.5, 0.0, "", 1)
-        client.upload_stream(f"/api/upscaler/worker/jobs/{job_id}/upload", out_path)
-        _log(f"✔ Concluído e enviado: {display} (rastro local apagado)")
+        client.upload_stream(f"{api_prefix}/upload", out_path)
+        _log(f"✔ {kind_label} concluído e enviado: {display} (rastro local apagado)")
     except Exception as exc:
         msg = str(exc)
         cancelled = msg == "CANCELLED" or cancel_flag or _STOP_EVENT.is_set()
-        _log(f"{'■ Cancelado' if cancelled else '✖ Erro'}: {display}" + ("" if cancelled else f" — {msg}"))
+        _log(f"{'■ Cancelado' if cancelled else '✖ Erro'} ({kind_label}): {display}" + ("" if cancelled else f" — {msg}"))
         try:
             client.json_req(
                 "POST",
-                f"/api/upscaler/worker/jobs/{job_id}/fail",
+                f"{api_prefix}/fail",
                 {"error": "" if cancelled else msg[:400], "cancelled": cancelled},
                 timeout=10.0,
             )
@@ -892,6 +994,7 @@ def main() -> int:
     default_threads = int(saved_cfg.get("threads") or max(2, min(8, os.cpu_count() or 4)))
     default_tile = int(saved_cfg.get("tile") or 200)
     default_secure = bool(saved_cfg.get("secure_wipe", False))
+    default_gpu = str(saved_cfg.get("gpu") or "auto")
     default_model_dir = str(saved_cfg.get("model_dir") or (Path.home() / ".termux-deck-worker" / "models"))
 
     ap = argparse.ArgumentParser(description="Termux Deck — Worker Externo (PC / GPU Auxiliar)")
@@ -899,6 +1002,7 @@ def main() -> int:
     ap.add_argument("--token", default=default_token, help="Token do worker (tdw_...)")
     ap.add_argument("--threads", type=int, default=default_threads)
     ap.add_argument("--tile", type=int, default=default_tile, help="Tamanho do tile IA (200 recomendado para GPUs 2 GB)")
+    ap.add_argument("--gpu", default=default_gpu, help="Seleção de GPU Vulkan: auto, cpu ou índice (ex.: 1)")
     ap.add_argument("--poll", type=float, default=3.0, help="Intervalo de verificação da fila (s)")
     ap.add_argument("--secure-wipe", action="store_true", default=default_secure, help="Sobrescreve arquivos temp com zeros em todos os jobs (sempre ativo no Cofre)")
     ap.add_argument("--skip-benchmark", action="store_true")
@@ -906,7 +1010,27 @@ def main() -> int:
     ap.add_argument("--model-dir", default=default_model_dir)
     ap.add_argument("--once", action="store_true", help="Executa no máximo 1 job e encerra")
     ap.add_argument("--self-test", action="store_true", help="Testa hardware, codecs e IA sem conectar ao servidor")
+    ap.add_argument("--bench-ai-only", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--bench-param", default="", help=argparse.SUPPRESS)
+    ap.add_argument("--bench-bin", default="", help=argparse.SUPPRESS)
+    ap.add_argument("--bench-gpu-idx", type=int, default=-1, help=argparse.SUPPRESS)
     args = ap.parse_args()
+
+    if args.bench_ai_only:
+        try:
+            pxs = _bench_ai_single(
+                args.bench_param,
+                args.bench_bin,
+                args.bench_gpu_idx >= 0,
+                args.bench_gpu_idx,
+                args.threads,
+                args.tile,
+            )
+            print(f"AI_PXS={pxs}", flush=True)
+            return 0
+        except Exception as exc:
+            print(f"ERR={exc}", file=sys.stderr, flush=True)
+            return 1
 
     cleaned = _cleanup_orphaned_temp_dirs()
     if cleaned:
@@ -915,33 +1039,15 @@ def main() -> int:
     os_name = f"{platform.system()} {platform.release()}"
     cpu_name = _detect_cpu_name()
     hw_encoders = _probe_hw_encoders()
-    ai_info = _detect_ai_backend(Path(args.model_dir), auto_download=not args.no_auto_download)
+    ai_info = _detect_ai_backend(Path(args.model_dir), auto_download=not args.no_auto_download, gpu_pref=args.gpu)
     gpu_name = ai_info.get("gpu_name") or _detect_gpu_name()
 
     _log(f"Sistema: {os_name} | CPU: {cpu_name}")
-    _log(f"GPU: {gpu_name or 'N/A'} | IA: {ai_info.get('backend') or 'indisponível'}")
+    _log(f"GPU preferida: {gpu_name or 'N/A'} | IA: {ai_info.get('backend') or 'indisponível'}")
     _log(f"HW Encoders ativos: {', '.join(hw_encoders) if hw_encoders else 'nenhum (usará CPU libx264/libx265)'}")
 
-    ai_pxs = dsp_h264 = dsp_hevc = 0.0
-    if not args.skip_benchmark and shutil.which("ffmpeg"):
-        _log("Calibrando velocidade neste hardware (~2-4s)...")
-        ai_pxs, dsp_h264, dsp_hevc = _run_benchmark(ai_info, hw_encoders, args.threads, args.tile)
-        _log(
-            f"Benchmark: IA={ai_pxs / 1000:.0f}k px/s | "
-            f"H.264={dsp_h264 / 1e6:.1f}M px/s | HEVC={dsp_hevc / 1e6:.1f}M px/s"
-        )
-
-    if args.self_test:
-        return 0
-
-    if not args.server or not args.token:
-        ap.error("--server e --token são obrigatórios (ou defina DECK_WORKER_SERVER / DECK_WORKER_TOKEN).")
-    if not shutil.which("ffmpeg"):
-        _log("ERRO: ffmpeg não encontrado no PATH.")
-        return 2
-
-    client = DeckClient(args.server, args.token)
-    hb_payload = {
+    client: Optional[DeckClient] = None
+    hb_payload: Dict[str, Any] = {
         "hostname": platform.node()[:120],
         "os_name": os_name[:120],
         "cpu_name": cpu_name[:160],
@@ -949,13 +1055,49 @@ def main() -> int:
         "ai_available": bool(ai_info.get("available")),
         "ai_backend": str(ai_info.get("backend") or ""),
         "hw_encoders": hw_encoders,
-        "ai_in_pxs": ai_pxs,
-        "dsp_out_pxs_h264": dsp_h264,
-        "dsp_out_pxs_hevc": dsp_hevc,
+        "ai_in_pxs": 0.0,
+        "dsp_out_pxs_h264": 0.0,
+        "dsp_out_pxs_hevc": 0.0,
         "busy_job_id": None,
     }
 
-    _log(f"Conectando ao Termux Deck em {args.server}...")
+    # Send initial heartbeat IMMEDIATELY before benchmark so the PC shows ONLINE in ~1s!
+    if not args.self_test:
+        if not args.server or not args.token:
+            ap.error("--server e --token são obrigatórios (ou defina DECK_WORKER_SERVER / DECK_WORKER_TOKEN).")
+        if not shutil.which("ffmpeg"):
+            _log("ERRO: ffmpeg não encontrado no PATH.")
+            return 2
+        client = DeckClient(args.server, args.token)
+        _log(f"Conectando ao Termux Deck em {args.server}...")
+        try:
+            client.json_req("POST", "/api/upscaler/worker/heartbeat", hb_payload)
+            _log("● Online no painel! Calibrando velocidade em segurança...")
+        except Exception as exc:
+            _log(f"Aviso na conexão inicial: {exc}")
+
+    ai_pxs = dsp_h264 = dsp_hevc = 0.0
+    if not args.skip_benchmark and shutil.which("ffmpeg"):
+        _log("Calibrando velocidade neste hardware (benchmark isolado)...")
+        ai_pxs, dsp_h264, dsp_hevc = _run_benchmark(ai_info, hw_encoders, args.threads, args.tile)
+        gpu_name = ai_info.get("gpu_name") or gpu_name
+        hb_payload.update(
+            {
+                "gpu_name": gpu_name[:160],
+                "ai_backend": str(ai_info.get("backend") or ""),
+                "ai_in_pxs": ai_pxs,
+                "dsp_out_pxs_h264": dsp_h264,
+                "dsp_out_pxs_hevc": dsp_hevc,
+            }
+        )
+        _log(
+            f"Benchmark: IA={ai_pxs / 1000:.0f}k px/s ({ai_info.get('backend') or 'off'} · {gpu_name or 'CPU'}) | "
+            f"H.264={dsp_h264 / 1e6:.1f}M px/s | HEVC={dsp_hevc / 1e6:.1f}M px/s"
+        )
+
+    if args.self_test:
+        return 0
+    assert client is not None
     last_hb = 0.0
     remote_enabled = True
     try:
@@ -990,7 +1132,7 @@ def main() -> int:
 
             job = res.get("job")
             if job:
-                hb_payload["busy_job_id"] = job["job_id"]
+                hb_payload["busy_job_id"] = f"preview:{job['job_id']}" if job.get("kind") == "preview" else job["job_id"]
                 _process_job(client, job, ai_info, hw_encoders, args.threads, args.tile, args.secure_wipe)
                 hb_payload["busy_job_id"] = None
                 try:

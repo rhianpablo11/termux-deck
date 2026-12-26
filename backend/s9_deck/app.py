@@ -1664,6 +1664,7 @@ def api_upscaler_preview(
         codec=body.codec,
         start_sec=body.start_sec,
         is_vault=False,
+        execution_target=body.execution_target,
     )
 
 
@@ -1792,6 +1793,7 @@ def api_vault_upscaler_preview(
         start_sec=body.start_sec,
         is_vault=True,
         vault_rel_path=body.path,
+        execution_target=body.execution_target,
     )
 
 
@@ -2108,6 +2110,71 @@ def api_upscaler_worker_job_fail(
     worker: Dict[str, Any] = Depends(_require_worker),
 ) -> Dict[str, Any]:
     return upscaler.worker_fail_job(worker["id"], job_id, error=body.error, cancelled=body.cancelled)
+
+
+@app.get("/api/upscaler/worker/previews/{preview_id}/input")
+def api_upscaler_worker_preview_input(
+    preview_id: str,
+    worker: Dict[str, Any] = Depends(_require_worker),
+):
+    orig = upscaler.worker_get_preview_input(worker["id"], preview_id)
+    return FastFileResponse(
+        str(orig),
+        media_type="video/mp4",
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@app.post("/api/upscaler/worker/previews/{preview_id}/progress")
+def api_upscaler_worker_preview_progress(
+    preview_id: str,
+    body: UpscaleWorkerProgress,
+    worker: Dict[str, Any] = Depends(_require_worker),
+) -> Dict[str, Any]:
+    return upscaler.worker_update_preview_progress(
+        worker["id"],
+        preview_id,
+        progress_pct=body.progress_pct,
+        fps=body.fps,
+        speed=body.speed,
+        eta_seconds=body.eta_seconds,
+    )
+
+
+@app.post("/api/upscaler/worker/previews/{preview_id}/upload")
+async def api_upscaler_worker_preview_upload(
+    preview_id: str,
+    request: Request,
+    worker: Dict[str, Any] = Depends(_require_worker),
+) -> Dict[str, Any]:
+    tmp_path, free_bytes = upscaler.worker_prepare_preview_upload(worker["id"], preview_id)
+    written = 0
+    max_allowed = max(10 * 1024 * 1024, min(200 * 1024 * 1024, free_bytes - 128 * 1024 * 1024))
+    try:
+        with open(str(tmp_path), "wb") as fh:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                written += len(chunk)
+                if written > max_allowed:
+                    raise HTTPException(status_code=507, detail="Prévia excede limite seguro.")
+                fh.write(chunk)
+    except HTTPException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        tmp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail=f"Falha ao gravar prévia: {exc}") from exc
+    return upscaler.worker_complete_preview_upload(worker["id"], preview_id)
+
+
+@app.post("/api/upscaler/worker/previews/{preview_id}/fail")
+def api_upscaler_worker_preview_fail(
+    preview_id: str,
+    body: UpscaleWorkerFail,
+    worker: Dict[str, Any] = Depends(_require_worker),
+) -> Dict[str, Any]:
+    return upscaler.worker_fail_preview(worker["id"], preview_id, error=body.error, cancelled=body.cancelled)
 
 
 # --- Terminal WebSocket (autenticado + permissão 'terminal') ---

@@ -88,14 +88,16 @@ function Invoke-Start {
     '' | Set-Content -Path $LogFile -Encoding UTF8
     $proc = Start-Process -FilePath $VenvPy -ArgumentList ('"' + $WorkerPy + '"') -RedirectStandardOutput $LogFile -RedirectStandardError ($LogFile + '.err') -WindowStyle Hidden -PassThru
     $proc.Id | Set-Content -Path $PidFile
-    Start-Sleep -Seconds 1
+    Start-Sleep -Milliseconds 1500
     if ((Test-WorkerRunning) -gt 0) {
         Write-Host ("Worker iniciado em segundo plano (PID " + $proc.Id + ").") -ForegroundColor Green
         Write-Host '  Status: .\deck-worker.ps1 status'
         Write-Host '  Logs:   .\deck-worker.ps1 logs -Follow'
         Write-Host '  Parar:  .\deck-worker.ps1 stop'
     } else {
-        Write-Warning 'Worker encerrou ao iniciar. Veja os logs com: .\deck-worker.ps1 logs'
+        Write-Warning 'Worker encerrou ao iniciar. Veja os erros:'
+        if (Test-Path ($LogFile + '.err')) { Get-Content ($LogFile + '.err') -Tail 20 }
+        if (Test-Path $LogFile) { Get-Content $LogFile -Tail 20 }
     }
 }
 
@@ -136,6 +138,12 @@ switch ($Command) {
     'toggle'    { if ((Test-WorkerRunning) -gt 0) { Invoke-Stop } else { Invoke-Start } }
     'status'    { Invoke-Status }
     'logs'      {
+        $errFile = $LogFile + '.err'
+        if ((Test-Path $errFile) -and (Get-Item $errFile).Length -gt 0) {
+            Write-Host '--- stderr ---' -ForegroundColor Yellow
+            Get-Content $errFile -Tail 20
+            Write-Host '--- stdout ---' -ForegroundColor Cyan
+        }
         if (Test-Path $LogFile) {
             Get-Content $LogFile -Tail 40 -Wait:$Follow
         } else {

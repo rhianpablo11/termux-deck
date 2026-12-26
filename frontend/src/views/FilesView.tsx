@@ -875,11 +875,18 @@ export function FilesView({
                     <span className="truncate font-medium text-zinc-100">
                       {mainPv.status === 'running'
                         ? `Prévia: ${mainPv.source_name || 'vídeo'}`
+                        : mainPv.waiting_worker
+                        ? `Prévia aguardando Worker PC: ${mainPv.source_name || 'vídeo'}`
                         : `Prévia na fila: ${mainPv.source_name || 'vídeo'}`}
                     </span>
                     <span className="rounded bg-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 shrink-0">
                       {mainPv.dst_res} · {mainPv.profile}
                     </span>
+                    {mainPv.assigned_worker_name && (
+                      <span className="rounded border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-200 shrink-0">
+                        PC: {mainPv.assigned_worker_name}
+                      </span>
+                    )}
                     {queuedPvCount > (mainPv.status === 'queued' ? 1 : 0) && (
                       <span className="text-[11px] text-zinc-400 shrink-0">
                         +{queuedPvCount - (mainPv.status === 'queued' ? 1 : 0)} na fila

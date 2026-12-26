@@ -215,8 +215,6 @@ export function UpscaleModal({
     return currentProfileEst.blocked;
   }, [currentProfileEst, execTarget]);
 
-  const remotePreviewBlocked = Boolean(currentProfileEst?.blocked);
-
   const resetPreview = () => {
     // Keep saved previews on disk so the user can reopen them anytime within 2h!
     setPreview(null);
@@ -233,19 +231,23 @@ export function UpscaleModal({
               target,
               profile,
               codec,
+              execution_target: execTarget,
             })
           : await api.startUpscalePreview({
               path: filePath,
               target,
               profile,
               codec,
+              execution_target: execTarget,
             });
       setPreview(started);
       refreshSavedPreviews();
       onPreviewChanged?.();
       onNotify(
         'ok',
-        started.status === 'queued'
+        started.waiting_worker
+          ? 'Prévia na fila aguardando Worker PC conectar!'
+          : started.status === 'queued'
           ? 'Prévia adicionada à fila! Você pode fechar e voltar depois.'
           : 'Prévia já está em andamento em 2º plano.'
       );
@@ -746,7 +748,9 @@ export function UpscaleModal({
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-sky-200 font-medium">
                 <Clock className="h-3.5 w-3.5 shrink-0" />
-                Na fila de prévias ({preview.clip_seconds}s) — pode fechar e voltar depois
+                {preview.waiting_worker
+                  ? `Prévia (${preview.clip_seconds}s) aguardando Worker PC conectar...`
+                  : `Na fila de prévias (${preview.clip_seconds}s) — pode fechar e voltar depois`}
               </span>
               <button
                 type="button"
@@ -757,7 +761,9 @@ export function UpscaleModal({
               </button>
             </div>
             <p className="text-[11px] text-zinc-400">
-              As prévias são geradas 1 por vez em 2º plano e ficam salvas por 2h quando terminarem.
+              {preview.waiting_worker
+                ? 'Assim que o Worker PC ficar online, ele pega a prévia automaticamente (zero-rastro local).'
+                : 'As prévias são geradas 1 por vez em 2º plano e ficam salvas por 2h quando terminarem.'}
             </p>
           </div>
         )}
@@ -765,9 +771,14 @@ export function UpscaleModal({
         {isPreviewRunning && preview && (
           <div className="rounded-xl border border-violet-500/30 bg-violet-500/[0.07] p-3 space-y-2 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-violet-200 font-medium">
+              <span className="inline-flex flex-wrap items-center gap-1.5 text-violet-200 font-medium">
                 <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
-                Gerando prévia ({preview.clip_seconds}s) — pode fechar e voltar depois
+                <span>Gerando prévia ({preview.clip_seconds}s) — pode fechar e voltar depois</span>
+                {preview.assigned_worker_name && (
+                  <span className="rounded border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-200">
+                    PC: {preview.assigned_worker_name}
+                  </span>
+                )}
               </span>
               <div className="flex items-center gap-2 font-mono text-[11px] text-zinc-300">
                 <span>{preview.progress_pct.toFixed(0)}%</span>
@@ -819,9 +830,13 @@ export function UpscaleModal({
         <div className="flex flex-wrap justify-between gap-2">
           <button
             type="button"
-            disabled={isPreviewActive || busy || remotePreviewBlocked}
+            disabled={isPreviewActive || busy || isBlocked}
             onClick={handleStartPreview}
-            title={remotePreviewBlocked ? 'Prévia rápida roda neste servidor' : 'Gerar prévia curta antes de enfileirar'}
+            title={
+              execTarget === 'remote'
+                ? 'Envia a prévia para o Worker PC escolhido'
+                : 'Gerar prévia curta antes de enfileirar'
+            }
             className="btn-secondary text-xs border-violet-500/35 text-violet-200 hover:bg-violet-500/15"
           >
             <Eye className="h-3.5 w-3.5" />

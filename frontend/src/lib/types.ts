@@ -635,6 +635,9 @@ export interface UpscalePreviewStatus {
   vault_rel_path?: string;
   created_at?: number;
   status: 'queued' | 'running' | 'done' | 'error' | 'cancelled';
+  execution_target?: UpscaleExecutionTarget;
+  assigned_worker_name?: string;
+  waiting_worker?: boolean;
   progress_pct: number;
   fps: number;
   eta_seconds: number | null;

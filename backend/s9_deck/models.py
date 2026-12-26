@@ -399,6 +399,14 @@ class UpscalePreviewRequest(BaseModel):
     profile: str = Field(default="cinema")
     codec: str = Field(default="h264")
     start_sec: Optional[float] = Field(default=None, ge=0.0)
+    execution_target: str = Field(default="auto")
+
+    @validator("execution_target")
+    def validate_preview_exec_target(cls, v: str) -> str:
+        val = (v or "auto").strip().lower()
+        if val not in ("auto", "local", "remote"):
+            raise ValueError("execution_target deve ser 'auto', 'local' ou 'remote'")
+        return val
 
 
 class UpscaleWatchFolderModel(BaseModel):
