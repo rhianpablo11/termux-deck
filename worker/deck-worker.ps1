@@ -87,6 +87,8 @@ function Invoke-Start {
         return
     }
     '' | Set-Content -Path $LogFile -Encoding UTF8
+    $env:PYTHONUTF8 = '1'
+    $env:PYTHONIOENCODING = 'utf-8'
     $proc = Start-Process -FilePath $VenvPy -ArgumentList ('"' + $WorkerPy + '"') -RedirectStandardOutput $LogFile -RedirectStandardError ($LogFile + '.err') -WindowStyle Hidden -PassThru
     $proc.Id | Set-Content -Path $PidFile
     Start-Sleep -Milliseconds 1500

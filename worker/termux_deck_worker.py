@@ -56,9 +56,23 @@ PROFILE_FILTERS: Dict[str, Tuple[str, str]] = {
 }
 
 
+def _configure_stdio_utf8() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
 def _log(msg: str) -> None:
     ts = time.strftime("%H:%M:%S")
-    print(f"[{ts}] {msg}", flush=True)
+    line = f"[{ts}] {msg}"
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:
+        safe = line.encode("ascii", errors="replace").decode("ascii")
+        print(safe, flush=True)
 
 
 def _temp_roots() -> List[Path]:
@@ -379,16 +393,18 @@ def _bench_ai_single(param: str, mbin: str, use_vk: bool, gpu_idx: int, threads:
     net.opt.num_threads = threads
     if net.load_param(param) != 0 or net.load_model(mbin) != 0:
         raise RuntimeError("Falha ao carregar modelo NCNN.")
-    frame = np.zeros((240, 320, 3), dtype=np.uint8)
-    _ncnn_upscale_frame(net, frame, tile, 8, ncnn, np)
+    # Single 160x160 tile avoids 4x tile splitting overhead during startup calibration
+    bw, bh = 160, 160
+    frame = np.zeros((bh, bw, 3), dtype=np.uint8)
+    _ncnn_upscale_frame(net, frame, max(tile, 160), 8, ncnn, np)
     t0 = time.monotonic()
-    for _ in range(3):
-        _ncnn_upscale_frame(net, frame, tile, 8, ncnn, np)
+    for _ in range(2):
+        _ncnn_upscale_frame(net, frame, max(tile, 160), 8, ncnn, np)
     dt = max(0.02, time.monotonic() - t0)
-    return round((3.0 * 320.0 * 240.0) / dt, 1)
+    return round((2.0 * float(bw) * float(bh)) / dt, 1)
 
 
-def _probe_ai_subprocess(param: str, mbin: str, use_vk: bool, gpu_idx: int, threads: int, tile: int, timeout_s: float = 20.0) -> Optional[float]:
+def _probe_ai_subprocess(param: str, mbin: str, use_vk: bool, gpu_idx: int, threads: int, tile: int, timeout_s: float = 45.0) -> Optional[float]:
     cmd = [
         sys.executable,
         str(Path(__file__).resolve()),
@@ -399,8 +415,11 @@ def _probe_ai_subprocess(param: str, mbin: str, use_vk: bool, gpu_idx: int, thre
         "--threads", str(threads),
         "--tile", str(tile),
     ]
+    env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, check=False)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, env=env, check=False)
         if res.returncode == 0:
             for line in reversed((res.stdout or "").splitlines()):
                 line = line.strip()
@@ -408,8 +427,12 @@ def _probe_ai_subprocess(param: str, mbin: str, use_vk: bool, gpu_idx: int, thre
                     val = float(line.split("=", 1)[1])
                     if val > 0:
                         return val
+        else:
+            tail = ((res.stderr or "") or (res.stdout or "")).strip().splitlines()
+            short = tail[-1][:200] if tail else f"rc={res.returncode}"
+            _log(f"Aviso IA [{gpu_idx}]: {short}")
     except subprocess.TimeoutExpired:
-        _log(f"Aviso: Vulkan GPU [{gpu_idx}] excedeu {timeout_s:.0f}s no warmup.")
+        _log(f"Aviso: teste IA [{gpu_idx}] excedeu {timeout_s:.0f}s no warmup.")
     except Exception as exc:
         _log(f"Aviso no teste IA isolado: {exc}")
     return None
@@ -504,7 +527,7 @@ def _run_benchmark(ai_info: Dict[str, Any], hw_encoders: List[str], threads: int
         ]
         t0 = time.monotonic()
         try:
-            res = subprocess.run(cmd, capture_output=True, timeout=25.0, check=False)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=25.0, check=False)
             dt = max(0.05, time.monotonic() - t0)
             if res.returncode == 0:
                 pxs = (1280.0 * 720.0 * 12.0) / dt
@@ -512,8 +535,13 @@ def _run_benchmark(ai_info: Dict[str, Any], hw_encoders: List[str], threads: int
                     dsp_h264 = round(pxs, 1)
                 else:
                     dsp_hevc = round(pxs, 1)
-        except Exception:
-            pass
+            else:
+                err_line = (res.stderr or "").strip().splitlines()
+                _log(f"Aviso benchmark {codec.upper()}: {(err_line[-1][:180] if err_line else f'rc={res.returncode}')}")
+        except subprocess.TimeoutExpired:
+            _log(f"Aviso benchmark {codec.upper()}: excedeu 25s.")
+        except Exception as exc:
+            _log(f"Aviso benchmark {codec.upper()}: {exc}")
 
     # Crash-proof AI benchmark in isolated subprocess (auto-falls back across GPUs -> CPU)
     if ai_info.get("available") and ai_info.get("backend", "").startswith("ncnn-"):
@@ -522,7 +550,7 @@ def _run_benchmark(ai_info: Dict[str, Any], hw_encoders: List[str], threads: int
             picked = False
             for idx, name in vk_candidates:
                 _log(f"Testando IA Vulkan em [{idx}] {name}...")
-                pxs = _probe_ai_subprocess(ai_info["param"], ai_info["bin"], True, idx, threads, tile, timeout_s=20.0)
+                pxs = _probe_ai_subprocess(ai_info["param"], ai_info["bin"], True, idx, threads, tile, timeout_s=45.0)
                 if pxs and pxs > 0:
                     ai_pxs = pxs
                     ai_info["gpu_idx"] = idx
@@ -536,12 +564,13 @@ def _run_benchmark(ai_info: Dict[str, Any], hw_encoders: List[str], threads: int
                 _log("Usando fallback seguro: IA em CPU (ncnn-cpu).")
                 ai_info["use_vk"] = False
                 ai_info["gpu_idx"] = -1
+                ai_info["gpu_name"] = "CPU"
                 ai_info["backend"] = "ncnn-cpu"
-                pxs = _probe_ai_subprocess(ai_info["param"], ai_info["bin"], False, -1, threads, tile, timeout_s=25.0)
+                pxs = _probe_ai_subprocess(ai_info["param"], ai_info["bin"], False, -1, threads, tile, timeout_s=35.0)
                 if pxs:
                     ai_pxs = pxs
         else:
-            pxs = _probe_ai_subprocess(ai_info["param"], ai_info["bin"], False, -1, threads, tile, timeout_s=25.0)
+            pxs = _probe_ai_subprocess(ai_info["param"], ai_info["bin"], False, -1, threads, tile, timeout_s=35.0)
             if pxs:
                 ai_pxs = pxs
 
@@ -987,6 +1016,7 @@ def _load_worker_config() -> Dict[str, Any]:
 
 
 def main() -> int:
+    _configure_stdio_utf8()
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
 
@@ -1100,6 +1130,7 @@ def main() -> int:
     if args.self_test:
         return 0
     assert client is not None
+    _log("Aguardando tarefas da fila (Ctrl+C ou 'stop' para encerrar)...")
     last_hb = 0.0
     remote_enabled = True
     try:
