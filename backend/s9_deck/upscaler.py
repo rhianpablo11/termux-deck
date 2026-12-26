@@ -2702,7 +2702,7 @@ def worker_claim_job(worker: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                         "kind": "preview",
                         "preview_id": pid,
                         "job_id": pid,
-                        "display_name": f"vault-preview-{pid}" if is_v else str(t_live.get("source_name") or pid),
+                        "display_name": f"preview-{pid}",
                         "vault": is_v,
                         "input_ext": ".mp4",
                         "src_w": src_w,
@@ -2760,7 +2760,7 @@ def worker_claim_job(worker: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             return {
                 "kind": "job",
                 "job_id": j["id"],
-                "display_name": f"vault-{j['id']}" if is_v else j["source_name"],
+                "display_name": f"job-{j['id']}",
                 "vault": is_v,
                 "input_ext": src.suffix.lower() or ".mp4",
                 "src_w": int(j["src_w"]),

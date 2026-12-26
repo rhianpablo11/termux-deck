@@ -813,7 +813,8 @@ def _run_dsp_job(
     crf = int(job["crf"])
     maxrate = int(job["maxrate_kbps"])
     duration = float(job.get("duration") or 0.0)
-    enc_args, is_vaapi = _pick_encoder(codec, hw_encoders, preset, crf, maxrate, threads)
+    eff_hw = [e for e in hw_encoders if not (e.endswith("_qsv") and (dst_w > 3840 or dst_h > 2160))]
+    enc_args, is_vaapi = _pick_encoder(codec, eff_hw, preset, crf, maxrate, threads)
     chosen_enc = enc_args[1] if len(enc_args) > 1 else ""
     vf = vf_tmpl.format(w=dst_w, h=dst_h)
     pre: List[str] = []
@@ -959,9 +960,9 @@ def _run_ai_ncnn_job(
     else:
         _log("  IA usando CPU (ncnn-cpu)")
 
-    enc_args, _is_vaapi = _pick_encoder(codec, hw_encoders, "veryfast", crf, maxrate, threads)
-    if _is_vaapi:
-        enc_args, _ = _pick_encoder(codec, [], "veryfast", crf, maxrate, threads)
+    # Always encode AI output with software libx264/libx265: CPU sits idle during GPU inference,
+    # and Kaby Lake/older QSV rejects tall vertical resolutions (>2160px) or raw bgr24 pipe edge cases.
+    enc_args, _ = _pick_encoder(codec, [], "veryfast", crf, maxrate, threads)
 
     dec_cmd = [
         _FFMPEG_BIN, "-hide_banner", "-loglevel", "error",
@@ -1002,7 +1003,10 @@ def _run_ai_ncnn_job(
             if sw != dst_w or sh != dst_h:
                 interp = cv2.INTER_AREA if (dst_w < sw or dst_h < sh) else cv2.INTER_CUBIC
                 sr = cv2.resize(sr, (dst_w, dst_h), interpolation=interp)
-            enc_proc.stdin.write(sr.tobytes())
+            try:
+                enc_proc.stdin.write(sr.tobytes())
+            except (BrokenPipeError, OSError):
+                break
             done += 1
             now = time.monotonic()
             if now - last_report >= 2.0 or done == 1:
@@ -1203,7 +1207,7 @@ def main() -> int:
     default_token = os.environ.get("DECK_WORKER_TOKEN") or str(saved_cfg.get("token") or "")
     default_threads = int(saved_cfg.get("threads") or max(2, min(8, os.cpu_count() or 4)))
     default_tile = int(saved_cfg.get("tile") or 200)
-    default_secure = bool(saved_cfg.get("secure_wipe", False))
+    default_secure = bool(saved_cfg.get("secure_wipe", True))
     default_gpu = str(saved_cfg.get("gpu") or "auto")
     default_model_dir = str(saved_cfg.get("model_dir") or (Path.home() / ".termux-deck-worker" / "models"))
 
