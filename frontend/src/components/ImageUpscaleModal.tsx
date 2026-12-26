@@ -13,7 +13,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { ApiError, api } from '../lib/api';
 import { formatBytes } from '../lib/format';
 import type {
   ImageUpscaleApplyResult,
@@ -103,6 +103,10 @@ export function ImageUpscaleModal({
       })
       .catch((err) => {
         if (!alive) return;
+        if (err instanceof ApiError && err.status === 423) {
+          onError(err);
+          return;
+        }
         setEstErr(err instanceof Error ? err.message : 'Erro ao analisar imagem.');
       })
       .finally(() => {
@@ -159,6 +163,10 @@ export function ImageUpscaleModal({
       setPan({ x: 0, y: 0 });
       setSplitPct(50);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 423) {
+        onError(err);
+        return;
+      }
       setPreviewErr(err instanceof Error ? err.message : 'Erro ao gerar prévia.');
     } finally {
       setPreviewing(false);

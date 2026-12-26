@@ -171,6 +171,29 @@ export function VaultView({
   const openFileInput = useRef<HTMLInputElement>(null);
   const encFileInput = useRef<HTMLInputElement>(null);
   const touchStartX = useRef<number | null>(null);
+  const lockDeadlineRef = useRef<number>(0);
+
+  const clearVaultUiState = useCallback(() => {
+    clearVaultPreviewCache();
+    setOpenEntries([]);
+    setEncEntries([]);
+    setOpenPath('');
+    setOpenParent(null);
+    setActiveMediaKey(null);
+    setEditing(null);
+    setUpscaleTarget(null);
+    setImgUpscaleTarget(null);
+    setUpscaleInitPreviewId(null);
+    setUpscaleStatus(null);
+    setUpscalePreviews([]);
+    setMkdirOpen(false);
+    setRenameTarget(null);
+    setChangePwOpen(false);
+    setTransferTarget(null);
+    setExtractTarget(null);
+    setExportTarget(null);
+    setImportModalMode(null);
+  }, []);
 
   const handleVaultErr = useCallback(
     (err: unknown) => {
@@ -179,22 +202,29 @@ export function VaultView({
         return;
       }
       if (err instanceof ApiError && err.status === 423) {
+        lockDeadlineRef.current = 0;
+        setRemainingSec(0);
+        clearVaultUiState();
         setStatus((prev) =>
           prev ? { ...prev, unlocked: false, expires_in_seconds: 0 } : prev
         );
-        setActiveMediaKey(null);
-        setEditing(null);
         onNotify('err', err.message || 'Cofre trancado por inatividade.');
         return;
       }
       onNotify('err', err instanceof Error ? err.message : 'Erro no Cofre.');
     },
-    [onAuthRequired, onNotify]
+    [onAuthRequired, onNotify, clearVaultUiState]
   );
 
   const refreshStatus = useCallback(async () => {
     try {
       const st = await api.vaultStatus();
+      if (st.unlocked) {
+        lockDeadlineRef.current = Date.now() + Math.max(0, st.expires_in_seconds) * 1000;
+      } else {
+        lockDeadlineRef.current = 0;
+        clearVaultUiState();
+      }
       setStatus(st);
       setAutoLockMin(st.auto_lock_minutes);
       setRemainingSec(st.expires_in_seconds);
@@ -204,7 +234,7 @@ export function VaultView({
       else onNotify('err', err instanceof Error ? err.message : 'Sem acesso ao Cofre.');
       return null;
     }
-  }, [onAuthRequired, onNotify]);
+  }, [onAuthRequired, onNotify, clearVaultUiState]);
 
   const loadOpen = useCallback(
     async (path = openPath) => {
@@ -239,17 +269,13 @@ export function VaultView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Limpa previews em memória quando o Cofre tranca ou ao sair da tela
+  // Limpa previews em memória e fecha modais quando o Cofre tranca
   useEffect(() => {
     if (status && !status.unlocked) {
-      clearVaultPreviewCache();
-      setUpscaleTarget(null);
-      setImgUpscaleTarget(null);
-      setUpscaleInitPreviewId(null);
-      setUpscaleStatus(null);
-      setUpscalePreviews([]);
+      lockDeadlineRef.current = 0;
+      clearVaultUiState();
     }
-  }, [status]);
+  }, [status, clearVaultUiState]);
 
   const refreshVaultUpscaler = useCallback(async () => {
     if (!status?.unlocked) return;
@@ -266,20 +292,20 @@ export function VaultView({
       if (justFinished) {
         loadOpen(openPath);
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 423) handleVaultErr(err);
     }
-  }, [status?.unlocked, loadOpen, openPath]);
+  }, [status?.unlocked, loadOpen, openPath, handleVaultErr]);
 
   const refreshVaultPreviews = useCallback(async () => {
     if (!status?.unlocked) return;
     try {
       const list = await api.listUpscalePreviews(undefined, true);
       setUpscalePreviews(list.filter((p) => p.vault));
-    } catch {
-      // ignore
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 423) handleVaultErr(err);
     }
-  }, [status?.unlocked]);
+  }, [status?.unlocked, handleVaultErr]);
 
   useEffect(() => {
     if (!status?.unlocked) return;
@@ -324,23 +350,45 @@ export function VaultView({
     };
   }, []);
 
-  // Countdown local de auto-trava
+  // Countdown baseado em relógio real + sincronização passiva com o servidor
   useEffect(() => {
     if (!status?.unlocked) return;
-    const t = setInterval(() => {
-      setRemainingSec((s) => {
-        if (s <= 1) {
-          refreshStatus();
-          return 0;
-        }
-        return s - 1;
-      });
-    }, 1000);
-    return () => clearInterval(t);
-  }, [status?.unlocked, refreshStatus]);
+    const syncLock = () => {
+      if (lockDeadlineRef.current <= 0) return;
+      const rem = Math.max(0, Math.ceil((lockDeadlineRef.current - Date.now()) / 1000));
+      setRemainingSec(rem);
+      if (rem <= 0) {
+        lockDeadlineRef.current = 0;
+        clearVaultUiState();
+        setStatus((prev) =>
+          prev ? { ...prev, unlocked: false, expires_in_seconds: 0 } : prev
+        );
+        refreshStatus();
+      }
+    };
+    const t = setInterval(syncLock, 1000);
+    const passivePoll = setInterval(() => {
+      refreshStatus();
+    }, 15000);
+    const onFocusOrVis = () => {
+      if (!document.hidden) {
+        syncLock();
+        refreshStatus();
+      }
+    };
+    document.addEventListener('visibilitychange', onFocusOrVis);
+    window.addEventListener('focus', onFocusOrVis);
+    return () => {
+      clearInterval(t);
+      clearInterval(passivePoll);
+      document.removeEventListener('visibilitychange', onFocusOrVis);
+      window.removeEventListener('focus', onFocusOrVis);
+    };
+  }, [status?.unlocked, refreshStatus, clearVaultUiState]);
 
   const bumpTimer = useCallback(() => {
     if (status) {
+      lockDeadlineRef.current = Date.now() + status.auto_lock_minutes * 60 * 1000;
       setRemainingSec(status.auto_lock_minutes * 60);
     }
   }, [status]);
@@ -922,6 +970,7 @@ export function VaultView({
                     value={autoLockMin}
                     onChange={(e) => setAutoLockMin(Number(e.target.value))}
                   >
+                    <option value={1}>1 minuto</option>
                     <option value={5}>5 minutos</option>
                     <option value={10}>10 minutos</option>
                     <option value={30}>30 minutos</option>
@@ -980,6 +1029,7 @@ export function VaultView({
               const m = Number(e.target.value);
               try {
                 const st = await api.vaultUpdateSettings(m);
+                lockDeadlineRef.current = Date.now() + Math.max(0, st.expires_in_seconds) * 1000;
                 setStatus(st);
                 setRemainingSec(st.expires_in_seconds);
                 onNotify('ok', `Auto-trava ajustada para ${m} min.`);
@@ -988,6 +1038,7 @@ export function VaultView({
               }
             }}
           >
+            <option value={1}>Travar: 1 min</option>
             <option value={5}>Travar: 5 min</option>
             <option value={10}>Travar: 10 min</option>
             <option value={30}>Travar: 30 min</option>
@@ -2288,6 +2339,10 @@ export function VaultView({
           refreshVaultUpscaler();
         }}
         onPreviewChanged={() => refreshVaultPreviews()}
+        onPreviewSaved={() => {
+          bumpTimer();
+          loadOpen(openPath);
+        }}
         onNotify={onNotify}
         onError={handleVaultErr}
       />

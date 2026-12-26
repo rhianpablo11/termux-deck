@@ -1669,6 +1669,7 @@ export function FilesView({
         }}
         onEnqueued={() => refreshUpscaler()}
         onPreviewChanged={() => refreshUpscalePreviews()}
+        onPreviewSaved={() => loadDir(currentPath)}
         onNotify={onNotify}
         onError={handleError}
       />

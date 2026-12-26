@@ -676,6 +676,18 @@ export const api = {
       `/api/upscaler/preview/${encodeURIComponent(previewId)}`,
       { method: 'DELETE' }
     ),
+  saveUpscalePreview: (previewId: string, outputMode: UpscaleOutputMode = 'alongside') =>
+    request<{
+      ok: boolean;
+      output_name: string;
+      output_path: string;
+      size_bytes: number;
+      orig_res: string;
+      dst_res: string;
+    }>(`/api/upscaler/preview/${encodeURIComponent(previewId)}/save`, {
+      method: 'POST',
+      body: JSON.stringify({ output_mode: outputMode }),
+    }),
   vaultOpenEstimateUpscale: (path: string) =>
     request<UpscaleEstimateResult>('/api/vault/open/upscaler/estimate', {
       method: 'POST',

@@ -101,6 +101,7 @@ from .models import (
     UpscaleEnqueueRequest,
     UpscaleEstimateRequest,
     UpscalePreviewRequest,
+    UpscalePreviewSaveRequest,
     UpscaleWorkerCreate,
     UpscaleWorkerFail,
     UpscaleWorkerHeartbeat,
@@ -1728,6 +1729,18 @@ def api_upscaler_preview_delete(
     meta = upscaler.get_preview_meta(preview_id)
     _assert_preview_access(meta, request, user)
     return upscaler.delete_preview(preview_id)
+
+
+@app.post("/api/upscaler/preview/{preview_id}/save")
+def api_upscaler_preview_save(
+    preview_id: str,
+    body: UpscalePreviewSaveRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_auth),
+) -> Dict[str, Any]:
+    meta = upscaler.get_preview_meta(preview_id)
+    _assert_preview_access(meta, request, user)
+    return upscaler.save_preview_as_video(preview_id, output_mode=body.output_mode)
 
 
 @app.get("/api/upscaler/preview/{preview_id}/{side}")

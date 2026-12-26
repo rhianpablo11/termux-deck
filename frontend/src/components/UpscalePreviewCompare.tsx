@@ -8,6 +8,7 @@ import {
 import { createPortal } from 'react-dom';
 import {
   Eye,
+  Loader2,
   Maximize,
   Minimize,
   Minus,
@@ -15,6 +16,7 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Save,
   StepBack,
   StepForward,
   ZoomIn,
@@ -24,6 +26,8 @@ import type { UpscalePreviewStatus } from '../lib/types';
 
 interface Props {
   preview: UpscalePreviewStatus;
+  onSaveAsVideo?: () => void;
+  savingVideo?: boolean;
 }
 
 const ZOOM_PRESETS = [1, 2, 4];
@@ -49,7 +53,7 @@ function fmtTimestamp(sec: number | null | undefined): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-export function UpscalePreviewCompare({ preview }: Props) {
+export function UpscalePreviewCompare({ preview, onSaveAsVideo, savingVideo = false }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const origRef = useRef<HTMLVideoElement>(null);
@@ -524,24 +528,43 @@ export function UpscalePreviewCompare({ preview }: Props) {
           )}
         </div>
 
-        {mode === 'split' && (
-          <button
-            type="button"
-            onPointerDown={() => setHoldOriginal(true)}
-            onPointerUp={() => setHoldOriginal(false)}
-            onPointerLeave={() => setHoldOriginal(false)}
-            onPointerCancel={() => setHoldOriginal(false)}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium select-none touch-none transition ${
-              holdOriginal
-                ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
-                : 'border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:bg-white/[0.08]'
-            }`}
-            title="Segure para ver 100% Original e solte para comparar"
-          >
-            <Eye className="h-3 w-3" />
-            <span>{holdOriginal ? 'Original' : 'Segurar: Original'}</span>
-          </button>
-        )}
+        <div className="flex items-center gap-1.5">
+          {mode === 'split' && (
+            <button
+              type="button"
+              onPointerDown={() => setHoldOriginal(true)}
+              onPointerUp={() => setHoldOriginal(false)}
+              onPointerLeave={() => setHoldOriginal(false)}
+              onPointerCancel={() => setHoldOriginal(false)}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium select-none touch-none transition ${
+                holdOriginal
+                  ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
+                  : 'border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:bg-white/[0.08]'
+              }`}
+              title="Segure para ver 100% Original e solte para comparar"
+            >
+              <Eye className="h-3 w-3" />
+              <span>{holdOriginal ? 'Original' : 'Segurar: Original'}</span>
+            </button>
+          )}
+          {onSaveAsVideo && (
+            <button
+              type="button"
+              disabled={savingVideo}
+              onClick={onSaveAsVideo}
+              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50 transition"
+              title="Salva esta prévia upscaled (com áudio original) como um novo arquivo de vídeo"
+            >
+              {savingVideo ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Save className="h-3 w-3" />
+              )}
+              <span className="hidden sm:inline">{savingVideo ? 'Salvando...' : 'Salvar como vídeo'}</span>
+              <span className="sm:hidden">{savingVideo ? '...' : 'Salvar'}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Stage */}

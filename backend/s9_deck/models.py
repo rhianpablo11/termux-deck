@@ -410,6 +410,10 @@ class UpscalePreviewRequest(BaseModel):
         return val
 
 
+class UpscalePreviewSaveRequest(BaseModel):
+    output_mode: str = Field(default="alongside")
+
+
 class UpscaleWatchFolderModel(BaseModel):
     id: Optional[str] = Field(default=None, max_length=32)
     path: str = Field(..., min_length=1, max_length=1000)

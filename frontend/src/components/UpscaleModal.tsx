@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Clock, Cpu, Eye, History, Loader2, Lock, Monitor, Trash2, Wand2, X } from 'lucide-react';
-import { api } from '../lib/api';
+import { Clock, Cpu, Eye, History, Loader2, Lock, Monitor, Pause, Play, Trash2, Wand2, X } from 'lucide-react';
+import { ApiError, api } from '../lib/api';
 import { formatBytes } from '../lib/format';
 import { UpscalePreviewCompare } from './UpscalePreviewCompare';
 import type {
@@ -26,6 +26,7 @@ interface Props {
   onClose: () => void;
   onEnqueued: (job: UpscaleJob) => void;
   onPreviewChanged?: () => void;
+  onPreviewSaved?: () => void;
   onNotify: (type: 'ok' | 'err', text: string) => void;
   onError: (err: unknown) => void;
 }
@@ -61,6 +62,7 @@ export function UpscaleModal({
   onClose,
   onEnqueued,
   onPreviewChanged,
+  onPreviewSaved,
   onNotify,
   onError,
 }: Props) {
@@ -80,9 +82,13 @@ export function UpscaleModal({
   const [previewErr, setPreviewErr] = useState('');
   const [previewClipSec, setPreviewClipSec] = useState<number>(5);
   const [previewStartSec, setPreviewStartSec] = useState<number>(0);
+  const [savingPreview, setSavingPreview] = useState(false);
+  const [segPlaying, setSegPlaying] = useState(false);
   const autoSelectedRef = useRef(false);
   const clipCustomRef = useRef(false);
   const startCustomRef = useRef(false);
+  const segVideoRef = useRef<HTMLVideoElement>(null);
+  const segSeekTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -99,10 +105,13 @@ export function UpscaleModal({
       const list = await api.listUpscalePreviews(filePath, source === 'vault');
       setSavedPreviews(list);
       return list;
-    } catch {
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 423) {
+        onError(err);
+      }
       return [];
     }
-  }, [filePath, source]);
+  }, [filePath, source, onError]);
 
   useEffect(() => {
     if (!open || !filePath) return;
@@ -116,6 +125,8 @@ export function UpscaleModal({
     setExecTarget('auto');
     setPreviewClipSec(5);
     setPreviewStartSec(0);
+    setSavingPreview(false);
+    setSegPlaying(false);
     setPreview(null);
     setPreviewErr('');
     setEstimate(null);
@@ -160,6 +171,10 @@ export function UpscaleModal({
       })
       .catch((err) => {
         if (!alive) return;
+        if (err instanceof ApiError && err.status === 423) {
+          onError(err);
+          return;
+        }
         setEstErr(err instanceof Error ? err.message : 'Erro ao analisar vídeo.');
       })
       .finally(() => {
@@ -185,11 +200,15 @@ export function UpscaleModal({
           }
         }
       } catch (err) {
+        if (err instanceof ApiError && err.status === 423) {
+          onError(err);
+          return;
+        }
         setPreviewErr(err instanceof Error ? err.message : 'Erro ao consultar prévia.');
         setPreview(null);
       }
     },
-    [refreshSavedPreviews, onPreviewChanged]
+    [refreshSavedPreviews, onPreviewChanged, onError]
   );
 
   useEffect(() => {
@@ -275,6 +294,70 @@ export function UpscaleModal({
 
   const clampedStartSec = Math.max(0, Math.min(previewStartSec, maxStartSec));
 
+  const rawVideoUrl = useMemo(() => {
+    if (!open || !filePath) return '';
+    return source === 'vault'
+      ? api.vaultOpenDownloadUrl(filePath, true)
+      : api.downloadUrl(filePath, true);
+  }, [open, source, filePath]);
+
+  // Pause & clear mini segment video on close or file switch
+  useEffect(() => {
+    if (!open && segVideoRef.current) {
+      segVideoRef.current.pause();
+      setSegPlaying(false);
+    }
+    return () => {
+      if (segSeekTimerRef.current !== null) {
+        window.clearTimeout(segSeekTimerRef.current);
+        segSeekTimerRef.current = null;
+      }
+    };
+  }, [open, filePath]);
+
+  // Live debounced seek on mini segment preview when user drags slider or clicks preset
+  useEffect(() => {
+    if (!open || !rawVideoUrl || segPlaying) return;
+    if (segSeekTimerRef.current !== null) {
+      window.clearTimeout(segSeekTimerRef.current);
+    }
+    segSeekTimerRef.current = window.setTimeout(() => {
+      const v = segVideoRef.current;
+      if (!v || v.readyState < 1) return;
+      if (Math.abs((v.currentTime || 0) - clampedStartSec) > 0.15) {
+        try {
+          v.currentTime = clampedStartSec;
+        } catch {
+          // ignore
+        }
+      }
+    }, 60);
+    return () => {
+      if (segSeekTimerRef.current !== null) {
+        window.clearTimeout(segSeekTimerRef.current);
+        segSeekTimerRef.current = null;
+      }
+    };
+  }, [open, rawVideoUrl, clampedStartSec, segPlaying]);
+
+  const toggleSegPlay = () => {
+    const v = segVideoRef.current;
+    if (!v) return;
+    if (segPlaying) {
+      v.pause();
+      setSegPlaying(false);
+      return;
+    }
+    try {
+      v.currentTime = clampedStartSec;
+    } catch {
+      // ignore
+    }
+    v.play()
+      .then(() => setSegPlaying(true))
+      .catch(() => setSegPlaying(false));
+  };
+
   const previewEstSec = useMemo(() => {
     if (!currentProfileEst || effectiveBlocked) return 0;
     const useRemote =
@@ -336,6 +419,10 @@ export function UpscaleModal({
           : 'Prévia já está em andamento em 2º plano.'
       );
     } catch (err) {
+      if (err instanceof ApiError && err.status === 423) {
+        onError(err);
+        return;
+      }
       setPreviewErr(err instanceof Error ? err.message : 'Erro ao iniciar prévia.');
     }
   };
@@ -344,13 +431,34 @@ export function UpscaleModal({
     if (!preview) return;
     try {
       await api.cancelUpscalePreview(preview.preview_id);
-    } catch {
-      // ignore
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 423) {
+        onError(err);
+        return;
+      }
     }
     setPreview(null);
     setPreviewErr('');
     refreshSavedPreviews();
     onPreviewChanged?.();
+  };
+
+  const handleSavePreview = async () => {
+    if (!preview || preview.status !== 'done') return;
+    setSavingPreview(true);
+    try {
+      const res = await api.saveUpscalePreview(preview.preview_id, outputMode);
+      onNotify('ok', `Prévia salva como vídeo: ${res.output_name}`);
+      onPreviewSaved?.();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 423) {
+        onError(err);
+        return;
+      }
+      onError(err);
+    } finally {
+      setSavingPreview(false);
+    }
   };
 
   const handleDeleteSavedPreview = async (id: string) => {
@@ -821,7 +929,7 @@ export function UpscaleModal({
           </div>
 
           {videoDuration > 0.5 && (
-            <div className="space-y-1.5 pt-0.5">
+            <div className="space-y-2 pt-0.5">
               <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
                 <span className="text-zinc-400">Parte do vídeo</span>
                 <span className="font-mono text-[10px] sm:text-[11px] text-zinc-200">
@@ -830,7 +938,66 @@ export function UpscaleModal({
                   <span className="text-zinc-500">(de {formatDurationShort(videoDuration)})</span>
                 </span>
               </div>
-              <div className="py-1.5">
+
+              {rawVideoUrl && (
+                <div className="relative h-28 sm:h-32 w-full overflow-hidden rounded-lg border border-white/[0.08] bg-black">
+                  <video
+                    ref={segVideoRef}
+                    src={rawVideoUrl}
+                    muted
+                    playsInline
+                    preload="metadata"
+                    onLoadedMetadata={(e) => {
+                      const v = e.currentTarget;
+                      try {
+                        v.currentTime = clampedStartSec;
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    onTimeUpdate={(e) => {
+                      if (!segPlaying) return;
+                      const v = e.currentTarget;
+                      const endAt = Math.min(videoDuration, clampedStartSec + effectiveClipSec);
+                      if (v.currentTime >= endAt - 0.05) {
+                        v.pause();
+                        setSegPlaying(false);
+                        try {
+                          v.currentTime = clampedStartSec;
+                        } catch {
+                          // ignore
+                        }
+                      }
+                    }}
+                    onEnded={() => setSegPlaying(false)}
+                    className="h-full w-full object-contain"
+                  />
+                  <span className="pointer-events-none absolute top-1.5 left-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[10px] text-zinc-200">
+                    {formatDurationShort(clampedStartSec)} →{' '}
+                    {formatDurationShort(Math.min(videoDuration, clampedStartSec + effectiveClipSec))}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={toggleSegPlay}
+                    className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded-md border border-white/20 bg-black/75 px-2 py-1 text-[10px] font-medium text-white hover:bg-black/90 transition"
+                  >
+                    {segPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                    <span>{segPlaying ? 'Parar' : 'Testar trecho'}</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Barra visual destacando onde e qual largura do vídeo será usada na prévia */}
+              <div className="space-y-1">
+                <div className="relative h-2 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                  <div
+                    className="absolute top-0 bottom-0 rounded-full bg-violet-400/90 shadow-[0_0_8px_rgba(167,139,250,0.6)] transition-all duration-100"
+                    style={{
+                      left: `${Math.min(98, (clampedStartSec / Math.max(0.1, videoDuration)) * 100)}%`,
+                      width: `${Math.max(2.5, Math.min(100, (effectiveClipSec / Math.max(0.1, videoDuration)) * 100))}%`,
+                    }}
+                  />
+                </div>
                 <input
                   type="range"
                   min={0}
@@ -840,11 +1007,16 @@ export function UpscaleModal({
                   value={clampedStartSec}
                   onChange={(e) => {
                     startCustomRef.current = true;
+                    if (segPlaying && segVideoRef.current) {
+                      segVideoRef.current.pause();
+                      setSegPlaying(false);
+                    }
                     setPreviewStartSec(Number(e.target.value));
                   }}
-                  className="w-full h-2 accent-violet-400 disabled:opacity-40 cursor-pointer"
+                  className="w-full h-5 accent-violet-400 disabled:opacity-40 cursor-pointer"
                 />
               </div>
+
               <div className="grid grid-cols-5 gap-1 text-[10px]">
                 {startPresets.map((pt) => {
                   const active = maxStartSec > 0 ? Math.abs(clampedStartSec - pt.value) <= Math.max(0.6, maxStartSec * 0.04) : pt.value === 0;
@@ -855,6 +1027,10 @@ export function UpscaleModal({
                       disabled={maxStartSec <= 0 && pt.value > 0}
                       onClick={() => {
                         startCustomRef.current = true;
+                        if (segPlaying && segVideoRef.current) {
+                          segVideoRef.current.pause();
+                          setSegPlaying(false);
+                        }
                         setPreviewStartSec(pt.value);
                       }}
                       className={`rounded-lg border py-1 font-medium transition disabled:opacity-35 disabled:cursor-not-allowed ${
@@ -1031,7 +1207,11 @@ export function UpscaleModal({
         )}
 
         {isPreviewDone && preview && preview.orig_url && preview.up_url && (
-          <UpscalePreviewCompare preview={preview} />
+          <UpscalePreviewCompare
+            preview={preview}
+            onSaveAsVideo={handleSavePreview}
+            savingVideo={savingPreview}
+          />
         )}
 
         <p className="text-[11px] text-zinc-500 leading-relaxed">

@@ -2056,6 +2056,90 @@ def delete_preview(preview_id: str) -> Dict[str, Any]:
     return {"deleted": True, "preview_id": preview_id}
 
 
+def save_preview_as_video(preview_id: str, output_mode: str = "alongside") -> Dict[str, Any]:
+    if not _SAFE_PREVIEW_ID_RE.match(preview_id or ""):
+        raise HTTPException(status_code=400, detail="Prévia inválida.")
+    with _LOCK:
+        task = _load_previews_unlocked().get(preview_id)
+        if not task:
+            raise HTTPException(status_code=404, detail="Prévia não encontrada.")
+        if task.get("status") != "done":
+            raise HTTPException(status_code=409, detail="Esta prévia ainda não está concluída.")
+        snap = dict(task)
+
+    pdir = (UPSCALE_PREVIEW_DIR / preview_id).resolve()
+    try:
+        pdir.relative_to(UPSCALE_PREVIEW_DIR)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="Acesso bloqueado.")
+    up_out = pdir / "up.mp4"
+    if not up_out.is_file() or up_out.stat().st_size < 500:
+        raise HTTPException(status_code=404, detail="Arquivo da prévia não encontrado.")
+
+    src = Path(str(snap.get("source_path") or "")).resolve()
+    is_vault = bool(snap.get("vault", False))
+    _check_source_allowed(src, is_vault)
+
+    mode = "subfolder" if (output_mode or "").strip().lower() == "subfolder" else "alongside"
+    dst_dir = (src.parent / "Upscaled") if mode == "subfolder" else src.parent
+    dst_dir.mkdir(parents=True, exist_ok=True)
+
+    st = max(0.0, float(snap.get("start_seconds") or 0.0))
+    clip_sec = max(0.1, float(snap.get("clip_seconds") or 5.0))
+    end_s = st + clip_sec
+    m1, s1 = divmod(int(round(st)), 60)
+    m2, s2 = divmod(int(round(end_s)), 60)
+    time_tag = f"{m1}m{s1:02d}s-{m2}m{s2:02d}s"
+    tag = str(TARGET_SPECS.get(str(snap.get("target") or "1080p"), {}).get("tag") or "[HD+]")
+
+    base_name = f"{src.stem} {tag} Trecho {time_tag}"
+    dst = dst_dir / f"{base_name}.mp4"
+    idx = 2
+    while dst.exists():
+        dst = dst_dir / f"{base_name} ({idx}).mp4"
+        idx += 1
+
+    tmp_out = dst_dir / f".{dst.stem}.save.tmp.{uuid.uuid4().hex[:6]}.mp4"
+    try:
+        copied = False
+        if src.is_file() and shutil.which("ffmpeg"):
+            cmd = [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(up_out),
+                "-ss", f"{st:.3f}", "-t", f"{clip_sec:.3f}", "-i", str(src),
+                "-map", "0:v:0", "-map", "1:a:0?",
+                "-c:v", "copy",
+                "-c:a", "aac", "-b:a", "192k", "-ac", "2",
+                "-shortest", "-movflags", "+faststart",
+                str(tmp_out),
+            ]
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=45.0, check=False)
+                if res.returncode == 0 and tmp_out.is_file() and tmp_out.stat().st_size >= 500:
+                    copied = True
+            except Exception:
+                copied = False
+        if not copied:
+            tmp_out.unlink(missing_ok=True)
+            shutil.copy2(str(up_out), str(tmp_out))
+        os.replace(str(tmp_out), str(dst))
+    except Exception as exc:
+        try:
+            tmp_out.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise HTTPException(status_code=500, detail=f"Falha ao salvar prévia como vídeo: {exc}") from exc
+
+    return {
+        "ok": True,
+        "output_name": dst.name,
+        "output_path": "" if is_vault else str(dst),
+        "size_bytes": int(dst.stat().st_size),
+        "orig_res": str(snap.get("orig_res") or ""),
+        "dst_res": str(snap.get("dst_res") or ""),
+    }
+
+
 def cancel_preview(preview_id: str) -> Dict[str, Any]:
     if not _SAFE_PREVIEW_ID_RE.match(preview_id or ""):
         raise HTTPException(status_code=400, detail="Prévia inválida.")
