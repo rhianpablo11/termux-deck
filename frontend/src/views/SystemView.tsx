@@ -56,6 +56,7 @@ import type {
   UpscaleProfile,
   UpscaleStatus,
   UpscaleTarget,
+  UpscaleWorkerItem,
   UserAccount,
   UserPermissions,
 } from '../lib/types';
@@ -194,6 +195,12 @@ export function SystemView({
   const [upscaleSaving, setUpscaleSaving] = useState(false);
   const [upscaleScanning, setUpscaleScanning] = useState(false);
   const [upscaleMsg, setUpscaleMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [workers, setWorkers] = useState<UpscaleWorkerItem[]>([]);
+  const [newWorkerName, setNewWorkerName] = useState('');
+  const [newWorkerVault, setNewWorkerVault] = useState(true);
+  const [newWorkerBusy, setNewWorkerBusy] = useState(false);
+  const [createdToken, setCreatedToken] = useState<{ name: string; token: string } | null>(null);
+  const [copiedKey, setCopiedKey] = useState('');
   const [wfPath, setWfPath] = useState('~/Downloads/media');
   const [wfTarget, setWfTarget] = useState<UpscaleTarget>('1080p');
   const [wfProfile, setWfProfile] = useState<UpscaleProfile>('cinema');
@@ -235,8 +242,12 @@ export function SystemView({
   const loadUpscaler = useCallback(async (syncCfg = false) => {
     if (!canAdvanced) return;
     try {
-      const st = await api.getUpscalerStatus();
+      const [st, wk] = await Promise.all([
+        api.getUpscalerStatus(),
+        api.listUpscaleWorkers().catch(() => [] as UpscaleWorkerItem[]),
+      ]);
       setUpscaleStatus(st);
+      setWorkers(wk);
       if (syncCfg && st.config) {
         setUpscaleCfg(st.config);
       }
@@ -2231,6 +2242,193 @@ export function SystemView({
                         {job.subtitles_copied > 0 ? ` · ${job.subtitles_copied} legenda(s) copiada(s)` : ''}
                       </div>
                     )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Workers Externos (PC / GPU Auxiliar) */}
+          <div className="space-y-3 border-t border-white/[0.06] pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Monitor className="h-4 w-4 text-sky-400" />
+                <span className="text-xs font-semibold text-zinc-200">
+                  Workers Externos (PC / GPU Auxiliar)
+                </span>
+              </div>
+              <span className="text-[11px] font-mono text-zinc-400">
+                {workers.filter((w) => w.online).length}/{workers.length} online
+              </span>
+            </div>
+            <p className="text-[11px] text-zinc-400 leading-relaxed">
+              Use a GPU/CPU de um PC apenas como motor auxiliar de upscaling (zero-rastro local). Os arquivos finais ficam sempre neste servidor.
+            </p>
+
+            {createdToken && (
+              <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-emerald-200">
+                    Token criado para &quot;{createdToken.name}&quot; (mostrado apenas uma vez!)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCreatedToken(null)}
+                    className="text-zinc-400 hover:text-zinc-100"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  <code className="flex-1 truncate rounded-lg bg-black/40 px-2.5 py-1.5 font-mono text-[11px] text-emerald-300">
+                    {createdToken.token}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(createdToken.token);
+                      setCopiedKey('tok');
+                      setTimeout(() => setCopiedKey(''), 1800);
+                    }}
+                    className="btn-secondary py-1.5 px-2.5 text-[11px]"
+                  >
+                    {copiedKey === 'tok' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                    Token
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  <code className="flex-1 truncate rounded-lg bg-black/40 px-2.5 py-1.5 font-mono text-[10px] text-zinc-300">
+                    {`python3 worker/termux_deck_worker.py --server ${window.location.origin} --token ${createdToken.token}`}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cmd = `python3 worker/termux_deck_worker.py --server ${window.location.origin} --token ${createdToken.token}`;
+                      navigator.clipboard?.writeText(cmd);
+                      setCopiedKey('cmd');
+                      setTimeout(() => setCopiedKey(''), 1800);
+                    }}
+                    className="btn-secondary py-1.5 px-2.5 text-[11px]"
+                  >
+                    {copiedKey === 'cmd' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                    Comando
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                className="input-dark py-1.5 text-xs flex-1 min-w-[160px]"
+                placeholder="Nome do PC (ex.: Notebook GPU)"
+                value={newWorkerName}
+                onChange={(e) => setNewWorkerName(e.target.value)}
+              />
+              <label className="inline-flex items-center gap-1.5 text-xs text-zinc-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newWorkerVault}
+                  onChange={(e) => setNewWorkerVault(e.target.checked)}
+                  className="rounded border-white/20 bg-white/5 accent-amber-500"
+                />
+                Permitir Cofre
+              </label>
+              <button
+                type="button"
+                disabled={newWorkerBusy || !newWorkerName.trim()}
+                onClick={async () => {
+                  setNewWorkerBusy(true);
+                  try {
+                    const res = await api.createUpscaleWorker({
+                      name: newWorkerName.trim(),
+                      allow_vault: newWorkerVault,
+                    });
+                    setCreatedToken({ name: res.worker.name, token: res.token });
+                    setNewWorkerName('');
+                    loadUpscaler(false);
+                  } catch (err) {
+                    setUpscaleMsg({
+                      type: 'err',
+                      text: err instanceof Error ? err.message : 'Erro ao criar worker.',
+                    });
+                  } finally {
+                    setNewWorkerBusy(false);
+                  }
+                }}
+                className="btn-secondary py-1.5 px-3 text-xs border-sky-500/35 text-sky-200 hover:bg-sky-500/15"
+              >
+                {newWorkerBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                Gerar Token
+              </button>
+            </div>
+
+            {workers.length > 0 && (
+              <div className="space-y-2">
+                {workers.map((w) => (
+                  <div
+                    key={w.id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-[#0A0C12]/70 px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`h-2 w-2 rounded-full shrink-0 ${
+                            w.online ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-600'
+                          }`}
+                        />
+                        <span className="font-semibold text-zinc-100 truncate">{w.name}</span>
+                        {w.busy && (
+                          <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px] text-violet-200">
+                            processando
+                          </span>
+                        )}
+                        {w.ai_available && (
+                          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-200">
+                            IA: {w.ai_backend || 'OK'}
+                          </span>
+                        )}
+                        {w.hw_encoders.length > 0 && (
+                          <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-200">
+                            {w.hw_encoders.slice(0, 2).join(', ')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-zinc-400">
+                        <span>{w.gpu_name || w.cpu_name || w.os_name || 'Aguardando 1ª conexão...'}</span>
+                        {w.ai_in_pxs > 0 && <span>· IA {(w.ai_in_pxs / 1000).toFixed(0)}k px/s</span>}
+                        {w.dsp_out_pxs_h264 > 0 && (
+                          <span>· H.264 {(w.dsp_out_pxs_h264 / 1e6).toFixed(0)}M px/s</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <label className="inline-flex items-center gap-1 text-[11px] text-zinc-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={w.allow_vault}
+                          onChange={async (e) => {
+                            await api
+                              .updateUpscaleWorker(w.id, { allow_vault: e.target.checked })
+                              .catch(() => {});
+                            loadUpscaler(false);
+                          }}
+                          className="rounded border-white/20 bg-white/5 accent-amber-500"
+                        />
+                        Cofre
+                      </label>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.deleteUpscaleWorker(w.id).catch(() => {});
+                          loadUpscaler(false);
+                        }}
+                        className="rounded-lg p-1.5 text-zinc-400 hover:bg-red-500/15 hover:text-red-300"
+                        title="Revogar worker"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>

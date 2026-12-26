@@ -1,6 +1,9 @@
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -19,6 +22,7 @@ from .telemetry import _get_battery_info
 
 UPSCALE_CONFIG_FILE = DECK_DIR / "upscale_config.json"
 UPSCALE_JOBS_FILE = DECK_DIR / "upscale_jobs.json"
+UPSCALE_WORKERS_FILE = DECK_DIR / "upscale_workers.json"
 UPSCALE_PREVIEWS_FILE = DECK_DIR / "upscale_previews.json"
 UPSCALE_PREVIEW_DIR = (DECK_DIR / "cache" / "upscale_previews").resolve()
 VAULT_OPEN_DIR = (DECK_DIR / "vault" / "open").resolve()
@@ -146,6 +150,16 @@ DEFAULT_UPSCALE_CONFIG: Dict[str, Any] = {
 _MAX_JOBS_KEPT = 60
 _MAX_PREVIEWS_KEPT = 10
 _PREVIEW_TTL_SEC = 2 * 3600
+_WORKER_ONLINE_TTL = 30.0
+_REMOTE_HEARTBEAT_TIMEOUT = 90.0
+_AUTO_REMOTE_GRACE_SEC = 8.0
+_PROFILE_WORKER_FACTOR: Dict[str, float] = {
+    "fast": 1.25,
+    "cinema": 1.0,
+    "restore": 0.78,
+    "detail": 0.65,
+}
+_SAFE_WORKER_ID_RE = re.compile(r"^[a-f0-9]{12}$")
 _LOCK = threading.RLock()
 _GPU_LOCK = threading.Lock()
 _WAKE_EVENT = threading.Event()
@@ -156,6 +170,7 @@ _ACTIVE_JOB_ID: Optional[str] = None
 _THERMAL_PAUSED = False
 _CONFIG_CACHE: Optional[Dict[str, Any]] = None
 _JOBS_CACHE: Optional[List[Dict[str, Any]]] = None
+_WORKERS_CACHE: Optional[List[Dict[str, Any]]] = None
 _PREVIEWS_LOADED = False
 _AI_INFO_CACHE: Optional[Dict[str, Any]] = None
 _ALREADY_TARGET_CACHE: Dict[Tuple[str, float, str], bool] = {}
@@ -510,8 +525,285 @@ def _compute_encode_params(
     return {"crf": crf, "maxrate_kbps": maxrate}
 
 
+def _hash_worker_token(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _load_workers_unlocked() -> List[Dict[str, Any]]:
+    global _WORKERS_CACHE
+    if _WORKERS_CACHE is None:
+        raw = load_json(UPSCALE_WORKERS_FILE, [])
+        _WORKERS_CACHE = [w for w in raw if isinstance(w, dict) and _SAFE_WORKER_ID_RE.match(str(w.get("id") or ""))] if isinstance(raw, list) else []
+    return _WORKERS_CACHE
+
+
+def _save_workers_unlocked() -> None:
+    if _WORKERS_CACHE is None:
+        return
+    save_json_atomic(UPSCALE_WORKERS_FILE, _WORKERS_CACHE, mode=0o600)
+
+
+def _public_worker(w: Dict[str, Any]) -> Dict[str, Any]:
+    now = time.time()
+    last_seen = float(w.get("last_seen") or 0.0)
+    online = last_seen > 0 and (now - last_seen) <= _WORKER_ONLINE_TTL
+    return {
+        "id": str(w["id"]),
+        "name": str(w.get("name") or "Worker"),
+        "allow_vault": bool(w.get("allow_vault", True)),
+        "online": online,
+        "busy": bool(w.get("busy_job_id")) if online else False,
+        "created_at": float(w.get("created_at") or 0.0),
+        "last_seen": last_seen,
+        "hostname": str(w.get("hostname") or ""),
+        "os_name": str(w.get("os_name") or ""),
+        "cpu_name": str(w.get("cpu_name") or ""),
+        "gpu_name": str(w.get("gpu_name") or ""),
+        "ai_available": bool(w.get("ai_available", False)),
+        "ai_backend": str(w.get("ai_backend") or ""),
+        "hw_encoders": list(w.get("hw_encoders") or []),
+        "ai_in_pxs": float(w.get("ai_in_pxs") or 0.0),
+        "dsp_out_pxs_h264": float(w.get("dsp_out_pxs_h264") or 0.0),
+        "dsp_out_pxs_hevc": float(w.get("dsp_out_pxs_hevc") or 0.0),
+    }
+
+
+def create_worker(name: str, allow_vault: bool = True) -> Dict[str, Any]:
+    clean_name = (name or "").strip()[:60]
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Informe um nome para o worker.")
+    raw_token = "tdw_" + secrets.token_urlsafe(32)
+    wid = uuid.uuid4().hex[:12]
+    entry: Dict[str, Any] = {
+        "id": wid,
+        "name": clean_name,
+        "token_hash": _hash_worker_token(raw_token),
+        "allow_vault": bool(allow_vault),
+        "created_at": time.time(),
+        "last_seen": 0.0,
+        "hostname": "",
+        "os_name": "",
+        "cpu_name": "",
+        "gpu_name": "",
+        "ai_available": False,
+        "ai_backend": "",
+        "hw_encoders": [],
+        "ai_in_pxs": 0.0,
+        "dsp_out_pxs_h264": 0.0,
+        "dsp_out_pxs_hevc": 0.0,
+        "busy_job_id": None,
+    }
+    with _LOCK:
+        workers = _load_workers_unlocked()
+        workers.append(entry)
+        _save_workers_unlocked()
+    return {"worker": _public_worker(entry), "token": raw_token}
+
+
+def list_workers() -> List[Dict[str, Any]]:
+    with _LOCK:
+        return [_public_worker(w) for w in _load_workers_unlocked()]
+
+
+def list_online_workers(is_vault: Optional[bool] = None) -> List[Dict[str, Any]]:
+    items = [w for w in list_workers() if w["online"]]
+    if is_vault is True:
+        items = [w for w in items if w["allow_vault"]]
+    return items
+
+
+def update_worker(worker_id: str, name: Optional[str] = None, allow_vault: Optional[bool] = None) -> Dict[str, Any]:
+    with _LOCK:
+        for w in _load_workers_unlocked():
+            if w.get("id") != worker_id:
+                continue
+            if name is not None:
+                clean = name.strip()[:60]
+                if not clean:
+                    raise HTTPException(status_code=400, detail="Nome inválido.")
+                w["name"] = clean
+            if allow_vault is not None:
+                w["allow_vault"] = bool(allow_vault)
+            _save_workers_unlocked()
+            return _public_worker(w)
+    raise HTTPException(status_code=404, detail="Worker não encontrado.")
+
+
+def delete_worker(worker_id: str) -> Dict[str, Any]:
+    with _LOCK:
+        workers = _load_workers_unlocked()
+        idx = next((i for i, w in enumerate(workers) if w.get("id") == worker_id), None)
+        if idx is None:
+            raise HTTPException(status_code=404, detail="Worker não encontrado.")
+        workers.pop(idx)
+        _save_workers_unlocked()
+
+        jobs_changed = False
+        for j in _load_jobs_unlocked():
+            if j.get("status") == "running" and j.get("assigned_worker_id") == worker_id:
+                _cleanup_tmp(j.get("tmp_path"))
+                retries = int(j.get("remote_retries") or 0) + 1
+                j["remote_retries"] = retries
+                j["assigned_worker_id"] = None
+                j["assigned_worker_name"] = ""
+                j["worker_heartbeat_at"] = None
+                if retries <= 2:
+                    j["status"] = "queued"
+                    j["progress_pct"] = 0.0
+                    j["eta_seconds"] = None
+                    j["error"] = "Worker removido — tarefa reenfileirada."
+                else:
+                    j["status"] = "error"
+                    j["eta_seconds"] = None
+                    j["finished_at"] = time.time()
+                    j["error"] = "Worker removido após falhas repetidas."
+                jobs_changed = True
+        if jobs_changed:
+            _save_jobs_unlocked()
+            _WAKE_EVENT.set()
+    return {"deleted": True, "id": worker_id}
+
+
+def authenticate_worker_token(raw_token: str) -> Dict[str, Any]:
+    tok = (raw_token or "").strip()
+    if not tok.startswith("tdw_") or len(tok) < 20:
+        raise HTTPException(status_code=401, detail="Token de worker inválido.")
+    digest = _hash_worker_token(tok)
+    with _LOCK:
+        matched: Optional[Dict[str, Any]] = None
+        for w in _load_workers_unlocked():
+            stored = str(w.get("token_hash") or "")
+            if stored and hmac.compare_digest(stored, digest):
+                matched = w
+        if matched is None:
+            raise HTTPException(status_code=401, detail="Token de worker inválido ou revogado.")
+        return dict(matched)
+
+
+def worker_heartbeat(worker_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    now = time.time()
+    cancel_active = False
+    with _LOCK:
+        w = next((item for item in _load_workers_unlocked() if item.get("id") == worker_id), None)
+        if w is None:
+            raise HTTPException(status_code=401, detail="Worker revogado.")
+        prev_caps = (
+            w.get("hostname"),
+            w.get("os_name"),
+            w.get("gpu_name"),
+            w.get("ai_available"),
+            w.get("ai_backend"),
+            tuple(w.get("hw_encoders") or []),
+            round(float(w.get("ai_in_pxs") or 0.0), 0),
+            round(float(w.get("dsp_out_pxs_h264") or 0.0), 0),
+            round(float(w.get("dsp_out_pxs_hevc") or 0.0), 0),
+        )
+        was_offline = (now - float(w.get("last_seen") or 0.0)) > _WORKER_ONLINE_TTL
+        w["last_seen"] = now
+        w["hostname"] = str(payload.get("hostname") or w.get("hostname") or "")[:120]
+        w["os_name"] = str(payload.get("os_name") or w.get("os_name") or "")[:120]
+        w["cpu_name"] = str(payload.get("cpu_name") or w.get("cpu_name") or "")[:160]
+        w["gpu_name"] = str(payload.get("gpu_name") or w.get("gpu_name") or "")[:160]
+        w["ai_available"] = bool(payload.get("ai_available", w.get("ai_available", False)))
+        w["ai_backend"] = str(payload.get("ai_backend") or w.get("ai_backend") or "")[:80]
+        if isinstance(payload.get("hw_encoders"), list):
+            w["hw_encoders"] = [str(x)[:32] for x in payload["hw_encoders"][:16]]
+        ai_pxs = float(payload.get("ai_in_pxs") or 0.0)
+        if ai_pxs > 0:
+            w["ai_in_pxs"] = min(50_000_000.0, ai_pxs)
+        dsp_h = float(payload.get("dsp_out_pxs_h264") or 0.0)
+        if dsp_h > 0:
+            w["dsp_out_pxs_h264"] = min(2_000_000_000.0, dsp_h)
+        dsp_hevc = float(payload.get("dsp_out_pxs_hevc") or 0.0)
+        if dsp_hevc > 0:
+            w["dsp_out_pxs_hevc"] = min(2_000_000_000.0, dsp_hevc)
+        busy_id = payload.get("busy_job_id")
+        w["busy_job_id"] = str(busy_id)[:32] if busy_id else None
+
+        if busy_id:
+            for j in _load_jobs_unlocked():
+                if j.get("id") == busy_id and j.get("assigned_worker_id") == worker_id:
+                    j["worker_heartbeat_at"] = now
+                    cancel_active = bool(j.get("cancel_requested"))
+                    break
+
+        new_caps = (
+            w.get("hostname"),
+            w.get("os_name"),
+            w.get("gpu_name"),
+            w.get("ai_available"),
+            w.get("ai_backend"),
+            tuple(w.get("hw_encoders") or []),
+            round(float(w.get("ai_in_pxs") or 0.0), 0),
+            round(float(w.get("dsp_out_pxs_h264") or 0.0), 0),
+            round(float(w.get("dsp_out_pxs_hevc") or 0.0), 0),
+        )
+        if was_offline or new_caps != prev_caps:
+            _save_workers_unlocked()
+    return {"ok": True, "active_job_cancelled": cancel_active}
+
+
+def _best_online_worker(require_ai: bool = False, is_vault: bool = False) -> Optional[Dict[str, Any]]:
+    now = time.time()
+    best: Optional[Dict[str, Any]] = None
+    best_score = -1.0
+    with _LOCK:
+        for w in _load_workers_unlocked():
+            last_seen = float(w.get("last_seen") or 0.0)
+            if last_seen <= 0 or (now - last_seen) > _WORKER_ONLINE_TTL:
+                continue
+            if is_vault and not w.get("allow_vault", True):
+                continue
+            if require_ai and not w.get("ai_available", False):
+                continue
+            score = float(w.get("ai_in_pxs") or 0.0) if require_ai else float(w.get("dsp_out_pxs_h264") or 0.0)
+            if w.get("busy_job_id"):
+                score *= 0.5
+            if score > best_score:
+                best_score = score
+                best = dict(w)
+    return best
+
+
+def _estimate_worker_seconds(
+    worker: Dict[str, Any],
+    info: Dict[str, Any],
+    dims: Dict[str, Any],
+    profile: str,
+    codec: str,
+) -> int:
+    dur = float(info.get("duration") or 0.0)
+    if dur <= 0:
+        return 0
+    fps = float(info.get("fps") or 24.0)
+    frames = max(1.0, dur * fps)
+    file_size = float(info.get("file_size") or 0.0)
+    # Conservative LAN transfer overhead (~12 MB/s for download + upload)
+    transfer_s = (file_size * 1.6) / 12_000_000.0 if file_size > 0 else 2.0
+    if profile == "ai":
+        ai_pxs = float(worker.get("ai_in_pxs") or 0.0)
+        if ai_pxs <= 0:
+            ai_pxs = 260_000.0
+        in_px = float(info["width"] * info["height"])
+        sec_per_frame = max(0.03, in_px / ai_pxs)
+        return max(1, int(round(4.0 + transfer_s + frames * sec_per_frame)))
+    out_px_total = float(dims["dst_w"] * dims["dst_h"]) * frames
+    base_pxs = float(
+        (worker.get("dsp_out_pxs_hevc") if codec == "hevc" else worker.get("dsp_out_pxs_h264"))
+        or (worker.get("dsp_out_pxs_h264") or 0.0) * (0.68 if codec == "hevc" else 1.0)
+        or (75_000_000.0 if codec == "h264" else 52_000_000.0)
+    )
+    eff_pxs = max(1_000_000.0, base_pxs * _PROFILE_WORKER_FACTOR.get(profile, 1.0))
+    return max(1, int(round(3.0 + transfer_s + out_px_total / eff_pxs)))
+
+
 def _combo_block_reason(
-    info: Dict[str, Any], dims: Dict[str, Any], target: str, profile: str, codec: str
+    info: Dict[str, Any],
+    dims: Dict[str, Any],
+    target: str,
+    profile: str,
+    codec: str,
+    check_local_ai: bool = True,
 ) -> Optional[str]:
     if target not in TARGET_SPECS:
         return "Resolução alvo inválida."
@@ -530,7 +822,7 @@ def _combo_block_reason(
             "Escolha Full HD 1080p (ex.: Restauração SD) ou o perfil IA Neural 2×."
         )
     if profile == "ai":
-        if not ai_info()["available"]:
+        if check_local_ai and not ai_info()["available"]:
             return "IA Neural (NCNN/Real-ESRGAN) não está disponível neste aparelho."
         if dims["scale"] > 2.6:
             return (
@@ -604,6 +896,9 @@ def estimate_video(source_path: Path, is_vault: bool = False) -> Dict[str, Any]:
     cfg = load_config()
     threads = int(cfg["threads"])
     ai_ok = ai_info()["available"]
+    online_workers = list_online_workers(is_vault=None)
+    best_dsp_worker = _best_online_worker(require_ai=False, is_vault=is_vault)
+    best_ai_worker = _best_online_worker(require_ai=True, is_vault=is_vault)
 
     estimates_by_codec: Dict[str, Dict[str, Any]] = {}
     for codec in ("h264", "hevc"):
@@ -612,17 +907,42 @@ def estimate_video(source_path: Path, is_vault: bool = False) -> Dict[str, Any]:
             dims = compute_target_dims(info["width"], info["height"], target)
             profiles_out: Dict[str, Any] = {}
             for profile in ("restore", "fast", "cinema", "detail", "ai"):
-                blocked = _combo_block_reason(info, dims, target, profile, codec)
-                if profile == "ai" and not ai_ok:
-                    blocked = "IA Neural não disponível."
-                est_s = _estimate_seconds(info, dims, profile, codec, threads) if not blocked else 0
+                base_blocked = _combo_block_reason(info, dims, target, profile, codec, check_local_ai=False)
+                local_blocked = base_blocked or (
+                    "IA Neural não disponível neste servidor." if (profile == "ai" and not ai_ok) else None
+                )
+                est_s = _estimate_seconds(info, dims, profile, codec, threads) if not local_blocked else 0
                 prev_clip = _choose_preview_clip_seconds(info, profile)
-                prev_s = _estimate_seconds(info, dims, profile, codec, threads, duration_override=prev_clip) if not blocked else 0
+                prev_s = _estimate_seconds(info, dims, profile, codec, threads, duration_override=prev_clip) if not local_blocked else 0
+
+                w_pick = best_ai_worker if profile == "ai" else best_dsp_worker
+                remote_s: Optional[int] = None
+                remote_blocked: Optional[str] = base_blocked
+                remote_worker_name = ""
+                if not remote_blocked:
+                    if w_pick is not None:
+                        remote_s = _estimate_worker_seconds(w_pick, info, dims, profile, codec)
+                        remote_worker_name = str(w_pick.get("name") or "Worker PC")
+                    elif profile == "ai":
+                        remote_blocked = (
+                            "Nenhum Worker PC com IA e acesso ao Cofre está online."
+                            if is_vault
+                            else "Nenhum Worker PC com IA está online."
+                        )
+                    else:
+                        remote_blocked = (
+                            "Nenhum Worker PC com acesso ao Cofre está online."
+                            if is_vault
+                            else "Nenhum Worker PC está online."
+                        )
                 profiles_out[profile] = {
                     "seconds": est_s,
                     "preview_seconds": prev_s,
                     "preview_clip_seconds": round(prev_clip, 1),
-                    "blocked": blocked,
+                    "blocked": local_blocked,
+                    "remote_seconds": remote_s,
+                    "remote_blocked": remote_blocked,
+                    "remote_worker_name": remote_worker_name,
                 }
             by_target[target] = {
                 "dst_res": f"{dims['dst_w']}×{dims['dst_h']}",
@@ -639,6 +959,8 @@ def estimate_video(source_path: Path, is_vault: bool = False) -> Dict[str, Any]:
         "fps": info["fps"],
         "file_size": info["file_size"],
         "bitrate_kbps": info["bitrate_kbps"],
+        "local_ai_available": ai_ok,
+        "online_workers": online_workers,
         "estimates_by_codec": estimates_by_codec,
     }
 
@@ -815,6 +1137,10 @@ def _build_ai_worker_cmd(
 
 
 def _public_job(job: Dict[str, Any]) -> Dict[str, Any]:
+    exec_target = str(job.get("execution_target") or "auto")
+    status = job["status"]
+    assigned_name = str(job.get("assigned_worker_name") or "")
+    waiting_worker = status == "queued" and exec_target == "remote"
     return {
         "id": job["id"],
         "source_path": job["source_path"],
@@ -825,10 +1151,13 @@ def _public_job(job: Dict[str, Any]) -> Dict[str, Any]:
         "profile": job["profile"],
         "codec": job.get("codec", "h264"),
         "output_mode": job["output_mode"],
+        "execution_target": exec_target,
+        "assigned_worker_name": assigned_name,
+        "waiting_worker": waiting_worker,
         "origin": job.get("origin", "manual"),
         "vault": bool(job.get("vault", False)),
         "vault_rel_path": str(job.get("vault_rel_path") or ""),
-        "status": job["status"],
+        "status": status,
         "progress_pct": round(float(job.get("progress_pct") or 0.0), 1),
         "fps": round(float(job.get("fps") or 0.0), 1),
         "speed": str(job.get("speed") or ""),
@@ -867,6 +1196,7 @@ def get_status(include_config: bool = True, include_vault: bool = False) -> Dict
         "ffmpeg_available": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
         "ai_available": ai["available"],
         "ai_device": ai["device"],
+        "online_workers": list_online_workers(),
         "jobs": jobs,
     }
     if include_config:
@@ -1610,6 +1940,7 @@ def enqueue_job(
     origin: str = "manual",
     is_vault: bool = False,
     vault_rel_path: str = "",
+    execution_target: str = "auto",
 ) -> Dict[str, Any]:
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise HTTPException(status_code=500, detail="ffmpeg/ffprobe não está instalado no servidor.")
@@ -1625,12 +1956,27 @@ def enqueue_job(
     profile = (profile or "cinema").lower()
     codec = (codec or "h264").lower()
     output_mode = (output_mode or "alongside").lower()
+    execution_target = (execution_target or "auto").lower()
     if output_mode not in ("alongside", "subfolder"):
         raise HTTPException(status_code=400, detail="Destino inválido (use alongside ou subfolder).")
+    if execution_target not in ("auto", "local", "remote"):
+        raise HTTPException(status_code=400, detail="Destino de processamento inválido.")
 
     info = probe_video(src)
     dims = compute_target_dims(info["width"], info["height"], target)
-    _validate_request_combo(info, dims, target, profile, codec)
+    base_reason = _combo_block_reason(info, dims, target, profile, codec, check_local_ai=False)
+    if base_reason:
+        raise HTTPException(status_code=400, detail=base_reason)
+    if profile == "ai":
+        local_ai = ai_info()["available"]
+        remote_ai = _best_online_worker(require_ai=True, is_vault=is_vault) is not None
+        if execution_target == "local" and not local_ai:
+            raise HTTPException(status_code=400, detail="IA Neural não está instalada neste servidor.")
+        if execution_target == "auto" and not local_ai and not remote_ai:
+            raise HTTPException(
+                status_code=400,
+                detail="IA Neural indisponível aqui e nenhum Worker PC com IA está online.",
+            )
     enc = _compute_encode_params(codec, profile, target, info["bitrate_kbps"])
 
     output_path, tmp_path = _build_output_paths(
@@ -1663,6 +2009,11 @@ def enqueue_job(
             "crf": enc["crf"],
             "maxrate_kbps": enc["maxrate_kbps"],
             "output_mode": output_mode,
+            "execution_target": execution_target,
+            "assigned_worker_id": None,
+            "assigned_worker_name": "",
+            "worker_heartbeat_at": None,
+            "remote_retries": 0,
             "origin": origin,
             "vault": bool(is_vault),
             "vault_rel_path": vault_rel_path if is_vault else "",
@@ -2108,16 +2459,255 @@ def _wait_thermal_if_needed() -> None:
             return
 
 
+def worker_claim_job(worker: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    wid = str(worker["id"])
+    now = time.time()
+    with _LOCK:
+        w_ref = next((item for item in _load_workers_unlocked() if item.get("id") == wid), None)
+        if w_ref is None:
+            raise HTTPException(status_code=401, detail="Worker revogado.")
+        allow_vault = bool(w_ref.get("allow_vault", True))
+        has_ai = bool(w_ref.get("ai_available", False))
+        for j in _load_jobs_unlocked():
+            if j.get("status") != "queued" or j.get("cancel_requested"):
+                continue
+            exec_t = str(j.get("execution_target") or "auto")
+            if exec_t == "local":
+                continue
+            is_v = bool(j.get("vault", False))
+            if is_v and not allow_vault:
+                continue
+            if j.get("profile") == "ai" and not has_ai:
+                continue
+            src = Path(str(j.get("source_path") or ""))
+            if not src.is_file():
+                continue
+            j["status"] = "running"
+            j["started_at"] = now
+            j["worker_heartbeat_at"] = now
+            j["assigned_worker_id"] = wid
+            j["assigned_worker_name"] = str(w_ref.get("name") or "Worker")
+            j["progress_pct"] = 0.0
+            j["fps"] = 0.0
+            j["speed"] = ""
+            j["eta_seconds"] = None
+            j["error"] = None
+            w_ref["busy_job_id"] = j["id"]
+            w_ref["last_seen"] = now
+            _save_jobs_unlocked()
+            _save_workers_unlocked()
+            return {
+                "job_id": j["id"],
+                "display_name": f"vault-{j['id']}" if is_v else j["source_name"],
+                "vault": is_v,
+                "input_ext": src.suffix.lower() or ".mp4",
+                "src_w": int(j["src_w"]),
+                "src_h": int(j["src_h"]),
+                "dst_w": int(j["dst_w"]),
+                "dst_h": int(j["dst_h"]),
+                "fps": float(j.get("src_fps") or 24.0),
+                "duration": float(j.get("duration") or 0.0),
+                "target": j["target"],
+                "profile": j["profile"],
+                "codec": j.get("codec", "h264"),
+                "crf": int(j.get("crf") or 22),
+                "maxrate_kbps": int(j.get("maxrate_kbps") or 4500),
+                "audio_codec": str(j.get("audio_codec") or ""),
+                "file_size": int(src.stat().st_size),
+            }
+    return None
+
+
+def worker_get_job_input(worker_id: str, job_id: str) -> Tuple[Path, bool]:
+    with _LOCK:
+        for j in _load_jobs_unlocked():
+            if j.get("id") != job_id:
+                continue
+            if j.get("assigned_worker_id") != worker_id or j.get("status") != "running":
+                raise HTTPException(status_code=403, detail="Este job não pertence a este worker.")
+            src = Path(str(j.get("source_path") or ""))
+            is_v = bool(j.get("vault", False))
+            _check_source_allowed(src, is_v)
+            if not src.is_file():
+                raise HTTPException(status_code=404, detail="Arquivo de origem não encontrado.")
+            j["worker_heartbeat_at"] = time.time()
+            return src, is_v
+    raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
+
+
+def worker_prepare_upload(worker_id: str, job_id: str) -> Tuple[Path, int]:
+    cfg = load_config()
+    min_free_bytes = int(float(cfg["min_free_gb"]) * (1024 ** 3))
+    with _LOCK:
+        for j in _load_jobs_unlocked():
+            if j.get("id") != job_id:
+                continue
+            if j.get("assigned_worker_id") != worker_id or j.get("status") != "running":
+                raise HTTPException(status_code=403, detail="Este job não pertence a este worker.")
+            if j.get("cancel_requested"):
+                raise HTTPException(status_code=409, detail="Tarefa cancelada pelo usuário.")
+            tmp_path = Path(str(j.get("tmp_path") or ""))
+            tmp_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                free_bytes = shutil.disk_usage(str(tmp_path.parent)).free
+            except OSError:
+                free_bytes = min_free_bytes + 1
+            if free_bytes < min_free_bytes:
+                raise HTTPException(status_code=507, detail="Espaço em disco insuficiente no servidor.")
+            j["worker_heartbeat_at"] = time.time()
+            return tmp_path, free_bytes
+    raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
+
+
+def worker_update_progress(
+    worker_id: str,
+    job_id: str,
+    progress_pct: float,
+    fps: float,
+    speed: str,
+    eta_seconds: Optional[int],
+) -> Dict[str, Any]:
+    now = time.time()
+    with _LOCK:
+        for j in _load_jobs_unlocked():
+            if j.get("id") != job_id:
+                continue
+            if j.get("assigned_worker_id") != worker_id:
+                raise HTTPException(status_code=403, detail="Este job não pertence a este worker.")
+            j["worker_heartbeat_at"] = now
+            j["progress_pct"] = max(0.0, min(99.9, float(progress_pct)))
+            j["fps"] = max(0.0, float(fps))
+            j["speed"] = str(speed or "")[:32]
+            j["eta_seconds"] = eta_seconds
+            return {"ok": True, "cancel_requested": bool(j.get("cancel_requested"))}
+    raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
+
+
+def worker_complete_job_from_tmp(worker_id: str, job_id: str) -> Dict[str, Any]:
+    cfg = load_config()
+    with _LOCK:
+        job = next((j for j in _load_jobs_unlocked() if j.get("id") == job_id), None)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
+        if job.get("assigned_worker_id") != worker_id or job.get("status") != "running":
+            raise HTTPException(status_code=403, detail="Este job não pertence a este worker.")
+        tmp_path = Path(str(job.get("tmp_path") or ""))
+        output_path = Path(str(job.get("output_path") or ""))
+        src = Path(str(job.get("source_path") or ""))
+        if job.get("cancel_requested"):
+            _cleanup_tmp(str(tmp_path))
+            job["status"] = "cancelled"
+            job["eta_seconds"] = None
+            job["finished_at"] = time.time()
+            _clear_worker_busy_unlocked(worker_id, job_id)
+            _save_jobs_unlocked()
+            return {"ok": False, "cancelled": True}
+        if not tmp_path.is_file() or tmp_path.stat().st_size <= 1024:
+            _cleanup_tmp(str(tmp_path))
+            raise HTTPException(status_code=400, detail="Arquivo enviado está vazio ou incompleto.")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(str(tmp_path), str(output_path))
+        subs_copied = 0
+        if cfg.get("copy_subtitles", True):
+            subs_copied = _copy_sidecar_subtitles(src, output_path)
+        job["status"] = "done"
+        job["progress_pct"] = 100.0
+        job["eta_seconds"] = 0
+        job["subtitles_copied"] = subs_copied
+        job["error"] = None
+        job["finished_at"] = time.time()
+        _clear_worker_busy_unlocked(worker_id, job_id)
+        _save_jobs_unlocked()
+        return {"ok": True, "job_id": job_id}
+
+
+def worker_fail_job(worker_id: str, job_id: str, error: str, cancelled: bool = False) -> Dict[str, Any]:
+    with _LOCK:
+        job = next((j for j in _load_jobs_unlocked() if j.get("id") == job_id), None)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
+        if job.get("assigned_worker_id") != worker_id:
+            raise HTTPException(status_code=403, detail="Este job não pertence a este worker.")
+        _cleanup_tmp(job.get("tmp_path"))
+        job["status"] = "cancelled" if (cancelled or job.get("cancel_requested")) else "error"
+        job["error"] = None if job["status"] == "cancelled" else (error.strip()[:400] or "Falha no Worker externo.")
+        job["eta_seconds"] = None
+        job["finished_at"] = time.time()
+        _clear_worker_busy_unlocked(worker_id, job_id)
+        _save_jobs_unlocked()
+        return {"ok": True, "status": job["status"]}
+
+
+def _clear_worker_busy_unlocked(worker_id: str, job_id: str) -> None:
+    for w in _load_workers_unlocked():
+        if w.get("id") == worker_id and w.get("busy_job_id") == job_id:
+            w["busy_job_id"] = None
+            _save_workers_unlocked()
+            break
+
+
+def _requeue_stale_remote_jobs() -> None:
+    now = time.time()
+    changed = False
+    with _LOCK:
+        for j in _load_jobs_unlocked():
+            if j.get("status") != "running" or not j.get("assigned_worker_id"):
+                continue
+            hb = float(j.get("worker_heartbeat_at") or j.get("started_at") or now)
+            if (now - hb) > _REMOTE_HEARTBEAT_TIMEOUT:
+                wid = str(j.get("assigned_worker_id") or "")
+                _cleanup_tmp(j.get("tmp_path"))
+                _clear_worker_busy_unlocked(wid, str(j.get("id") or ""))
+                retries = int(j.get("remote_retries") or 0) + 1
+                j["remote_retries"] = retries
+                j["assigned_worker_id"] = None
+                j["assigned_worker_name"] = ""
+                j["worker_heartbeat_at"] = None
+                if retries <= 2:
+                    j["status"] = "queued"
+                    j["progress_pct"] = 0.0
+                    j["eta_seconds"] = None
+                    j["error"] = "Worker externo desconectou — reenfileirado automaticamente."
+                else:
+                    j["status"] = "error"
+                    j["eta_seconds"] = None
+                    j["finished_at"] = now
+                    j["error"] = "Worker externo perdeu conexão repetidamente."
+                changed = True
+        if changed:
+            _save_jobs_unlocked()
+
+
 def _worker_loop() -> None:
     while True:
+        _requeue_stale_remote_jobs()
         next_job: Optional[Dict[str, Any]] = None
+        now = time.time()
+        local_ai_ok = ai_info()["available"]
         with _LOCK:
             for j in _load_jobs_unlocked():
-                if j.get("status") == "queued":
-                    next_job = j
-                    break
+                if j.get("status") != "queued":
+                    continue
+                if j.get("cancel_requested"):
+                    j["status"] = "cancelled"
+                    j["finished_at"] = now
+                    _save_jobs_unlocked()
+                    continue
+                exec_t = str(j.get("execution_target") or "auto")
+                if exec_t == "remote":
+                    continue
+                prof = str(j.get("profile") or "cinema")
+                is_v = bool(j.get("vault", False))
+                if exec_t == "auto":
+                    if prof == "ai" and not local_ai_ok:
+                        continue
+                    compat_worker = _best_online_worker(require_ai=(prof == "ai"), is_vault=is_v)
+                    if compat_worker is not None and (now - float(j.get("created_at") or 0.0)) < _AUTO_REMOTE_GRACE_SEC:
+                        continue
+                next_job = j
+                break
         if next_job is None:
-            _WAKE_EVENT.wait(timeout=15.0)
+            _WAKE_EVENT.wait(timeout=5.0)
             _WAKE_EVENT.clear()
             continue
 
@@ -2142,10 +2732,20 @@ def start_worker() -> None:
         for j in _load_jobs_unlocked():
             if j.get("status") == "running":
                 _cleanup_tmp(j.get("tmp_path"))
-                j["status"] = "error"
-                j["error"] = "Interrompido ao reiniciar o painel."
-                j["eta_seconds"] = None
-                j["finished_at"] = time.time()
+                if j.get("assigned_worker_id"):
+                    _clear_worker_busy_unlocked(str(j["assigned_worker_id"]), str(j["id"]))
+                    j["status"] = "queued"
+                    j["assigned_worker_id"] = None
+                    j["assigned_worker_name"] = ""
+                    j["worker_heartbeat_at"] = None
+                    j["progress_pct"] = 0.0
+                    j["eta_seconds"] = None
+                    j["error"] = "Reenfileirado após reinício do painel."
+                else:
+                    j["status"] = "error"
+                    j["error"] = "Interrompido ao reiniciar o painel."
+                    j["eta_seconds"] = None
+                    j["finished_at"] = time.time()
                 changed = True
         if changed:
             _save_jobs_unlocked()

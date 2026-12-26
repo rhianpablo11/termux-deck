@@ -37,6 +37,7 @@ import {
 import { api, ApiError } from '../lib/api';
 import { formatBytes } from '../lib/format';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
+import { ImageUpscaleModal } from '../components/ImageUpscaleModal';
 import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
 import { clearVaultPreviewCache, VideoHoverThumb } from '../components/VideoHoverThumb';
 import type { FileBookmark, FileEntry, SubtitleTrack, UpscalePreviewStatus, UpscaleStatus, VaultEncryptedEntry, VaultStatus } from '../lib/types';
@@ -113,6 +114,11 @@ export function VaultView({
   const [extractPass, setExtractPass] = useState('');
   const [extracting, setExtracting] = useState(false);
   const [upscaleTarget, setUpscaleTarget] = useState<{
+    path: string;
+    name: string;
+    size: number;
+  } | null>(null);
+  const [imgUpscaleTarget, setImgUpscaleTarget] = useState<{
     path: string;
     name: string;
     size: number;
@@ -238,6 +244,7 @@ export function VaultView({
     if (status && !status.unlocked) {
       clearVaultPreviewCache();
       setUpscaleTarget(null);
+      setImgUpscaleTarget(null);
       setUpscaleInitPreviewId(null);
       setUpscaleStatus(null);
       setUpscalePreviews([]);
@@ -1162,15 +1169,22 @@ export function VaultView({
                   <div className="flex items-center gap-2 min-w-0">
                     <Wand2 className="h-3.5 w-3.5 text-violet-300 shrink-0" />
                     <span className="truncate font-medium text-zinc-100">
-                      {upscaleStatus?.thermal_paused
+                      {upscaleStatus?.thermal_paused && !main.assigned_worker_name
                         ? 'Pausado (bateria aquecida)'
                         : main.status === 'running'
                         ? `Upscaling: ${main.source_name}`
+                        : main.waiting_worker
+                        ? `Aguardando Worker PC: ${main.source_name}`
                         : `Na fila: ${main.source_name}`}
                     </span>
                     <span className="rounded bg-violet-500/20 px-1.5 py-0.5 font-mono text-[10px] text-violet-200 shrink-0">
                       {main.src_res} → {main.dst_res}
                     </span>
+                    {main.assigned_worker_name && (
+                      <span className="rounded border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-200 shrink-0">
+                        PC: {main.assigned_worker_name}
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 font-mono text-[11px] text-zinc-300">
                     {main.status === 'running' && (
@@ -1448,6 +1462,23 @@ export function VaultView({
                                     <Wand2 className="h-3.5 w-3.5" />
                                   </button>
                                 )}
+                                {e.is_image && (
+                                  <button
+                                    type="button"
+                                    onClick={(ev) => {
+                                      ev.stopPropagation();
+                                      setImgUpscaleTarget({
+                                        path: e.path,
+                                        name: e.name,
+                                        size: e.size,
+                                      });
+                                    }}
+                                    className="rounded-md p-1 text-sky-300 hover:bg-sky-500/15"
+                                    title="Ampliar imagem dentro do Cofre (IA / 2× / 4×)"
+                                  >
+                                    <Wand2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
                                 {e.is_archive && (
                                   <button
                                     type="button"
@@ -1598,6 +1629,22 @@ export function VaultView({
                           onClick={() => setUpscaleTarget(e)}
                           className="rounded-lg p-1.5 text-violet-300 hover:bg-violet-500/15"
                           title="Upscale HD+ / 4K dentro do Cofre"
+                        >
+                          <Wand2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      {e.is_image && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setImgUpscaleTarget({
+                              path: e.path,
+                              name: e.name,
+                              size: e.size,
+                            })
+                          }
+                          className="rounded-lg p-1.5 text-sky-300 hover:bg-sky-500/15"
+                          title="Ampliar imagem dentro do Cofre (IA / 2× / 4×)"
                         >
                           <Wand2 className="h-3.5 w-3.5" />
                         </button>
@@ -2039,14 +2086,37 @@ export function VaultView({
               </div>
               <div className="flex items-center gap-2">
                 {activeMedia.is_image && (
-                  <button
-                    type="button"
-                    onClick={() => setImgZoom((z) => !z)}
-                    className="btn-secondary py-1.5 px-2.5 text-xs"
-                    title={imgZoom ? 'Reduzir zoom' : 'Ampliar (2x)'}
-                  >
-                    {imgZoom ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}
-                  </button>
+                  <>
+                    {mode === 'open' && activeMedia.key.startsWith('open:') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const rel = activeMedia.key.slice(5);
+                          const found = openEntries.find((x) => x.path === rel);
+                          if (found) {
+                            setImgUpscaleTarget({
+                              path: found.path,
+                              name: found.name,
+                              size: found.size,
+                            });
+                          }
+                        }}
+                        className="btn-secondary py-1.5 px-2.5 text-xs text-sky-300 hover:bg-sky-500/15"
+                        title="Ampliar imagem com IA / HD+ dentro do Cofre"
+                      >
+                        <Wand2 className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Ampliar</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setImgZoom((z) => !z)}
+                      className="btn-secondary py-1.5 px-2.5 text-xs"
+                      title={imgZoom ? 'Reduzir zoom' : 'Ampliar (2x)'}
+                    >
+                      {imgZoom ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}
+                    </button>
+                  </>
                 )}
                 {mode === 'open' && activeMedia.is_video && activeMedia.key.startsWith('open:') && (
                   <button
@@ -2211,6 +2281,22 @@ export function VaultView({
           refreshVaultUpscaler();
         }}
         onPreviewChanged={() => refreshVaultPreviews()}
+        onNotify={onNotify}
+        onError={handleVaultErr}
+      />
+
+      {/* Modal Ampliação de Imagens dentro do Cofre (Opção A) */}
+      <ImageUpscaleModal
+        open={Boolean(imgUpscaleTarget && status?.unlocked)}
+        source="vault"
+        filePath={imgUpscaleTarget?.path || ''}
+        fileName={imgUpscaleTarget?.name || ''}
+        fileSize={imgUpscaleTarget?.size || 0}
+        onClose={() => setImgUpscaleTarget(null)}
+        onApplied={() => {
+          bumpTimer();
+          loadOpen(openPath);
+        }}
         onNotify={onNotify}
         onError={handleVaultErr}
       />

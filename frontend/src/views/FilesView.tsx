@@ -41,6 +41,7 @@ import {
 import { api, ApiError } from '../lib/api';
 import { copyToClipboard, formatBytes } from '../lib/format';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
+import { ImageUpscaleModal } from '../components/ImageUpscaleModal';
 import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
 import { VideoHoverThumb } from '../components/VideoHoverThumb';
 import type {
@@ -137,6 +138,11 @@ export function FilesView({
   const [extractPass, setExtractPass] = useState('');
   const [extracting, setExtracting] = useState(false);
   const [upscaleTarget, setUpscaleTarget] = useState<{
+    path: string;
+    name: string;
+    size: number;
+  } | null>(null);
+  const [imgUpscaleTarget, setImgUpscaleTarget] = useState<{
     path: string;
     name: string;
     size: number;
@@ -784,15 +790,22 @@ export function FilesView({
               <div className="flex items-center gap-2 min-w-0">
                 <Wand2 className="h-4 w-4 text-violet-300 shrink-0" />
                 <span className="truncate text-xs font-semibold text-zinc-100">
-                  {upscaleStatus?.thermal_paused
+                  {upscaleStatus?.thermal_paused && !main.assigned_worker_name
                     ? 'Pausado (bateria aquecida)'
                     : main.status === 'running'
                     ? `Upscaling: ${main.source_name}`
+                    : main.waiting_worker
+                    ? `Aguardando Worker PC: ${main.source_name}`
                     : `Na fila: ${main.source_name}`}
                 </span>
                 <span className="rounded-md bg-violet-500/20 px-1.5 py-0.5 font-mono text-[10px] text-violet-200 shrink-0">
                   {main.src_res} → {main.dst_res}
                 </span>
+                {main.assigned_worker_name && (
+                  <span className="rounded-md border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-200 shrink-0">
+                    PC: {main.assigned_worker_name}
+                  </span>
+                )}
                 {queuedCount > (main.status === 'queued' ? 1 : 0) && (
                   <span className="text-[11px] text-zinc-400 shrink-0">
                     +{queuedCount - (main.status === 'queued' ? 1 : 0)} na fila
@@ -1294,6 +1307,23 @@ export function FilesView({
                                   <Wand2 className="h-3.5 w-3.5" />
                                 </button>
                               )}
+                              {!entry.is_dir && entry.is_image && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setImgUpscaleTarget({
+                                      path: entry.path,
+                                      name: entry.name,
+                                      size: entry.size,
+                                    });
+                                  }}
+                                  className="rounded-md p-1 text-sky-300 hover:bg-sky-500/15"
+                                  title="Ampliar imagem (IA Neural / 2× / 4×)"
+                                >
+                                  <Wand2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                               {!entry.is_dir && entry.is_archive && (
                                 <button
                                   type="button"
@@ -1422,6 +1452,22 @@ export function FilesView({
                               onClick={() => openUpscaleModal(entry)}
                               className="rounded-lg p-1.5 text-violet-300 hover:bg-violet-500/15"
                               title="Upscale HD+ / 4K em segundo plano"
+                            >
+                              <Wand2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          {!entry.is_dir && entry.is_image && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setImgUpscaleTarget({
+                                  path: entry.path,
+                                  name: entry.name,
+                                  size: entry.size,
+                                })
+                              }
+                              className="rounded-lg p-1.5 text-sky-300 hover:bg-sky-500/15"
+                              title="Ampliar imagem (IA Neural / 2× / 4×)"
                             >
                               <Wand2 className="h-3.5 w-3.5" />
                             </button>
@@ -1616,6 +1662,19 @@ export function FilesView({
         }}
         onEnqueued={() => refreshUpscaler()}
         onPreviewChanged={() => refreshUpscalePreviews()}
+        onNotify={onNotify}
+        onError={handleError}
+      />
+
+      {/* Modal Ampliação de Imagens (IA Neural / 2× / 4×) */}
+      <ImageUpscaleModal
+        open={Boolean(imgUpscaleTarget)}
+        source="files"
+        filePath={imgUpscaleTarget?.path || ''}
+        fileName={imgUpscaleTarget?.name || ''}
+        fileSize={imgUpscaleTarget?.size || 0}
+        onClose={() => setImgUpscaleTarget(null)}
+        onApplied={() => currentPath && loadDir(currentPath)}
         onNotify={onNotify}
         onError={handleError}
       />
@@ -2017,14 +2076,33 @@ export function FilesView({
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 {activeMedia.is_image && (
-                  <button
-                    type="button"
-                    onClick={() => setImgZoom((z) => !z)}
-                    className="btn-secondary py-1.5 px-2.5 text-xs"
-                    title={imgZoom ? 'Reduzir zoom' : 'Ampliar (2x)'}
-                  >
-                    {imgZoom ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}
-                  </button>
+                  <>
+                    {!activeMedia.protected && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setImgUpscaleTarget({
+                            path: activeMedia.path,
+                            name: activeMedia.name,
+                            size: activeMedia.size,
+                          })
+                        }
+                        className="btn-secondary py-1.5 px-2.5 text-xs text-sky-300 hover:bg-sky-500/15"
+                        title="Ampliar imagem com IA / HD+ (2× ou 4×)"
+                      >
+                        <Wand2 className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Ampliar</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setImgZoom((z) => !z)}
+                      className="btn-secondary py-1.5 px-2.5 text-xs"
+                      title={imgZoom ? 'Reduzir zoom' : 'Ampliar (2x)'}
+                    >
+                      {imgZoom ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}
+                    </button>
+                  </>
                 )}
                 {activeMedia.is_video && (
                   <>

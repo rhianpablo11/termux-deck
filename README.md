@@ -148,6 +148,25 @@ deck-restart
 
 O script verifica que o `ffmpeg` não será removido, baixa o modelo leve `realesr-animevideov3-x2` (~1.2 MB) e detecta automaticamente a GPU Vulkan do aparelho (Adreno, Mali, Xclipse) — com fallback para CPU NEON.
 
+### Ampliação de Imagens (IA Neural + DSP)
+
+Com **Pillow** (e opcionalmente o módulo de IA acima), você pode ampliar fotos **2× ou 4×** diretamente em **Arquivos** ou no **Cofre (Opção A)** — pelo botão de varinha na lista/grade ou dentro do visualizador:
+- **Modos:** **IA Neural** (`Real-ESRGAN` em subprocesso dedicado para não reter VRAM/RAM no painel), **Foto HD+** (denoise bilateral + Lanczos + Unsharp) e **Rápido** (Lanczos + nitidez).
+- **Comparador Antes/Depois** com cortina deslizável, lado a lado, zoom/pinça `1×–6×` e botão **Segurar: Original** — reaproveitando a prévia instantaneamente ao salvar a cópia.
+
+### Worker Externo (PC / GPU Auxiliar — Zero-Rastro)
+
+Para vídeos pesados, você pode conectar qualquer computador (Windows, Linux, macOS ou WSL) como **motor auxiliar de upscaling** sem tirar seus arquivos finais do servidor:
+1. Em **Sistema → Configurações Avançadas → Workers Externos**, gere um token Bearer dedicado (`tdw_...`) com permissão mínima e controle de acesso ao **Cofre**.
+2. No PC, configure e inicie o cliente em `worker/` (ver [worker/README.md](worker/README.md)):
+   ```bash
+   # Linux / macOS / WSL
+   ./worker/setup-worker.sh
+   worker/.venv/bin/python worker/termux_deck_worker.py --server http://<IP-DO-SERVIDOR>:8000 --token tdw_SEU_TOKEN
+   ```
+3. Ao enfileirar um vídeo, o modal exibe **estimativas lado a lado (`Servidor` vs `Worker PC`)** calibradas automaticamente pelo micro-benchmark do PC e permite escolher **Automático**, **Este servidor** ou **Worker PC**.
+4. **Zero-rastro local:** no Linux prioriza `/dev/shm` (RAM); ao concluir, cancelar ou pressionar `Ctrl+C`, realiza sobrescrita com zeros (sempre obrigatória no Cofre) e apaga a pasta temporária, sem jamais gravar logs ou nomes do Cofre no PC.
+
 ---
 
 ## Primeiro acesso & comandos CLI

@@ -1,0 +1,5 @@
+# Dependências opcionais para aceleração por IA Neural (NCNN / Vulkan)
+# Para usar apenas upscaling DSP (FFmpeg + QuickSync/NVENC/CPU), basta ter o FFmpeg instalado.
+ncnn
+opencv-python-headless
+numpy

@@ -451,6 +451,88 @@ export type UpscaleTarget = '1080p' | '1440p' | '4k';
 export type UpscaleProfile = 'restore' | 'fast' | 'cinema' | 'detail' | 'ai';
 export type UpscaleCodec = 'h264' | 'hevc';
 export type UpscaleOutputMode = 'alongside' | 'subfolder';
+export type UpscaleExecutionTarget = 'auto' | 'local' | 'remote';
+
+export interface UpscaleWorkerItem {
+  id: string;
+  name: string;
+  allow_vault: boolean;
+  online: boolean;
+  busy: boolean;
+  created_at: number;
+  last_seen: number;
+  hostname: string;
+  os_name: string;
+  cpu_name: string;
+  gpu_name: string;
+  ai_available: boolean;
+  ai_backend: string;
+  hw_encoders: string[];
+  ai_in_pxs: number;
+  dsp_out_pxs_h264: number;
+  dsp_out_pxs_hevc: number;
+}
+
+export interface UpscaleWorkerCreateResult {
+  worker: UpscaleWorkerItem;
+  token: string;
+}
+
+export type ImageUpscaleProfile = 'ai' | 'photo' | 'fast';
+export type ImageUpscaleFormat = 'same' | 'jpg' | 'png' | 'webp';
+
+export interface ImageUpscaleEstimate {
+  width: number;
+  height: number;
+  orig_res: string;
+  file_size: number;
+  has_alpha: boolean;
+  format: string;
+  ai_available: boolean;
+  ai_device: string;
+  scales: Record<
+    '2' | '4',
+    {
+      dst_w: number;
+      dst_h: number;
+      dst_res: string;
+      blocked: string | null;
+      profiles: Record<
+        ImageUpscaleProfile,
+        { seconds: number; blocked: string | null }
+      >;
+    }
+  >;
+}
+
+export interface ImageUpscalePreview {
+  preview_id: string;
+  source_name: string;
+  source_path: string;
+  vault: boolean;
+  vault_rel_path: string;
+  scale: 2 | 4;
+  profile: ImageUpscaleProfile;
+  fmt: ImageUpscaleFormat;
+  orig_res: string;
+  dst_res: string;
+  orig_bytes: number;
+  up_bytes: number;
+  elapsed_seconds: number;
+  orig_url: string;
+  up_url: string;
+  created_at: number;
+}
+
+export interface ImageUpscaleApplyResult {
+  output_path: string;
+  output_name: string;
+  output_bytes: number;
+  orig_res: string;
+  dst_res: string;
+  elapsed_seconds: number;
+  reused_preview: boolean;
+}
 
 export interface UpscaleWatchFolder {
   id?: string;
@@ -482,6 +564,9 @@ export interface UpscaleJob {
   profile: UpscaleProfile;
   codec?: UpscaleCodec;
   output_mode: UpscaleOutputMode;
+  execution_target?: UpscaleExecutionTarget;
+  assigned_worker_name?: string;
+  waiting_worker?: boolean;
   origin: 'manual' | 'watch';
   vault?: boolean;
   vault_rel_path?: string;
@@ -507,6 +592,7 @@ export interface UpscaleStatus {
   ffmpeg_available: boolean;
   ai_available?: boolean;
   ai_device?: string;
+  online_workers?: UpscaleWorkerItem[];
   jobs: UpscaleJob[];
   config?: UpscaleConfig;
 }
@@ -516,6 +602,9 @@ export interface UpscaleProfileEstimate {
   preview_seconds: number;
   preview_clip_seconds: number;
   blocked: string | null;
+  remote_seconds?: number | null;
+  remote_blocked?: string | null;
+  remote_worker_name?: string;
 }
 
 export interface UpscaleTargetEstimate {
@@ -532,6 +621,8 @@ export interface UpscaleEstimateResult {
   fps: number;
   file_size: number;
   bitrate_kbps: number;
+  local_ai_available?: boolean;
+  online_workers?: UpscaleWorkerItem[];
   estimates_by_codec: Record<UpscaleCodec, Record<UpscaleTarget, UpscaleTargetEstimate>>;
 }
 

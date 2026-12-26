@@ -21,15 +21,23 @@ import type {
   TorrentLimits,
   TorrentOverview,
   TorrentSecurityStatus,
+  ImageUpscaleApplyResult,
+  ImageUpscaleEstimate,
+  ImageUpscaleFormat,
+  ImageUpscalePreview,
+  ImageUpscaleProfile,
   UpscaleCodec,
   UpscaleConfig,
   UpscaleEstimateResult,
+  UpscaleExecutionTarget,
   UpscaleJob,
   UpscaleOutputMode,
   UpscalePreviewStatus,
   UpscaleProfile,
   UpscaleStatus,
   UpscaleTarget,
+  UpscaleWorkerCreateResult,
+  UpscaleWorkerItem,
   UserAccount,
   UserPermissions,
   VaultEncryptedEntry,
@@ -628,6 +636,7 @@ export const api = {
     profile: UpscaleProfile;
     codec: UpscaleCodec;
     output_mode: UpscaleOutputMode;
+    execution_target?: UpscaleExecutionTarget;
   }) =>
     request<UpscaleJob>('/api/upscaler/enqueue', {
       method: 'POST',
@@ -676,6 +685,7 @@ export const api = {
     profile: UpscaleProfile;
     codec: UpscaleCodec;
     output_mode: UpscaleOutputMode;
+    execution_target?: UpscaleExecutionTarget;
   }) =>
     request<UpscaleJob>('/api/vault/open/upscaler/enqueue', {
       method: 'POST',
@@ -712,4 +722,86 @@ export const api = {
     request<{ queued: number; scanned: number }>('/api/upscaler/scan', {
       method: 'POST',
     }),
+
+  // Ampliação de Imagens (IA Neural + DSP)
+  estimateImageUpscale: (path: string) =>
+    request<ImageUpscaleEstimate>('/api/upscaler/image/estimate', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+  previewImageUpscale: (body: {
+    path: string;
+    scale: 2 | 4;
+    profile: ImageUpscaleProfile;
+    fmt: ImageUpscaleFormat;
+  }) =>
+    request<ImageUpscalePreview>('/api/upscaler/image/preview', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  applyImageUpscale: (body: {
+    path: string;
+    scale: 2 | 4;
+    profile: ImageUpscaleProfile;
+    fmt: ImageUpscaleFormat;
+    output_mode: UpscaleOutputMode;
+    preview_id?: string | null;
+  }) =>
+    request<ImageUpscaleApplyResult>('/api/upscaler/image/apply', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteImageUpscalePreview: (previewId: string) =>
+    request<{ deleted: boolean; preview_id: string }>(
+      `/api/upscaler/image/preview/${encodeURIComponent(previewId)}`,
+      { method: 'DELETE' }
+    ),
+  vaultOpenEstimateImageUpscale: (path: string) =>
+    request<ImageUpscaleEstimate>('/api/vault/open/upscaler/image/estimate', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+  vaultOpenPreviewImageUpscale: (body: {
+    path: string;
+    scale: 2 | 4;
+    profile: ImageUpscaleProfile;
+    fmt: ImageUpscaleFormat;
+  }) =>
+    request<ImageUpscalePreview>('/api/vault/open/upscaler/image/preview', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  vaultOpenApplyImageUpscale: (body: {
+    path: string;
+    scale: 2 | 4;
+    profile: ImageUpscaleProfile;
+    fmt: ImageUpscaleFormat;
+    output_mode: UpscaleOutputMode;
+    preview_id?: string | null;
+  }) =>
+    request<ImageUpscaleApplyResult>('/api/vault/open/upscaler/image/apply', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Workers Externos (PC / GPU Auxiliar)
+  listUpscaleWorkers: () => request<UpscaleWorkerItem[]>('/api/upscaler/workers'),
+  createUpscaleWorker: (body: { name: string; allow_vault: boolean }) =>
+    request<UpscaleWorkerCreateResult>('/api/upscaler/workers', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateUpscaleWorker: (
+    workerId: string,
+    body: { name?: string; allow_vault?: boolean }
+  ) =>
+    request<UpscaleWorkerItem>(
+      `/api/upscaler/workers/${encodeURIComponent(workerId)}`,
+      { method: 'PATCH', body: JSON.stringify(body) }
+    ),
+  deleteUpscaleWorker: (workerId: string) =>
+    request<{ deleted: boolean; id: string }>(
+      `/api/upscaler/workers/${encodeURIComponent(workerId)}`,
+      { method: 'DELETE' }
+    ),
 };

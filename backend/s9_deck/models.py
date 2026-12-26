@@ -351,6 +351,7 @@ class UpscaleEnqueueRequest(BaseModel):
     profile: str = Field(default="cinema")
     codec: str = Field(default="h264")
     output_mode: str = Field(default="alongside")
+    execution_target: str = Field(default="auto")
 
     @validator("target")
     def validate_target(cls, v: str) -> str:
@@ -378,6 +379,13 @@ class UpscaleEnqueueRequest(BaseModel):
         val = (v or "alongside").strip().lower()
         if val not in ("alongside", "subfolder"):
             raise ValueError("output_mode deve ser 'alongside' ou 'subfolder'")
+        return val
+
+    @validator("execution_target")
+    def validate_execution_target(cls, v: str) -> str:
+        val = (v or "auto").strip().lower()
+        if val not in ("auto", "local", "remote"):
+            raise ValueError("execution_target deve ser 'auto', 'local' ou 'remote'")
         return val
 
 
@@ -411,3 +419,82 @@ class UpscaleConfigUpdate(BaseModel):
     copy_subtitles: Optional[bool] = None
     min_free_gb: Optional[float] = Field(default=None, ge=0.5, le=20.0)
     watch_folders: Optional[List[UpscaleWatchFolderModel]] = None
+
+
+class ImageUpscaleEstimateRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1000)
+
+
+class ImageUpscalePreviewRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1000)
+    scale: int = Field(default=2)
+    profile: str = Field(default="ai")
+    fmt: str = Field(default="same")
+
+    @validator("scale")
+    def validate_scale(cls, v: int) -> int:
+        if v not in (2, 4):
+            raise ValueError("scale deve ser 2 ou 4")
+        return v
+
+    @validator("profile")
+    def validate_img_profile(cls, v: str) -> str:
+        val = (v or "ai").strip().lower()
+        if val not in ("ai", "photo", "fast"):
+            raise ValueError("profile deve ser 'ai', 'photo' ou 'fast'")
+        return val
+
+    @validator("fmt")
+    def validate_img_fmt(cls, v: str) -> str:
+        val = (v or "same").strip().lower()
+        if val not in ("same", "jpg", "png", "webp"):
+            raise ValueError("fmt deve ser 'same', 'jpg', 'png' ou 'webp'")
+        return val
+
+
+class ImageUpscaleApplyRequest(ImageUpscalePreviewRequest):
+    output_mode: str = Field(default="alongside")
+    preview_id: Optional[str] = Field(default=None, max_length=32)
+
+    @validator("output_mode")
+    def validate_img_output_mode(cls, v: str) -> str:
+        val = (v or "alongside").strip().lower()
+        if val not in ("alongside", "subfolder"):
+            raise ValueError("output_mode deve ser 'alongside' ou 'subfolder'")
+        return val
+
+
+class UpscaleWorkerCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+    allow_vault: bool = Field(default=True)
+
+
+class UpscaleWorkerUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=60)
+    allow_vault: Optional[bool] = None
+
+
+class UpscaleWorkerHeartbeat(BaseModel):
+    hostname: str = Field(default="", max_length=120)
+    os_name: str = Field(default="", max_length=120)
+    cpu_name: str = Field(default="", max_length=160)
+    gpu_name: str = Field(default="", max_length=160)
+    ai_available: bool = Field(default=False)
+    ai_backend: str = Field(default="", max_length=80)
+    hw_encoders: List[str] = Field(default_factory=list)
+    ai_in_pxs: float = Field(default=0.0, ge=0.0, le=50_000_000.0)
+    dsp_out_pxs_h264: float = Field(default=0.0, ge=0.0, le=2_000_000_000.0)
+    dsp_out_pxs_hevc: float = Field(default=0.0, ge=0.0, le=2_000_000_000.0)
+    busy_job_id: Optional[str] = Field(default=None, max_length=32)
+
+
+class UpscaleWorkerProgress(BaseModel):
+    progress_pct: float = Field(default=0.0, ge=0.0, le=100.0)
+    fps: float = Field(default=0.0, ge=0.0, le=10000.0)
+    speed: str = Field(default="", max_length=32)
+    eta_seconds: Optional[int] = Field(default=None, ge=0)
+
+
+class UpscaleWorkerFail(BaseModel):
+    error: str = Field(default="", max_length=500)
+    cancelled: bool = Field(default=False)

@@ -1,0 +1,985 @@
+#!/usr/bin/env python3
+"""
+Termux Deck — Worker Externo (PC / GPU Auxiliar)
+Executa upscaling de vídeo (IA Neural NCNN/Vulkan ou DSP com HW Encode) em segundo plano,
+sem deixar rastros locais após o envio de volta ao servidor.
+
+Compatível com Windows, Linux, WSL e macOS (Python 3.9+, sem dependências de rede externas).
+"""
+
+import argparse
+import http.client
+import json
+import os
+import platform
+import shutil
+import signal
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+MODEL_URL = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip"
+MODEL_BASE = "realesr-animevideov3-x2"
+
+_STOP_EVENT = threading.Event()
+_ACTIVE_DIR: Optional[Path] = None
+_ACTIVE_PROCS: List[subprocess.Popen] = []
+_ACTIVE_LOCK = threading.Lock()
+_ACTIVE_SECURE_WIPE = True
+
+PROFILE_FILTERS: Dict[str, Tuple[str, str]] = {
+    "restore": (
+        "veryfast",
+        "deblock=filter=strong:block=4,hqdn3d=3.0:2.2:6.0:4.5,"
+        "scale={w}:{h}:flags=lanczos+accurate_rnd,cas=0.22,format=yuv420p",
+    ),
+    "fast": ("superfast", "scale={w}:{h}:flags=lanczos,cas=0.25,format=yuv420p"),
+    "cinema": (
+        "veryfast",
+        "hqdn3d=1.2:1.0:3.0:2.5,"
+        "scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int,cas=0.32,format=yuv420p",
+    ),
+    "detail": (
+        "fast",
+        "hqdn3d=1.8:1.4:4.0:3.0,"
+        "scale={w}:{h}:flags=spline+accurate_rnd+full_chroma_int,cas=0.38,unsharp=3:3:0.25:3:3:0.0,format=yuv420p",
+    ),
+}
+
+
+def _log(msg: str) -> None:
+    ts = time.strftime("%H:%M:%S")
+    print(f"[{ts}] {msg}", flush=True)
+
+
+def _temp_roots() -> List[Path]:
+    roots: List[Path] = []
+    if platform.system() == "Linux":
+        shm = Path("/dev/shm")
+        if shm.is_dir() and os.access(shm, os.W_OK | os.X_OK):
+            roots.append(shm)
+    roots.append(Path(tempfile.gettempdir()))
+    return roots
+
+
+def _cleanup_orphaned_temp_dirs() -> int:
+    removed = 0
+    for root in _temp_roots():
+        try:
+            for item in root.iterdir():
+                if item.is_dir() and item.name.startswith("tdw_"):
+                    _destroy_tmpdir(item, secure=True)
+                    removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def _secure_wipe_file(path: Path) -> None:
+    try:
+        if not path.is_file() or path.is_symlink():
+            return
+        size = path.stat().st_size
+        if size > 0:
+            # Overwrite with zeros (capped at 512 MB direct wipe for SSD longevity/speed; full for smaller files)
+            limit = min(size, 512 * 1024 * 1024)
+            zeros = b"\x00" * (1024 * 1024)
+            with open(str(path), "r+b", buffering=0) as fh:
+                remaining = limit
+                while remaining > 0:
+                    chunk = zeros if remaining >= len(zeros) else zeros[:remaining]
+                    fh.write(chunk)
+                    remaining -= len(chunk)
+                try:
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _destroy_tmpdir(path: Path, secure: bool = True) -> None:
+    if not path.exists():
+        return
+    if secure:
+        for root_str, _dirs, files in os.walk(str(path), topdown=False):
+            for fname in files:
+                _secure_wipe_file(Path(root_str) / fname)
+    shutil.rmtree(str(path), ignore_errors=True)
+
+
+def _create_job_tmpdir(expected_input_bytes: int) -> Tuple[Path, bool]:
+    # On Linux, prefer /dev/shm (pure RAM) if it has generous free space
+    if platform.system() == "Linux":
+        shm = Path("/dev/shm")
+        if shm.is_dir() and os.access(shm, os.W_OK | os.X_OK):
+            try:
+                free = shutil.disk_usage(str(shm)).free
+                need = max(500 * 1024 * 1024, int(expected_input_bytes * 2.8) + 300 * 1024 * 1024)
+                if free > need:
+                    d = Path(tempfile.mkdtemp(prefix="tdw_", dir=str(shm)))
+                    try:
+                        os.chmod(d, 0o700)
+                    except OSError:
+                        pass
+                    return d, True
+            except OSError:
+                pass
+    d = Path(tempfile.mkdtemp(prefix="tdw_"))
+    try:
+        os.chmod(d, 0o700)
+    except OSError:
+        pass
+    return d, False
+
+
+def _handle_signal(_signum, _frame) -> None:
+    _STOP_EVENT.set()
+    with _ACTIVE_LOCK:
+        for p in list(_ACTIVE_PROCS):
+            if p.poll() is None:
+                try:
+                    p.terminate()
+                except Exception:
+                    pass
+
+
+def _detect_cpu_name() -> str:
+    if platform.system() == "Linux":
+        try:
+            for line in Path("/proc/cpuinfo").read_text(errors="ignore").splitlines():
+                if line.lower().startswith("model name") and ":" in line:
+                    return line.split(":", 1)[1].strip()[:120]
+        except OSError:
+            pass
+    return (platform.processor() or platform.machine() or "CPU")[:120]
+
+
+def _detect_gpu_name() -> str:
+    if shutil.which("nvidia-smi"):
+        try:
+            res = subprocess.run(
+                ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+                check=False,
+            )
+            line = (res.stdout or "").strip().splitlines()
+            if res.returncode == 0 and line:
+                return line[0].strip()[:120]
+        except Exception:
+            pass
+    return ""
+
+
+def _probe_hw_encoders() -> List[str]:
+    if not shutil.which("ffmpeg"):
+        return []
+    candidates = [
+        ("h264_nvenc", []),
+        ("hevc_nvenc", []),
+        ("h264_qsv", []),
+        ("hevc_qsv", []),
+        ("h264_videotoolbox", []),
+        ("hevc_videotoolbox", []),
+        ("h264_vaapi", ["-vaapi_device", "/dev/dri/renderD128"]),
+        ("hevc_vaapi", ["-vaapi_device", "/dev/dri/renderD128"]),
+    ]
+    working: List[str] = []
+    for enc, extra in candidates:
+        vf = "format=nv12,hwupload" if enc.endswith("_vaapi") else "format=yuv420p"
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            *extra,
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=256x256:r=15:d=0.2",
+            "-vf",
+            vf,
+            "-frames:v",
+            "2",
+            "-c:v",
+            enc,
+            "-f",
+            "null",
+            "-",
+        ]
+        try:
+            res = subprocess.run(cmd, capture_output=True, timeout=6.0, check=False)
+            if res.returncode == 0:
+                working.append(enc)
+        except Exception:
+            pass
+    return working
+
+
+def _ensure_ncnn_model(model_dir: Path, auto_download: bool) -> Tuple[Path, Path]:
+    param = model_dir / f"{MODEL_BASE}.param"
+    mbin = model_dir / f"{MODEL_BASE}.bin"
+    if param.is_file() and mbin.is_file():
+        return param, mbin
+    if not auto_download:
+        return param, mbin
+    model_dir.mkdir(parents=True, exist_ok=True)
+    _log(f"Baixando modelo leve Real-ESRGAN ({MODEL_BASE}) para {model_dir}...")
+    with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tf:
+        tmp_zip = Path(tf.name)
+    try:
+        urllib.request.urlretrieve(MODEL_URL, str(tmp_zip))
+        with zipfile.ZipFile(str(tmp_zip), "r") as zf:
+            for member in zf.namelist():
+                base = Path(member).name
+                if base in (f"{MODEL_BASE}.param", f"{MODEL_BASE}.bin"):
+                    out_p = model_dir / base
+                    with zf.open(member) as src, open(str(out_p), "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+        _log("Modelo NCNN baixado com sucesso.")
+    except Exception as exc:
+        _log(f"Aviso: falha ao baixar modelo NCNN: {exc}")
+    finally:
+        try:
+            tmp_zip.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return param, mbin
+
+
+def _detect_ai_backend(model_dir: Path, auto_download: bool) -> Dict[str, Any]:
+    # 1. Preferred: Python ncnn + cv2 + numpy (zero intermediate frame files on disk)
+    try:
+        import cv2  # noqa: F401
+        import ncnn  # type: ignore
+        import numpy  # noqa: F401
+
+        param, mbin = _ensure_ncnn_model(model_dir, auto_download)
+        if param.is_file() and mbin.is_file():
+            use_vk = False
+            dev_name = "CPU"
+            try:
+                for i in range(ncnn.get_gpu_count()):
+                    name = str(ncnn.get_gpu_info(i).device_name() or "")
+                    low = name.lower()
+                    if name and "llvmpipe" not in low and "swiftshader" not in low:
+                        use_vk = True
+                        dev_name = name
+                        break
+            except Exception:
+                pass
+            return {
+                "available": True,
+                "backend": "ncnn-vulkan" if use_vk else "ncnn-cpu",
+                "gpu_name": dev_name if use_vk else _detect_gpu_name(),
+                "use_vk": use_vk,
+                "param": str(param),
+                "bin": str(mbin),
+                "cli_path": "",
+            }
+    except ImportError:
+        pass
+
+    # 2. Fallback: realesrgan-ncnn-vulkan CLI
+    cli = shutil.which("realesrgan-ncnn-vulkan") or ""
+    if not cli:
+        for cand in (model_dir / "realesrgan-ncnn-vulkan", model_dir / "realesrgan-ncnn-vulkan.exe"):
+            if cand.is_file():
+                cli = str(cand)
+                break
+    if cli:
+        return {
+            "available": True,
+            "backend": "realesrgan-cli",
+            "gpu_name": _detect_gpu_name() or "Vulkan GPU",
+            "use_vk": True,
+            "param": "",
+            "bin": "",
+            "cli_path": cli,
+        }
+
+    return {
+        "available": False,
+        "backend": "",
+        "gpu_name": _detect_gpu_name(),
+        "use_vk": False,
+        "param": "",
+        "bin": "",
+        "cli_path": "",
+    }
+
+
+def _pick_encoder(codec: str, hw_encoders: List[str], preset: str, crf: int, maxrate: int, threads: int) -> Tuple[List[str], bool]:
+    # Prefer hardware encoders for speed; fallback to libx264/libx265
+    order = (
+        ["hevc_nvenc", "hevc_qsv", "hevc_videotoolbox", "hevc_vaapi"]
+        if codec == "hevc"
+        else ["h264_nvenc", "h264_qsv", "h264_videotoolbox", "h264_vaapi"]
+    )
+    chosen = next((e for e in order if e in hw_encoders), None)
+    if chosen == "h264_nvenc":
+        return ["-c:v", chosen, "-preset", "p4", "-rc", "vbr", "-cq", str(crf + 1), "-b:v", "0", "-maxrate", f"{maxrate}k", "-bufsize", f"{maxrate * 2}k", "-pix_fmt", "yuv420p"], False
+    if chosen == "hevc_nvenc":
+        return ["-c:v", chosen, "-preset", "p4", "-rc", "vbr", "-cq", str(crf + 2), "-b:v", "0", "-maxrate", f"{maxrate}k", "-bufsize", f"{maxrate * 2}k", "-tag:v", "hvc1", "-pix_fmt", "yuv420p"], False
+    if chosen == "h264_qsv":
+        return ["-c:v", chosen, "-preset", "medium", "-global_quality", str(crf + 1), "-maxrate", f"{maxrate}k", "-bufsize", f"{maxrate * 2}k", "-pix_fmt", "nv12"], False
+    if chosen == "hevc_qsv":
+        return ["-c:v", chosen, "-preset", "medium", "-global_quality", str(crf + 2), "-maxrate", f"{maxrate}k", "-bufsize", f"{maxrate * 2}k", "-tag:v", "hvc1", "-pix_fmt", "nv12"], False
+    if chosen in ("h264_videotoolbox", "hevc_videotoolbox"):
+        extra = ["-tag:v", "hvc1"] if codec == "hevc" else []
+        return ["-c:v", chosen, "-b:v", f"{max(1200, int(maxrate * 0.75))}k", "-maxrate", f"{maxrate}k", *extra, "-pix_fmt", "yuv420p"], False
+    if chosen in ("h264_vaapi", "hevc_vaapi"):
+        extra = ["-tag:v", "hvc1"] if codec == "hevc" else []
+        return ["-c:v", chosen, "-qp", str(crf + 2), *extra], True
+
+    if codec == "hevc":
+        return [
+            "-c:v",
+            "libx265",
+            "-preset",
+            preset,
+            "-crf",
+            str(crf),
+            "-pix_fmt",
+            "yuv420p",
+            "-tag:v",
+            "hvc1",
+            "-x265-params",
+            f"log-level=error:pools={threads}:vbv-maxrate={maxrate}:vbv-bufsize={maxrate * 2}",
+        ], False
+    return [
+        "-c:v",
+        "libx264",
+        "-preset",
+        preset,
+        "-crf",
+        str(crf),
+        "-pix_fmt",
+        "yuv420p",
+        "-maxrate",
+        f"{maxrate}k",
+        "-bufsize",
+        f"{maxrate * 2}k",
+        "-threads",
+        str(threads),
+    ], False
+
+
+def _run_benchmark(ai_info: Dict[str, Any], hw_encoders: List[str], threads: int, tile: int) -> Tuple[float, float, float]:
+    ai_pxs = 0.0
+    dsp_h264 = 0.0
+    dsp_hevc = 0.0
+
+    # Benchmark DSP H.264 & HEVC on 0.5s synthetic 640x360 -> 1280x720 (fast even on low-power CPUs)
+    for codec in ("h264", "hevc"):
+        enc_args, is_vaapi = _pick_encoder(codec, hw_encoders, "veryfast", 23, 4500, threads)
+        vf = "scale=1280:720:flags=lanczos,cas=0.3,format=yuv420p"
+        pre: List[str] = []
+        if is_vaapi:
+            pre = ["-vaapi_device", "/dev/dri/renderD128"]
+            vf = "scale=1280:720:flags=lanczos,format=nv12,hwupload"
+        cmd = [
+            "ffmpeg",
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            *pre,
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=640x360:rate=24:duration=0.5",
+            "-vf",
+            vf,
+            *enc_args,
+            "-f",
+            "null",
+            "-",
+        ]
+        t0 = time.monotonic()
+        try:
+            res = subprocess.run(cmd, capture_output=True, timeout=25.0, check=False)
+            dt = max(0.05, time.monotonic() - t0)
+            if res.returncode == 0:
+                pxs = (1280.0 * 720.0 * 12.0) / dt
+                if codec == "h264":
+                    dsp_h264 = round(pxs, 1)
+                else:
+                    dsp_hevc = round(pxs, 1)
+        except Exception:
+            pass
+
+    # Benchmark AI on 3 synthetic 320x240 frames (if Python ncnn available)
+    if ai_info.get("available") and ai_info.get("backend", "").startswith("ncnn-"):
+        try:
+            import ncnn  # type: ignore
+            import numpy as np  # type: ignore
+
+            net = ncnn.Net()
+            use_vk = bool(ai_info["use_vk"])
+            net.opt.use_vulkan_compute = use_vk
+            net.opt.use_fp16_packed = True
+            net.opt.use_fp16_storage = not use_vk
+            net.opt.use_fp16_arithmetic = not use_vk
+            net.opt.num_threads = threads
+            if net.load_param(ai_info["param"]) == 0 and net.load_model(ai_info["bin"]) == 0:
+                frame = np.zeros((240, 320, 3), dtype=np.uint8)
+                # Warmup 1 frame (compiles Vulkan shaders)
+                _ncnn_upscale_frame(net, frame, tile, 8, ncnn, np)
+                t0 = time.monotonic()
+                for _ in range(3):
+                    _ncnn_upscale_frame(net, frame, tile, 8, ncnn, np)
+                dt = max(0.02, time.monotonic() - t0)
+                ai_pxs = round((3.0 * 320.0 * 240.0) / dt, 1)
+        except Exception as exc:
+            _log(f"Aviso no benchmark IA: {exc}")
+
+    return ai_pxs, dsp_h264, dsp_hevc
+
+
+def _ncnn_infer_tile(net, tile_bgr, ncnn_mod, np_mod):
+    th, tw = tile_bgr.shape[:2]
+    mat_in = ncnn_mod.Mat.from_pixels(tile_bgr, ncnn_mod.Mat.PixelType.PIXEL_BGR2RGB, tw, th)
+    mat_in.substract_mean_normalize([], [1.0 / 255.0, 1.0 / 255.0, 1.0 / 255.0])
+    ex = net.create_extractor()
+    ex.input("data", mat_in)
+    ret, mat_out = ex.extract("output")
+    if ret != 0:
+        raise RuntimeError(f"NCNN extract failed ({ret})")
+    arr = np_mod.array(mat_out, copy=False)
+    return np_mod.clip(arr.transpose(1, 2, 0)[:, :, ::-1] * 255.0 + 0.5, 0, 255).astype(np_mod.uint8)
+
+
+def _ncnn_upscale_frame(net, frame_bgr, tile_size: int, pad: int, ncnn_mod, np_mod):
+    h, w = frame_bgr.shape[:2]
+    if w <= tile_size and h <= tile_size:
+        return _ncnn_infer_tile(net, frame_bgr, ncnn_mod, np_mod)
+    out = np_mod.empty((h * 2, w * 2, 3), dtype=np_mod.uint8)
+    for y in range(0, h, tile_size):
+        for x in range(0, w, tile_size):
+            x0 = max(0, x - pad)
+            y0 = max(0, y - pad)
+            x1 = min(w, x + tile_size + pad)
+            y1 = min(h, y + tile_size + pad)
+            crop = np_mod.ascontiguousarray(frame_bgr[y0:y1, x0:x1])
+            sr = _ncnn_infer_tile(net, crop, ncnn_mod, np_mod)
+            px0 = (x - x0) * 2
+            py0 = (y - y0) * 2
+            px1 = px0 + min(tile_size, w - x) * 2
+            py1 = py0 + min(tile_size, h - y) * 2
+            out[y * 2 : y * 2 + (py1 - py0), x * 2 : x * 2 + (px1 - px0)] = sr[py0:py1, px0:px1]
+    return out
+
+
+class DeckClient:
+    def __init__(self, server_url: str, token: str):
+        parsed = urllib.parse.urlparse(server_url.rstrip("/"))
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(f"URL de servidor inválida: {server_url}")
+        self.scheme = parsed.scheme
+        self.host = parsed.hostname or ""
+        self.port = parsed.port or (443 if self.scheme == "https" else 80)
+        self.base_path = parsed.path.rstrip("/")
+        self.token = token
+
+    def _conn(self, timeout: float = 30.0) -> http.client.HTTPConnection:
+        if self.scheme == "https":
+            return http.client.HTTPSConnection(self.host, self.port, timeout=timeout, context=ssl.create_default_context())
+        return http.client.HTTPConnection(self.host, self.port, timeout=timeout)
+
+    def _headers(self, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+        h = {"Authorization": f"Bearer {self.token}"}
+        if extra:
+            h.update(extra)
+        return h
+
+    def json_req(self, method: str, path: str, body: Optional[Dict[str, Any]] = None, timeout: float = 20.0) -> Dict[str, Any]:
+        conn = self._conn(timeout=timeout)
+        try:
+            data = json.dumps(body).encode("utf-8") if body is not None else None
+            hdrs = self._headers({"Content-Type": "application/json"} if data is not None else None)
+            conn.request(method, f"{self.base_path}{path}", body=data, headers=hdrs)
+            resp = conn.getresponse()
+            raw = resp.read()
+            if resp.status >= 400:
+                raise RuntimeError(f"HTTP {resp.status}: {raw.decode('utf-8', errors='ignore')[:200]}")
+            return json.loads(raw.decode("utf-8")) if raw else {}
+        finally:
+            conn.close()
+
+    def download_stream(self, path: str, dest: Path, cancel_cb) -> int:
+        conn = self._conn(timeout=120.0)
+        total = 0
+        try:
+            conn.request("GET", f"{self.base_path}{path}", headers=self._headers())
+            resp = conn.getresponse()
+            if resp.status >= 400:
+                raw = resp.read().decode("utf-8", errors="ignore")[:200]
+                raise RuntimeError(f"Falha no download (HTTP {resp.status}): {raw}")
+            with open(str(dest), "wb") as fh:
+                while True:
+                    if cancel_cb():
+                        raise RuntimeError("CANCELLED")
+                    chunk = resp.read(512 * 1024)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    total += len(chunk)
+            return total
+        finally:
+            conn.close()
+
+    def upload_stream(self, path: str, src: Path) -> Dict[str, Any]:
+        size = src.stat().st_size
+        conn = self._conn(timeout=300.0)
+        try:
+            conn.putrequest("POST", f"{self.base_path}{path}")
+            conn.putheader("Authorization", f"Bearer {self.token}")
+            conn.putheader("Content-Type", "application/octet-stream")
+            conn.putheader("Content-Length", str(size))
+            conn.endheaders()
+            with open(str(src), "rb") as fh:
+                while True:
+                    chunk = fh.read(512 * 1024)
+                    if not chunk:
+                        break
+                    conn.send(chunk)
+            resp = conn.getresponse()
+            raw = resp.read()
+            if resp.status >= 400:
+                raise RuntimeError(f"Falha no upload (HTTP {resp.status}): {raw.decode('utf-8', errors='ignore')[:200]}")
+            return json.loads(raw.decode("utf-8")) if raw else {"ok": True}
+        finally:
+            conn.close()
+
+
+def _register_proc(p: subprocess.Popen) -> None:
+    with _ACTIVE_LOCK:
+        _ACTIVE_PROCS.append(p)
+
+
+def _unregister_proc(p: subprocess.Popen) -> None:
+    with _ACTIVE_LOCK:
+        if p in _ACTIVE_PROCS:
+            _ACTIVE_PROCS.remove(p)
+
+
+def _run_dsp_job(
+    job: Dict[str, Any],
+    in_path: Path,
+    out_path: Path,
+    hw_encoders: List[str],
+    threads: int,
+    report_cb,
+) -> None:
+    profile = job["profile"]
+    preset, vf_tmpl = PROFILE_FILTERS.get(profile, PROFILE_FILTERS["cinema"])
+    dst_w, dst_h = int(job["dst_w"]), int(job["dst_h"])
+    codec = job["codec"]
+    crf = int(job["crf"])
+    maxrate = int(job["maxrate_kbps"])
+    duration = float(job.get("duration") or 0.0)
+    enc_args, is_vaapi = _pick_encoder(codec, hw_encoders, preset, crf, maxrate, threads)
+    vf = vf_tmpl.format(w=dst_w, h=dst_h)
+    pre: List[str] = []
+    if is_vaapi:
+        pre = ["-vaapi_device", "/dev/dri/renderD128"]
+        vf = vf.replace("format=yuv420p", "format=nv12,hwupload")
+
+    audio_codec = str(job.get("audio_codec") or "").lower()
+    audio_args = ["-c:a", "copy"] if audio_codec == "aac" else ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
+
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-hide_banner",
+        *pre,
+        "-i",
+        str(in_path),
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0?",
+        "-vf",
+        vf,
+        *enc_args,
+        *audio_args,
+        "-movflags",
+        "+faststart",
+        "-progress",
+        "pipe:1",
+        "-nostats",
+        str(out_path),
+    ]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+    _register_proc(proc)
+    fps = 0.0
+    speed = ""
+    last_report = 0.0
+    cancelled = False
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            line = line.strip()
+            if "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            if k == "fps":
+                try:
+                    fps = float(v)
+                except ValueError:
+                    pass
+            elif k == "speed":
+                speed = v.strip()
+            elif k == "out_time_us" and duration > 0:
+                try:
+                    cur_s = max(0.0, int(v) / 1_000_000.0)
+                    now = time.monotonic()
+                    if now - last_report >= 2.0:
+                        last_report = now
+                        pct = min(99.0, (cur_s / duration) * 100.0)
+                        sp_num = 0.0
+                        try:
+                            sp_num = float(speed.lower().rstrip("x"))
+                        except ValueError:
+                            pass
+                        eta = int((duration - cur_s) / sp_num) if sp_num > 0 and duration > cur_s else None
+                        if report_cb(pct, fps, speed, eta):
+                            cancelled = True
+                            proc.terminate()
+                            break
+                except ValueError:
+                    pass
+        rc = proc.wait(timeout=10.0)
+        if cancelled or _STOP_EVENT.is_set():
+            raise RuntimeError("CANCELLED")
+        if rc != 0:
+            err = (proc.stderr.read() if proc.stderr else "")[-300:]
+            raise RuntimeError(f"FFmpeg falhou (rc={rc}): {err.strip()}")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        _unregister_proc(proc)
+
+
+def _run_ai_ncnn_job(
+    job: Dict[str, Any],
+    in_path: Path,
+    out_path: Path,
+    ai_info: Dict[str, Any],
+    hw_encoders: List[str],
+    threads: int,
+    tile: int,
+    report_cb,
+) -> None:
+    import cv2  # type: ignore
+    import ncnn  # type: ignore
+    import numpy as np  # type: ignore
+
+    src_w, src_h = int(job["src_w"]), int(job["src_h"])
+    dst_w, dst_h = int(job["dst_w"]), int(job["dst_h"])
+    fps = float(job.get("fps") or 24.0)
+    duration = float(job.get("duration") or 0.0)
+    codec = job["codec"]
+    crf = int(job["crf"])
+    maxrate = int(job["maxrate_kbps"])
+    audio_codec = str(job.get("audio_codec") or "").lower()
+
+    net = ncnn.Net()
+    use_vk = bool(ai_info["use_vk"])
+    net.opt.use_vulkan_compute = use_vk
+    net.opt.use_fp16_packed = True
+    net.opt.use_fp16_storage = not use_vk
+    net.opt.use_fp16_arithmetic = not use_vk
+    net.opt.num_threads = threads
+    if net.load_param(ai_info["param"]) != 0 or net.load_model(ai_info["bin"]) != 0:
+        raise RuntimeError("Falha ao carregar modelo NCNN.")
+
+    enc_args, _is_vaapi = _pick_encoder(codec, hw_encoders, "veryfast", crf, maxrate, threads)
+    if _is_vaapi:
+        enc_args, _ = _pick_encoder(codec, [], "veryfast", crf, maxrate, threads)
+
+    dec_cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-i", str(in_path), "-map", "0:v:0",
+        "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
+    ]
+    enc_cmd = [
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{dst_w}x{dst_h}", "-r", f"{fps:.6f}", "-i", "-",
+    ]
+    if audio_codec:
+        enc_cmd += ["-i", str(in_path), "-map", "0:v:0", "-map", "1:a:0?"]
+        enc_cmd += ["-c:a", "copy"] if audio_codec == "aac" else ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
+    else:
+        enc_cmd += ["-map", "0:v:0"]
+    enc_cmd += [*enc_args, "-movflags", "+faststart", str(out_path)]
+
+    frame_bytes = src_w * src_h * 3
+    total_frames = max(1, int(round(duration * fps))) if duration > 0 else 0
+
+    dec_proc = subprocess.Popen(dec_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    enc_proc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    _register_proc(dec_proc)
+    _register_proc(enc_proc)
+    done = 0
+    t0 = time.monotonic()
+    last_report = 0.0
+    cancelled = False
+    try:
+        assert dec_proc.stdout is not None and enc_proc.stdin is not None
+        while not _STOP_EVENT.is_set():
+            raw = dec_proc.stdout.read(frame_bytes)
+            if len(raw) < frame_bytes:
+                break
+            frame = np.frombuffer(raw, dtype=np.uint8).reshape((src_h, src_w, 3))
+            sr = _ncnn_upscale_frame(net, frame, tile, 8, ncnn, np)
+            sh, sw = sr.shape[:2]
+            if sw != dst_w or sh != dst_h:
+                interp = cv2.INTER_AREA if (dst_w < sw or dst_h < sh) else cv2.INTER_CUBIC
+                sr = cv2.resize(sr, (dst_w, dst_h), interpolation=interp)
+            enc_proc.stdin.write(sr.tobytes())
+            done += 1
+            now = time.monotonic()
+            if now - last_report >= 2.0 or done == 1:
+                last_report = now
+                cur_fps = done / max(0.001, now - t0)
+                pct = min(99.0, (done / total_frames) * 100.0) if total_frames > 0 else 0.0
+                eta = int((total_frames - done) / cur_fps) if cur_fps > 0 and total_frames > done else None
+                sp = f"{cur_fps / fps:.2f}x" if fps > 0 else ""
+                if report_cb(pct, cur_fps, sp, eta):
+                    cancelled = True
+                    break
+
+        try:
+            enc_proc.stdin.close()
+        except Exception:
+            pass
+        enc_rc = enc_proc.wait(timeout=30.0)
+        dec_proc.wait(timeout=5.0)
+        if cancelled or _STOP_EVENT.is_set():
+            raise RuntimeError("CANCELLED")
+        if enc_rc != 0:
+            err = (enc_proc.stderr.read().decode("utf-8", errors="ignore") if enc_proc.stderr else "")[-300:]
+            raise RuntimeError(f"Encoder falhou (rc={enc_rc}): {err.strip()}")
+        if done == 0:
+            raise RuntimeError("Nenhum quadro foi decodificado.")
+    finally:
+        for p in (dec_proc, enc_proc):
+            if p.poll() is None:
+                p.kill()
+            _unregister_proc(p)
+
+
+def _process_job(
+    client: DeckClient,
+    job: Dict[str, Any],
+    ai_info: Dict[str, Any],
+    hw_encoders: List[str],
+    threads: int,
+    tile: int,
+    force_secure_wipe: bool,
+) -> None:
+    global _ACTIVE_DIR, _ACTIVE_SECURE_WIPE
+    job_id = str(job["job_id"])
+    is_vault = bool(job.get("vault", False))
+    display = str(job.get("display_name") or job_id)
+    secure_wipe = is_vault or force_secure_wipe
+    in_ext = str(job.get("input_ext") or ".mp4")
+    tmpdir, in_ram = _create_job_tmpdir(int(job.get("file_size") or 0))
+    _ACTIVE_DIR = tmpdir
+    _ACTIVE_SECURE_WIPE = secure_wipe
+    in_path = tmpdir / f"in{in_ext}"
+    out_path = tmpdir / "out.mp4"
+
+    _log(
+        f"▶ Job {display} ({job['src_w']}×{job['src_h']} → {job['dst_w']}×{job['dst_h']} · "
+        f"{job['profile']} · {job['codec'].upper()} · temp={'RAM' if in_ram else 'disk'})"
+    )
+
+    cancel_flag = False
+
+    def _report(pct: float, fps: float, speed: str, eta: Optional[int]) -> bool:
+        nonlocal cancel_flag
+        try:
+            res = client.json_req(
+                "POST",
+                f"/api/upscaler/worker/jobs/{job_id}/progress",
+                {"progress_pct": pct, "fps": fps, "speed": speed, "eta_seconds": eta},
+                timeout=10.0,
+            )
+            if res.get("cancel_requested"):
+                cancel_flag = True
+        except Exception:
+            pass
+        return cancel_flag or _STOP_EVENT.is_set()
+
+    try:
+        client.download_stream(
+            f"/api/upscaler/worker/jobs/{job_id}/input",
+            in_path,
+            lambda: _STOP_EVENT.is_set(),
+        )
+        _report(1.0, 0.0, "", None)
+
+        if job["profile"] == "ai":
+            if not ai_info.get("available"):
+                raise RuntimeError("IA Neural indisponível neste worker.")
+            if ai_info.get("backend", "").startswith("ncnn-"):
+                _run_ai_ncnn_job(job, in_path, out_path, ai_info, hw_encoders, threads, tile, _report)
+            else:
+                raise RuntimeError("Backend realesrgan-cli para vídeo não configurado — instale 'ncnn opencv-python-headless numpy'.")
+        else:
+            _run_dsp_job(job, in_path, out_path, hw_encoders, threads, _report)
+
+        if not out_path.is_file() or out_path.stat().st_size <= 1024:
+            raise RuntimeError("Saída gerada está vazia.")
+        _report(99.5, 0.0, "", 1)
+        client.upload_stream(f"/api/upscaler/worker/jobs/{job_id}/upload", out_path)
+        _log(f"✔ Concluído e enviado: {display} (rastro local apagado)")
+    except Exception as exc:
+        msg = str(exc)
+        cancelled = msg == "CANCELLED" or cancel_flag or _STOP_EVENT.is_set()
+        _log(f"{'■ Cancelado' if cancelled else '✖ Erro'}: {display}" + ("" if cancelled else f" — {msg}"))
+        try:
+            client.json_req(
+                "POST",
+                f"/api/upscaler/worker/jobs/{job_id}/fail",
+                {"error": "" if cancelled else msg[:400], "cancelled": cancelled},
+                timeout=10.0,
+            )
+        except Exception:
+            pass
+    finally:
+        _destroy_tmpdir(tmpdir, secure=secure_wipe)
+        _ACTIVE_DIR = None
+
+
+def main() -> int:
+    signal.signal(signal.SIGINT, _handle_signal)
+    signal.signal(signal.SIGTERM, _handle_signal)
+
+    ap = argparse.ArgumentParser(description="Termux Deck — Worker Externo (PC / GPU Auxiliar)")
+    ap.add_argument("--server", default=os.environ.get("DECK_WORKER_SERVER", ""), help="URL do Termux Deck (ex.: http://192.168.15.70:8000)")
+    ap.add_argument("--token", default=os.environ.get("DECK_WORKER_TOKEN", ""), help="Token do worker (tdw_...)")
+    ap.add_argument("--threads", type=int, default=max(2, min(8, os.cpu_count() or 4)))
+    ap.add_argument("--tile", type=int, default=200, help="Tamanho do tile IA (200 recomendado para GPUs 2 GB)")
+    ap.add_argument("--poll", type=float, default=3.0, help="Intervalo de verificação da fila (s)")
+    ap.add_argument("--secure-wipe", action="store_true", help="Sobrescreve arquivos temp com zeros em todos os jobs (sempre ativo no Cofre)")
+    ap.add_argument("--skip-benchmark", action="store_true")
+    ap.add_argument("--no-auto-download", action="store_true")
+    ap.add_argument("--model-dir", default=str(Path.home() / ".termux-deck-worker" / "models"))
+    ap.add_argument("--once", action="store_true", help="Executa no máximo 1 job e encerra")
+    ap.add_argument("--self-test", action="store_true", help="Testa hardware, codecs e IA sem conectar ao servidor")
+    args = ap.parse_args()
+
+    cleaned = _cleanup_orphaned_temp_dirs()
+    if cleaned:
+        _log(f"Limpeza inicial: {cleaned} pasta(s) temporária(s) órfã(s) removida(s).")
+
+    os_name = f"{platform.system()} {platform.release()}"
+    cpu_name = _detect_cpu_name()
+    hw_encoders = _probe_hw_encoders()
+    ai_info = _detect_ai_backend(Path(args.model_dir), auto_download=not args.no_auto_download)
+    gpu_name = ai_info.get("gpu_name") or _detect_gpu_name()
+
+    _log(f"Sistema: {os_name} | CPU: {cpu_name}")
+    _log(f"GPU: {gpu_name or 'N/A'} | IA: {ai_info.get('backend') or 'indisponível'}")
+    _log(f"HW Encoders ativos: {', '.join(hw_encoders) if hw_encoders else 'nenhum (usará CPU libx264/libx265)'}")
+
+    ai_pxs = dsp_h264 = dsp_hevc = 0.0
+    if not args.skip_benchmark and shutil.which("ffmpeg"):
+        _log("Calibrando velocidade neste hardware (~2-4s)...")
+        ai_pxs, dsp_h264, dsp_hevc = _run_benchmark(ai_info, hw_encoders, args.threads, args.tile)
+        _log(
+            f"Benchmark: IA={ai_pxs / 1000:.0f}k px/s | "
+            f"H.264={dsp_h264 / 1e6:.1f}M px/s | HEVC={dsp_hevc / 1e6:.1f}M px/s"
+        )
+
+    if args.self_test:
+        return 0
+
+    if not args.server or not args.token:
+        ap.error("--server e --token são obrigatórios (ou defina DECK_WORKER_SERVER / DECK_WORKER_TOKEN).")
+    if not shutil.which("ffmpeg"):
+        _log("ERRO: ffmpeg não encontrado no PATH.")
+        return 2
+
+    client = DeckClient(args.server, args.token)
+    hb_payload = {
+        "hostname": platform.node()[:120],
+        "os_name": os_name[:120],
+        "cpu_name": cpu_name[:160],
+        "gpu_name": gpu_name[:160],
+        "ai_available": bool(ai_info.get("available")),
+        "ai_backend": str(ai_info.get("backend") or ""),
+        "hw_encoders": hw_encoders,
+        "ai_in_pxs": ai_pxs,
+        "dsp_out_pxs_h264": dsp_h264,
+        "dsp_out_pxs_hevc": dsp_hevc,
+        "busy_job_id": None,
+    }
+
+    _log(f"Conectando ao Termux Deck em {args.server}...")
+    last_hb = 0.0
+    try:
+        while not _STOP_EVENT.is_set():
+            now = time.monotonic()
+            if now - last_hb >= 10.0:
+                last_hb = now
+                try:
+                    client.json_req("POST", "/api/upscaler/worker/heartbeat", hb_payload)
+                except Exception as exc:
+                    _log(f"Aviso heartbeat: {exc}")
+                    time.sleep(min(10.0, args.poll * 2))
+                    continue
+
+            try:
+                res = client.json_req("POST", "/api/upscaler/worker/claim")
+            except Exception as exc:
+                _log(f"Aviso claim: {exc}")
+                time.sleep(args.poll)
+                continue
+
+            job = res.get("job")
+            if job:
+                hb_payload["busy_job_id"] = job["job_id"]
+                _process_job(client, job, ai_info, hw_encoders, args.threads, args.tile, args.secure_wipe)
+                hb_payload["busy_job_id"] = None
+                try:
+                    client.json_req("POST", "/api/upscaler/worker/heartbeat", hb_payload)
+                except Exception:
+                    pass
+                if args.once:
+                    return 0
+                continue
+
+            if args.once:
+                _log("Nenhum job pendente na fila (--once).")
+                return 0
+            _STOP_EVENT.wait(timeout=args.poll)
+    finally:
+        if _ACTIVE_DIR is not None:
+            _destroy_tmpdir(_ACTIVE_DIR, secure=_ACTIVE_SECURE_WIPE)
+        _log("Worker encerrado sem rastros locais.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

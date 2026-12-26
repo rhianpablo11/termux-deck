@@ -1,0 +1,664 @@
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import HTTPException
+from PIL import Image, ImageFilter, ImageOps
+
+from . import upscaler
+from .config import DECK_DIR, load_json, save_json_atomic
+
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+IMAGE_PREVIEW_DIR = (DECK_DIR / "cache" / "image_upscale_previews").resolve()
+AI_MODEL_DIR = DECK_DIR / "models" / "upscaler"
+MAX_OUT_DIM = 8192
+_PREVIEW_TTL_SEC = 1800
+_MAX_PREVIEWS = 12
+_SAFE_ID_RE = re.compile(r"^[a-f0-9]{12}$")
+
+_FORMAT_EXT = {
+    "jpg": ".jpg",
+    "jpeg": ".jpg",
+    "png": ".png",
+    "webp": ".webp",
+}
+
+_FORMAT_MIME = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+
+IMAGE_PROFILES = {
+    "fast": "Rápido",
+    "photo": "Foto HD+",
+    "ai": "IA Neural",
+}
+
+
+def _resolve_out_ext(src: Path, fmt: str) -> str:
+    norm = (fmt or "same").strip().lower()
+    if norm in _FORMAT_EXT:
+        return _FORMAT_EXT[norm]
+    src_ext = src.suffix.lower()
+    if src_ext == ".jpeg":
+        return ".jpg"
+    if src_ext in (".jpg", ".png", ".webp"):
+        return src_ext
+    return ".png"
+
+
+def _fmt_from_ext(ext: str) -> str:
+    low = ext.lower()
+    if low in (".jpg", ".jpeg"):
+        return "jpg"
+    if low == ".webp":
+        return "webp"
+    return "png"
+
+
+def _has_alpha_channel(img: Image.Image) -> bool:
+    if img.mode in ("RGBA", "LA"):
+        return True
+    if img.mode == "P" and "transparency" in img.info:
+        return True
+    return False
+
+
+def _save_pil_atomic(img: Image.Image, dst: Path, fmt: str) -> None:
+    ext = _FORMAT_EXT.get((fmt or "png").lower(), ".png")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.parent / f".{dst.stem}.imgup.tmp.{uuid.uuid4().hex[:8]}{ext}"
+    try:
+        if ext == ".jpg":
+            out_img = img.convert("RGB") if img.mode != "RGB" else img
+            out_img.save(str(tmp), format="JPEG", quality=94, optimize=True, progressive=True)
+        elif ext == ".webp":
+            out_img = img if img.mode in ("RGB", "RGBA") else img.convert("RGBA" if _has_alpha_channel(img) else "RGB")
+            out_img.save(str(tmp), format="WEBP", quality=92, method=4)
+        else:
+            out_img = img if img.mode in ("RGB", "RGBA", "L", "LA") else img.convert("RGBA" if _has_alpha_channel(img) else "RGB")
+            out_img.save(str(tmp), format="PNG", optimize=True)
+        os.replace(str(tmp), str(dst))
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def probe_image(src: Path) -> Dict[str, Any]:
+    if not src.is_file():
+        raise HTTPException(status_code=404, detail="Imagem não encontrada.")
+    try:
+        file_size = src.stat().st_size
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Erro ao ler arquivo: {exc}") from exc
+
+    try:
+        with Image.open(str(src)) as im:
+            w, h = im.size
+            exif_ori = 1
+            try:
+                exif = im.getexif()
+                exif_ori = int(exif.get(274, 1) or 1)
+            except Exception:
+                exif_ori = 1
+            if exif_ori in (5, 6, 7, 8):
+                w, h = h, w
+            fmt = str(im.format or src.suffix.lstrip(".")).upper()
+            has_alpha = _has_alpha_channel(im)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Não foi possível abrir a imagem: {exc}") from exc
+
+    if w <= 0 or h <= 0:
+        raise HTTPException(status_code=400, detail="Dimensões de imagem inválidas.")
+    return {
+        "width": int(w),
+        "height": int(h),
+        "file_size": int(file_size),
+        "has_alpha": bool(has_alpha),
+        "format": fmt,
+    }
+
+
+def _estimate_image_seconds(in_w: int, in_h: int, scale: int, profile: str) -> int:
+    in_px = float(in_w * in_h)
+    dst_px = in_px * float(scale * scale)
+    if profile == "fast":
+        return max(1, int(round(dst_px / 15_000_000.0)))
+    if profile == "photo":
+        return max(1, int(round(dst_px / 6_000_000.0)))
+    # AI (NCNN Vulkan / CPU NEON)
+    mult = 2.6 if scale == 4 else 1.0
+    return max(2, int(round((in_px / 90_000.0) * mult + 1.5)))
+
+
+def estimate_image(src: Path, is_vault: bool = False) -> Dict[str, Any]:
+    resolved = src.resolve()
+    upscaler._check_source_allowed(resolved, is_vault)
+    if resolved.suffix.lower() not in IMAGE_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Formato de imagem não suportado.")
+    info = probe_image(resolved)
+    ai = upscaler.ai_info()
+    ai_ok = bool(ai["available"])
+
+    scales: Dict[str, Any] = {}
+    for scale in (2, 4):
+        dst_w = info["width"] * scale
+        dst_h = info["height"] * scale
+        dim_blocked = (
+            f"A saída ({dst_w}×{dst_h}) ultrapassa o limite seguro de {MAX_OUT_DIM}px no lado maior."
+            if max(dst_w, dst_h) > MAX_OUT_DIM
+            else None
+        )
+        profiles: Dict[str, Any] = {}
+        for prof in ("ai", "photo", "fast"):
+            blocked = dim_blocked
+            if prof == "ai" and not ai_ok and not blocked:
+                blocked = "IA Neural (NCNN/Real-ESRGAN) não está instalada neste servidor."
+            profiles[prof] = {
+                "seconds": _estimate_image_seconds(info["width"], info["height"], scale, prof) if not blocked else 0,
+                "blocked": blocked,
+            }
+        scales[str(scale)] = {
+            "dst_w": dst_w,
+            "dst_h": dst_h,
+            "dst_res": f"{dst_w}×{dst_h}",
+            "blocked": dim_blocked,
+            "profiles": profiles,
+        }
+
+    return {
+        "width": info["width"],
+        "height": info["height"],
+        "orig_res": f"{info['width']}×{info['height']}",
+        "file_size": info["file_size"],
+        "has_alpha": info["has_alpha"],
+        "format": info["format"],
+        "ai_available": ai_ok,
+        "ai_device": str(ai.get("device") or ""),
+        "scales": scales,
+    }
+
+
+def _upscale_image_dsp(src: Path, dst: Path, scale: int, profile: str, fmt: str) -> Tuple[str, str]:
+    with Image.open(str(src)) as raw:
+        img = ImageOps.exif_transpose(raw)
+        orig_w, orig_h = img.size
+        dst_w, dst_h = orig_w * scale, orig_h * scale
+        keep_alpha = fmt in ("png", "webp") and _has_alpha_channel(img)
+        alpha_up: Optional[Image.Image] = None
+        if keep_alpha:
+            rgba = img.convert("RGBA")
+            alpha_up = rgba.getchannel("A").resize((dst_w, dst_h), Image.Resampling.LANCZOS)
+            work = rgba.convert("RGB")
+        else:
+            work = img.convert("RGB")
+
+        if profile == "photo":
+            try:
+                import cv2  # type: ignore
+                import numpy as np  # type: ignore
+
+                bgr = np.array(work, dtype=np.uint8)[:, :, ::-1]
+                denoised = cv2.bilateralFilter(bgr, 5, 22, 22)
+                work = Image.fromarray(denoised[:, :, ::-1])
+            except Exception:
+                soft = work.filter(ImageFilter.MedianFilter(3))
+                work = Image.blend(work, soft, 0.25)
+            up = work.resize((dst_w, dst_h), Image.Resampling.LANCZOS)
+            up = up.filter(ImageFilter.UnsharpMask(radius=1.4, percent=120, threshold=3))
+        else:
+            up = work.resize((dst_w, dst_h), Image.Resampling.LANCZOS)
+            up = up.filter(ImageFilter.UnsharpMask(radius=1.0, percent=85, threshold=3))
+
+        if alpha_up is not None:
+            up = up.convert("RGBA")
+            up.putalpha(alpha_up)
+
+        _save_pil_atomic(up, dst, fmt)
+    return f"{orig_w}×{orig_h}", f"{dst_w}×{dst_h}"
+
+
+def _run_ai_subprocess(src: Path, dst: Path, scale: int, fmt: str, threads: int = 4) -> None:
+    backend_dir = str(Path(__file__).resolve().parent.parent)
+    env = os.environ.copy()
+    env["PYTHONPATH"] = backend_dir + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    cmd = [
+        sys.executable,
+        "-m",
+        "s9_deck.image_upscaler",
+        "--input",
+        str(src),
+        "--output",
+        str(dst),
+        "--scale",
+        str(scale),
+        "--fmt",
+        fmt,
+        "--threads",
+        str(max(1, min(6, threads))),
+        "--tile",
+        "256",
+    ]
+    with upscaler._GPU_LOCK:
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=120.0,
+            env=env,
+            check=False,
+        )
+    if res.returncode != 0 or not dst.is_file() or dst.stat().st_size == 0:
+        msg = (res.stdout or "").strip() or (res.stderr or "").strip()
+        msg = msg[-260:] if msg else f"Código de saída {res.returncode}"
+        raise HTTPException(status_code=500, detail=f"Falha na IA ao ampliar imagem: {msg}")
+
+
+def _cleanup_old_previews() -> None:
+    if not IMAGE_PREVIEW_DIR.is_dir():
+        return
+    now = time.time()
+    items: List[Tuple[float, Path]] = []
+    for d in IMAGE_PREVIEW_DIR.iterdir():
+        if not d.is_dir() or not _SAFE_ID_RE.match(d.name):
+            continue
+        mf = d / "meta.json"
+        created = d.stat().st_mtime
+        if mf.is_file():
+            meta = load_json(mf, {})
+            created = float(meta.get("created_at") or created)
+        if now - created > _PREVIEW_TTL_SEC:
+            shutil.rmtree(d, ignore_errors=True)
+        else:
+            items.append((created, d))
+    items.sort(key=lambda x: x[0], reverse=True)
+    for _ts, d in items[_MAX_PREVIEWS:]:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _public_preview(meta: Dict[str, Any]) -> Dict[str, Any]:
+    is_v = bool(meta.get("vault", False))
+    pid = str(meta.get("preview_id") or "")
+    return {
+        "preview_id": pid,
+        "source_name": str(meta.get("source_name") or ""),
+        "source_path": "" if is_v else str(meta.get("source_path") or ""),
+        "vault": is_v,
+        "vault_rel_path": str(meta.get("vault_rel_path") or "") if is_v else "",
+        "scale": int(meta.get("scale") or 2),
+        "profile": str(meta.get("profile") or "ai"),
+        "fmt": str(meta.get("fmt") or "same"),
+        "orig_res": str(meta.get("orig_res") or ""),
+        "dst_res": str(meta.get("dst_res") or ""),
+        "orig_bytes": int(meta.get("orig_bytes") or 0),
+        "up_bytes": int(meta.get("up_bytes") or 0),
+        "elapsed_seconds": round(float(meta.get("elapsed_seconds") or 0.0), 2),
+        "orig_url": f"/api/upscaler/image/preview/{pid}/orig",
+        "up_url": f"/api/upscaler/image/preview/{pid}/up",
+        "created_at": float(meta.get("created_at") or 0.0),
+    }
+
+
+def _validate_image_request(
+    src: Path, scale: int, profile: str, is_vault: bool
+) -> Dict[str, Any]:
+    if src.suffix.lower() not in IMAGE_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Formato de imagem não suportado.")
+    if scale not in (2, 4):
+        raise HTTPException(status_code=400, detail="Escala deve ser 2 ou 4.")
+    if profile not in IMAGE_PROFILES:
+        raise HTTPException(status_code=400, detail="Perfil deve ser 'ai', 'photo' ou 'fast'.")
+    upscaler._check_source_allowed(src, is_vault)
+    info = probe_image(src)
+    dst_w, dst_h = info["width"] * scale, info["height"] * scale
+    if max(dst_w, dst_h) > MAX_OUT_DIM:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Saída ({dst_w}×{dst_h}) ultrapassa o limite seguro de {MAX_OUT_DIM}px.",
+        )
+    if profile == "ai" and not upscaler.ai_info()["available"]:
+        raise HTTPException(
+            status_code=400,
+            detail="IA Neural (NCNN/Real-ESRGAN) não está instalada neste servidor.",
+        )
+    return info
+
+
+def create_image_preview(
+    source_path: Path,
+    scale: int = 2,
+    profile: str = "ai",
+    fmt: str = "same",
+    is_vault: bool = False,
+    vault_rel_path: str = "",
+) -> Dict[str, Any]:
+    src = source_path.resolve()
+    profile = (profile or "ai").strip().lower()
+    fmt = (fmt or "same").strip().lower()
+    info = _validate_image_request(src, int(scale), profile, is_vault)
+
+    _cleanup_old_previews()
+    IMAGE_PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(IMAGE_PREVIEW_DIR, 0o700)
+    except OSError:
+        pass
+
+    pid = uuid.uuid4().hex[:12]
+    pdir = IMAGE_PREVIEW_DIR / pid
+    pdir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(pdir, 0o700)
+    except OSError:
+        pass
+
+    out_ext = _resolve_out_ext(src, fmt)
+    out_fmt = _fmt_from_ext(out_ext)
+    orig_ext = ".png" if info["has_alpha"] else ".jpg"
+    orig_fmt = _fmt_from_ext(orig_ext)
+    orig_file = pdir / f"orig{orig_ext}"
+    up_file = pdir / f"up{out_ext}"
+
+    t0 = time.monotonic()
+    try:
+        with Image.open(str(src)) as raw:
+            norm = ImageOps.exif_transpose(raw)
+            _save_pil_atomic(norm, orig_file, orig_fmt)
+
+        cfg = upscaler.load_config()
+        if profile == "ai":
+            _run_ai_subprocess(src, up_file, int(scale), out_fmt, threads=int(cfg.get("threads", 4)))
+            orig_res = f"{info['width']}×{info['height']}"
+            dst_res = f"{info['width'] * int(scale)}×{info['height'] * int(scale)}"
+        else:
+            orig_res, dst_res = _upscale_image_dsp(src, up_file, int(scale), profile, out_fmt)
+
+        elapsed = time.monotonic() - t0
+        meta: Dict[str, Any] = {
+            "preview_id": pid,
+            "source_path": str(src),
+            "source_name": src.name,
+            "vault": bool(is_vault),
+            "vault_rel_path": vault_rel_path if is_vault else "",
+            "scale": int(scale),
+            "profile": profile,
+            "fmt": fmt,
+            "orig_res": orig_res,
+            "dst_res": dst_res,
+            "orig_bytes": info["file_size"],
+            "up_bytes": up_file.stat().st_size,
+            "orig_ext": orig_ext,
+            "up_ext": out_ext,
+            "elapsed_seconds": round(elapsed, 2),
+            "created_at": time.time(),
+        }
+        save_json_atomic(pdir / "meta.json", meta, mode=0o600)
+        return _public_preview(meta)
+    except Exception:
+        shutil.rmtree(pdir, ignore_errors=True)
+        raise
+
+
+def get_image_preview_meta_and_file(preview_id: str, side: str) -> Tuple[Dict[str, Any], Path]:
+    if not _SAFE_ID_RE.match(preview_id or ""):
+        raise HTTPException(status_code=400, detail="ID de prévia inválido.")
+    if side not in ("orig", "up"):
+        raise HTTPException(status_code=400, detail="Lado inválido (use orig ou up).")
+    pdir = IMAGE_PREVIEW_DIR / preview_id
+    mf = pdir / "meta.json"
+    if not mf.is_file():
+        raise HTTPException(status_code=404, detail="Prévia expirada ou não encontrada.")
+    meta = load_json(mf, {})
+    ext = str(meta.get("orig_ext") if side == "orig" else meta.get("up_ext") or ".png")
+    target = pdir / f"{side}{ext}"
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Arquivo de prévia não encontrado.")
+    return meta, target
+
+
+def get_image_preview_meta(preview_id: str) -> Dict[str, Any]:
+    if not _SAFE_ID_RE.match(preview_id or ""):
+        raise HTTPException(status_code=400, detail="ID de prévia inválido.")
+    mf = IMAGE_PREVIEW_DIR / preview_id / "meta.json"
+    if not mf.is_file():
+        raise HTTPException(status_code=404, detail="Prévia não encontrada.")
+    return load_json(mf, {})
+
+
+def delete_image_preview(preview_id: str) -> Dict[str, Any]:
+    if not _SAFE_ID_RE.match(preview_id or ""):
+        raise HTTPException(status_code=400, detail="ID de prévia inválido.")
+    pdir = IMAGE_PREVIEW_DIR / preview_id
+    if pdir.is_dir():
+        shutil.rmtree(pdir, ignore_errors=True)
+        return {"deleted": True, "preview_id": preview_id}
+    return {"deleted": False, "preview_id": preview_id}
+
+
+def _build_image_output_path(
+    src: Path, scale: int, profile: str, out_ext: str, output_mode: str
+) -> Path:
+    suffix_kind = "IA" if profile == "ai" else "HD+"
+    tag = f"[{scale}x-{suffix_kind}]"
+    dest_dir = src.parent / "Upscaled" if output_mode == "subfolder" else src.parent
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    base = f"{src.stem} {tag}"
+    candidate = dest_dir / f"{base}{out_ext}"
+    if candidate.exists():
+        for idx in range(2, 100):
+            nxt = dest_dir / f"{base} ({idx}){out_ext}"
+            if not nxt.exists():
+                candidate = nxt
+                break
+    return candidate
+
+
+def apply_image_upscale(
+    source_path: Path,
+    scale: int = 2,
+    profile: str = "ai",
+    fmt: str = "same",
+    output_mode: str = "alongside",
+    preview_id: Optional[str] = None,
+    is_vault: bool = False,
+) -> Dict[str, Any]:
+    src = source_path.resolve()
+    profile = (profile or "ai").strip().lower()
+    fmt = (fmt or "same").strip().lower()
+    output_mode = (output_mode or "alongside").strip().lower()
+    if output_mode not in ("alongside", "subfolder"):
+        raise HTTPException(status_code=400, detail="Destino inválido.")
+    info = _validate_image_request(src, int(scale), profile, is_vault)
+
+    out_ext = _resolve_out_ext(src, fmt)
+    out_fmt = _fmt_from_ext(out_ext)
+    output_path = _build_image_output_path(src, int(scale), profile, out_ext, output_mode)
+
+    cfg = upscaler.load_config()
+    min_free_bytes = float(cfg.get("min_free_gb", 1.5)) * (1024 ** 3)
+    try:
+        free_bytes = shutil.disk_usage(str(output_path.parent)).free
+    except OSError:
+        free_bytes = min_free_bytes + 1
+    if free_bytes < min_free_bytes:
+        raise HTTPException(status_code=507, detail="Espaço em disco insuficiente.")
+
+    t0 = time.monotonic()
+    reused = False
+    tmp_path = output_path.parent / f".{output_path.stem}.imgup.tmp.{uuid.uuid4().hex[:8]}{out_ext}"
+    try:
+        if preview_id and _SAFE_ID_RE.match(preview_id):
+            mf = IMAGE_PREVIEW_DIR / preview_id / "meta.json"
+            if mf.is_file():
+                meta = load_json(mf, {})
+                cand = IMAGE_PREVIEW_DIR / preview_id / f"up{meta.get('up_ext', out_ext)}"
+                if (
+                    cand.is_file()
+                    and str(meta.get("source_path")) == str(src)
+                    and int(meta.get("scale") or 0) == int(scale)
+                    and str(meta.get("profile") or "") == profile
+                    and str(meta.get("fmt") or "") == fmt
+                    and bool(meta.get("vault", False)) == bool(is_vault)
+                ):
+                    shutil.copy2(str(cand), str(tmp_path))
+                    os.replace(str(tmp_path), str(output_path))
+                    reused = True
+
+        if not reused:
+            if profile == "ai":
+                _run_ai_subprocess(src, tmp_path, int(scale), out_fmt, threads=int(cfg.get("threads", 4)))
+            else:
+                _upscale_image_dsp(src, tmp_path, int(scale), profile, out_fmt)
+            os.replace(str(tmp_path), str(output_path))
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+    return {
+        "output_path": str(output_path),
+        "output_name": output_path.name,
+        "output_bytes": int(output_path.stat().st_size),
+        "orig_res": f"{info['width']}×{info['height']}",
+        "dst_res": f"{info['width'] * int(scale)}×{info['height'] * int(scale)}",
+        "elapsed_seconds": round(time.monotonic() - t0, 2),
+        "reused_preview": reused,
+    }
+
+
+def _pick_ai_model(scale: int) -> Tuple[Path, Path, int]:
+    if scale == 4:
+        for base in ("realesrgan-x4plus", "realesr-animevideov3-x4"):
+            p = AI_MODEL_DIR / f"{base}.param"
+            b = AI_MODEL_DIR / f"{base}.bin"
+            if p.is_file() and b.is_file():
+                return p, b, 4
+    p2 = AI_MODEL_DIR / "realesr-animevideov3-x2.param"
+    b2 = AI_MODEL_DIR / "realesr-animevideov3-x2.bin"
+    return p2, b2, 2
+
+
+def _infer_tile_ncnn(net, tile_bgr, ncnn_mod, np_mod):
+    th, tw = tile_bgr.shape[:2]
+    mat_in = ncnn_mod.Mat.from_pixels(tile_bgr, ncnn_mod.Mat.PixelType.PIXEL_BGR2RGB, tw, th)
+    mat_in.substract_mean_normalize([], [1.0 / 255.0, 1.0 / 255.0, 1.0 / 255.0])
+    ex = net.create_extractor()
+    ex.input("data", mat_in)
+    ret, mat_out = ex.extract("output")
+    if ret != 0:
+        raise RuntimeError(f"NCNN extract failed with code {ret}")
+    arr = np_mod.array(mat_out, copy=False)
+    return np_mod.clip(arr.transpose(1, 2, 0)[:, :, ::-1] * 255.0 + 0.5, 0, 255).astype(
+        np_mod.uint8
+    )
+
+
+def _upscale_array_tiled(net, img_bgr, model_scale: int, tile_size: int, pad: int, ncnn_mod, np_mod):
+    h, w = img_bgr.shape[:2]
+    if w <= tile_size and h <= tile_size:
+        return _infer_tile_ncnn(net, img_bgr, ncnn_mod, np_mod)
+    out = np_mod.empty((h * model_scale, w * model_scale, 3), dtype=np_mod.uint8)
+    for y in range(0, h, tile_size):
+        for x in range(0, w, tile_size):
+            x0 = max(0, x - pad)
+            y0 = max(0, y - pad)
+            x1 = min(w, x + tile_size + pad)
+            y1 = min(h, y + tile_size + pad)
+            crop = np_mod.ascontiguousarray(img_bgr[y0:y1, x0:x1])
+            sr = _infer_tile_ncnn(net, crop, ncnn_mod, np_mod)
+            px0 = (x - x0) * model_scale
+            py0 = (y - y0) * model_scale
+            px1 = px0 + min(tile_size, w - x) * model_scale
+            py1 = py0 + min(tile_size, h - y) * model_scale
+            out[
+                y * model_scale : y * model_scale + (py1 - py0),
+                x * model_scale : x * model_scale + (px1 - px0),
+            ] = sr[py0:py1, px0:px1]
+    return out
+
+
+def _cli_main() -> int:
+    import ncnn  # type: ignore
+    import numpy as np  # type: ignore
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--input", required=True)
+    ap.add_argument("--output", required=True)
+    ap.add_argument("--scale", type=int, choices=(2, 4), default=2)
+    ap.add_argument("--fmt", choices=("jpg", "png", "webp"), default="png")
+    ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--tile", type=int, default=256)
+    args = ap.parse_args()
+
+    param_path, bin_path, model_scale = _pick_ai_model(args.scale)
+    if not param_path.is_file() or not bin_path.is_file():
+        print("Modelo NCNN ausente em models/upscaler/.", file=sys.stderr)
+        return 2
+
+    use_vk = False
+    try:
+        for i in range(ncnn.get_gpu_count()):
+            name = str(ncnn.get_gpu_info(i).device_name() or "").lower()
+            if name and "llvmpipe" not in name and "swiftshader" not in name:
+                use_vk = True
+                break
+    except Exception:
+        pass
+
+    net = ncnn.Net()
+    net.opt.use_vulkan_compute = use_vk
+    net.opt.use_fp16_packed = True
+    net.opt.use_fp16_storage = not use_vk
+    net.opt.use_fp16_arithmetic = not use_vk
+    net.opt.num_threads = max(1, min(6, args.threads))
+    if net.load_param(str(param_path)) != 0 or net.load_model(str(bin_path)) != 0:
+        print("Falha ao carregar modelo NCNN.", file=sys.stderr)
+        return 3
+
+    with Image.open(args.input) as raw:
+        im = ImageOps.exif_transpose(raw)
+        orig_w, orig_h = im.size
+        dst_w, dst_h = orig_w * args.scale, orig_h * args.scale
+        keep_alpha = args.fmt in ("png", "webp") and _has_alpha_channel(im)
+        alpha_up: Optional[Image.Image] = None
+        if keep_alpha:
+            rgba = im.convert("RGBA")
+            alpha_up = rgba.getchannel("A").resize((dst_w, dst_h), Image.Resampling.LANCZOS)
+            rgb = rgba.convert("RGB")
+        else:
+            rgb = im.convert("RGB")
+
+    bgr = np.ascontiguousarray(np.array(rgb, dtype=np.uint8)[:, :, ::-1])
+    passes = 1 if (model_scale == args.scale) else 2
+    cur = bgr
+    for _ in range(passes):
+        cur = _upscale_array_tiled(net, cur, model_scale, args.tile, 8, ncnn, np)
+
+    out_rgb = cur[:, :, ::-1]
+    out_img = Image.fromarray(out_rgb)
+    if out_img.size != (dst_w, dst_h):
+        out_img = out_img.resize((dst_w, dst_h), Image.Resampling.LANCZOS)
+    if alpha_up is not None:
+        out_img = out_img.convert("RGBA")
+        out_img.putalpha(alpha_up)
+
+    _save_pil_atomic(out_img, Path(args.output), args.fmt)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_cli_main())

@@ -1,11 +1,12 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Clock, Eye, History, Loader2, Lock, Trash2, Wand2, X } from 'lucide-react';
+import { Clock, Cpu, Eye, History, Loader2, Lock, Monitor, Trash2, Wand2, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatBytes } from '../lib/format';
 import { UpscalePreviewCompare } from './UpscalePreviewCompare';
 import type {
   UpscaleCodec,
   UpscaleEstimateResult,
+  UpscaleExecutionTarget,
   UpscaleJob,
   UpscaleOutputMode,
   UpscalePreviewStatus,
@@ -67,6 +68,7 @@ export function UpscaleModal({
   const [profile, setProfile] = useState<UpscaleProfile>('cinema');
   const [codec, setCodec] = useState<UpscaleCodec>('hevc');
   const [outputMode, setOutputMode] = useState<UpscaleOutputMode>('alongside');
+  const [execTarget, setExecTarget] = useState<UpscaleExecutionTarget>('auto');
   const [busy, setBusy] = useState(false);
 
   const [estimate, setEstimate] = useState<UpscaleEstimateResult | null>(null);
@@ -96,6 +98,7 @@ export function UpscaleModal({
     setProfile('cinema');
     setCodec('hevc');
     setOutputMode('alongside');
+    setExecTarget('auto');
     setPreview(null);
     setPreviewErr('');
     setEstimate(null);
@@ -182,6 +185,31 @@ export function UpscaleModal({
     return currentTargetEst?.profiles?.[profile] || null;
   }, [currentTargetEst, profile]);
 
+  const compatOnlineWorkers = useMemo(() => {
+    const list = estimate?.online_workers || [];
+    return source === 'vault' ? list.filter((w) => w.allow_vault) : list;
+  }, [estimate?.online_workers, source]);
+
+  const hasRemoteAi = useMemo(
+    () => compatOnlineWorkers.some((w) => w.ai_available),
+    [compatOnlineWorkers]
+  );
+
+  const localAiOk = estimate ? Boolean(estimate.local_ai_available ?? aiAvailable) : aiAvailable;
+  const showAiOption = localAiOk || hasRemoteAi || execTarget === 'remote';
+
+  const effectiveBlocked = useMemo(() => {
+    if (!currentProfileEst) return null;
+    if (execTarget === 'local') return currentProfileEst.blocked;
+    if (execTarget === 'remote') return currentProfileEst.remote_blocked ?? null;
+    // auto: only blocked if both local and remote are unavailable/blocked
+    if (!currentProfileEst.blocked) return null;
+    if (currentProfileEst.remote_seconds && currentProfileEst.remote_seconds > 0) return null;
+    return currentProfileEst.blocked;
+  }, [currentProfileEst, execTarget]);
+
+  const remotePreviewBlocked = Boolean(currentProfileEst?.blocked);
+
   const resetPreview = () => {
     // Keep saved previews on disk so the user can reopen them anytime within 2h!
     setPreview(null);
@@ -258,6 +286,7 @@ export function UpscaleModal({
               profile,
               codec,
               output_mode: outputMode,
+              execution_target: execTarget,
             })
           : await api.enqueueUpscale({
               path: filePath,
@@ -265,10 +294,13 @@ export function UpscaleModal({
               profile,
               codec,
               output_mode: outputMode,
+              execution_target: execTarget,
             });
       onNotify(
         'ok',
-        `Na fila: ${job.source_name} (${job.src_res} → ${job.dst_res} · ${(job.codec || 'hevc').toUpperCase()})`
+        `Na fila: ${job.source_name} (${job.src_res} → ${job.dst_res} · ${(job.codec || 'hevc').toUpperCase()}${
+          execTarget === 'remote' ? ' · Worker PC' : execTarget === 'local' ? ' · Servidor' : ''
+        })`
       );
       resetPreview();
       onEnqueued(job);
@@ -291,12 +323,12 @@ export function UpscaleModal({
     { id: 'fast', label: 'Rápido', sub: 'Lanczos + CAS' },
     { id: 'cinema', label: 'Cinema HD+', sub: 'Equilíbrio ideal' },
     { id: 'detail', label: 'Nitidez Máx', sub: 'Spline + Unsharp' },
-    ...(aiAvailable
-      ? [{ id: 'ai' as UpscaleProfile, label: 'IA Neural 2×', sub: 'GPU Vulkan' }]
+    ...(showAiOption
+      ? [{ id: 'ai' as UpscaleProfile, label: 'IA Neural 2×', sub: hasRemoteAi && !localAiOk ? 'Via Worker PC' : 'GPU Vulkan' }]
       : []),
   ];
 
-  const isBlocked = Boolean(currentProfileEst?.blocked);
+  const isBlocked = Boolean(effectiveBlocked);
 
   return (
     <div
@@ -317,6 +349,11 @@ export function UpscaleModal({
             {source === 'vault' && (
               <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-200 shrink-0">
                 <Lock className="h-2.5 w-2.5" /> Cofre
+              </span>
+            )}
+            {compatOnlineWorkers.length > 0 && (
+              <span className="hidden sm:inline-flex items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-200 shrink-0">
+                <Monitor className="h-2.5 w-2.5" /> PC: {compatOnlineWorkers[0].name}
               </span>
             )}
             {aiAvailable && (
@@ -394,6 +431,8 @@ export function UpscaleModal({
                     <div className="font-mono text-[10px] opacity-80 truncate">
                       {disabled
                         ? 'Já ≥ alvo'
+                        : execTarget === 'remote' && pEst?.remote_seconds
+                        ? `~${formatUpscaleEta(pEst.remote_seconds)}`
                         : pEst && !pEst.blocked && pEst.seconds > 0
                         ? `~${formatUpscaleEta(pEst.seconds)}`
                         : tEst?.dst_res || '—'}
@@ -442,11 +481,24 @@ export function UpscaleModal({
         </div>
 
         <div className="space-y-1.5">
-          <label className="text-xs text-zinc-400">Perfil de qualidade (tempo estimado neste aparelho)</label>
+          <label className="text-xs text-zinc-400">
+            Perfil de qualidade {execTarget === 'remote' ? '(estimativa no Worker PC)' : '(estimativa neste servidor)'}
+          </label>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-xs">
             {profileItems.map((opt) => {
               const pEst = currentTargetEst?.profiles?.[opt.id];
-              const blocked = Boolean(pEst?.blocked);
+              const pSec =
+                execTarget === 'remote'
+                  ? pEst?.remote_seconds || 0
+                  : execTarget === 'local'
+                  ? pEst?.seconds || 0
+                  : pEst?.remote_seconds || pEst?.seconds || 0;
+              const blocked =
+                execTarget === 'local'
+                  ? Boolean(pEst?.blocked)
+                  : execTarget === 'remote'
+                  ? Boolean(pEst?.remote_blocked)
+                  : Boolean(pEst?.blocked && !pEst?.remote_seconds);
               return (
                 <button
                   key={opt.id}
@@ -455,7 +507,7 @@ export function UpscaleModal({
                     setProfile(opt.id);
                     resetPreview();
                   }}
-                  title={pEst?.blocked || opt.sub}
+                  title={(execTarget === 'remote' ? pEst?.remote_blocked : pEst?.blocked) || opt.sub}
                   className={`rounded-xl border px-2.5 py-2 text-left transition ${
                     profile === opt.id
                       ? blocked
@@ -471,8 +523,8 @@ export function UpscaleModal({
                   <div className="font-semibold truncate">{opt.label}</div>
                   <div className="flex items-center justify-between gap-1 text-[10px] opacity-80">
                     <span className="truncate">{opt.sub}</span>
-                    {pEst && !blocked && pEst.seconds > 0 && (
-                      <span className="font-mono shrink-0">~{formatUpscaleEta(pEst.seconds)}</span>
+                    {pEst && !blocked && pSec > 0 && (
+                      <span className="font-mono shrink-0">~{formatUpscaleEta(pSec)}</span>
                     )}
                     {blocked && <span className="shrink-0">Bloq.</span>}
                   </div>
@@ -482,26 +534,96 @@ export function UpscaleModal({
           </div>
         </div>
 
-        {/* Resumo do tempo estimado para a escolha atual */}
+        {/* Onde processar + Comparação de tempo Servidor vs Worker PC */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-xs text-zinc-400">Onde processar</label>
+            <span className={`inline-flex items-center gap-1 text-[10px] font-medium ${compatOnlineWorkers.length > 0 ? 'text-sky-300' : 'text-zinc-500'}`}>
+              <span className={`h-1.5 w-1.5 rounded-full ${compatOnlineWorkers.length > 0 ? 'bg-sky-400 animate-pulse' : 'bg-zinc-600'}`} />
+              {compatOnlineWorkers.length > 0
+                ? `${compatOnlineWorkers.length} Worker PC online`
+                : 'Apenas este servidor'}
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5 text-xs">
+            {(
+              [
+                { id: 'auto', label: 'Automático', sub: 'Prefere PC' },
+                { id: 'local', label: 'Este servidor', sub: 'Direto aqui' },
+                { id: 'remote', label: 'Worker PC', sub: 'Zero-rastro' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setExecTarget(opt.id)}
+                className={`rounded-xl border px-2 py-1.5 text-center transition ${
+                  execTarget === opt.id
+                    ? opt.id === 'remote'
+                      ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
+                      : 'border-violet-500/45 bg-violet-500/15 text-violet-200'
+                    : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                <div className="font-semibold text-[11px]">{opt.label}</div>
+                <div className="text-[9px] opacity-75">{opt.sub}</div>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Resumo do tempo estimado (Servidor vs Worker PC lado a lado) */}
         {estimate && currentTargetEst && currentProfileEst && (
           <div
-            className={`rounded-xl border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
+            className={`rounded-xl border px-3 py-2 text-xs space-y-1.5 ${
               isBlocked
                 ? 'border-amber-500/35 bg-amber-500/10 text-amber-200'
                 : 'border-violet-500/25 bg-violet-500/[0.08] text-violet-100'
             }`}
           >
             {isBlocked ? (
-              <span>{currentProfileEst.blocked}</span>
+              <span>{effectiveBlocked}</span>
             ) : (
               <>
-                <span className="font-mono text-[11px]">
-                  {estimate.orig_res} → {currentTargetEst.dst_res} ({codec.toUpperCase()})
-                </span>
-                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold">
-                  <Clock className="h-3.5 w-3.5" />
-                  Total estimado: ~{formatUpscaleEta(currentProfileEst.seconds)}
-                </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-[11px]">
+                    {estimate.orig_res} → {currentTargetEst.dst_res} ({codec.toUpperCase()})
+                  </span>
+                  {currentProfileEst.seconds > 0 && currentProfileEst.remote_seconds && currentProfileEst.remote_seconds > 0 && (
+                    <span className="rounded-full bg-sky-500/20 border border-sky-400/30 px-2 py-0.5 font-mono text-[10px] font-semibold text-sky-200">
+                      {(currentProfileEst.seconds / currentProfileEst.remote_seconds).toFixed(1)}× mais rápido no PC
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-mono text-[11px]">
+                  <div className={`flex items-center justify-between rounded-lg border px-2 py-1 ${execTarget === 'local' ? 'border-violet-400/40 bg-violet-500/15' : 'border-white/[0.06] bg-black/20'}`}>
+                    <span className="inline-flex items-center gap-1 text-zinc-300 font-sans text-[11px]">
+                      <Cpu className="h-3 w-3 text-violet-300" /> Servidor
+                    </span>
+                    <span className="font-semibold">
+                      {currentProfileEst.seconds > 0 ? `~${formatUpscaleEta(currentProfileEst.seconds)}` : '—'}
+                    </span>
+                  </div>
+                  <div className={`flex items-center justify-between rounded-lg border px-2 py-1 ${execTarget === 'remote' || (execTarget === 'auto' && currentProfileEst.remote_seconds) ? 'border-sky-400/40 bg-sky-500/15' : 'border-white/[0.06] bg-black/20'}`}>
+                    <span className="inline-flex items-center gap-1 text-zinc-300 font-sans text-[11px] truncate">
+                      <Monitor className="h-3 w-3 text-sky-300 shrink-0" />
+                      <span className="truncate">
+                        {currentProfileEst.remote_worker_name || 'Worker PC'}
+                      </span>
+                    </span>
+                    <span className="font-semibold shrink-0">
+                      {currentProfileEst.remote_seconds && currentProfileEst.remote_seconds > 0
+                        ? `~${formatUpscaleEta(currentProfileEst.remote_seconds)}`
+                        : 'offline'}
+                    </span>
+                  </div>
+                </div>
+                {execTarget === 'remote' && !currentProfileEst.remote_seconds && (
+                  <p className="text-[10px] font-sans text-amber-200/90 flex items-center gap-1">
+                    <Clock className="h-3 w-3 shrink-0" />
+                    Será salvo na fila aguardando um Worker PC {profile === 'ai' ? 'com IA ' : ''}conectar.
+                  </p>
+                )}
               </>
             )}
           </div>
@@ -688,8 +810,9 @@ export function UpscaleModal({
         <div className="flex flex-wrap justify-between gap-2">
           <button
             type="button"
-            disabled={isPreviewActive || busy || isBlocked}
+            disabled={isPreviewActive || busy || remotePreviewBlocked}
             onClick={handleStartPreview}
+            title={remotePreviewBlocked ? 'Prévia rápida roda neste servidor' : 'Gerar prévia curta antes de enfileirar'}
             className="btn-secondary text-xs border-violet-500/35 text-violet-200 hover:bg-violet-500/15"
           >
             <Eye className="h-3.5 w-3.5" />

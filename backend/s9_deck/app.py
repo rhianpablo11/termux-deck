@@ -80,6 +80,9 @@ from .models import (
     DownloadJobCreate,
     DownloadProbeRequest,
     FileContentUpdate,
+    ImageUpscaleApplyRequest,
+    ImageUpscaleEstimateRequest,
+    ImageUpscalePreviewRequest,
     LoginRequest,
     MediaSettingsUpdate,
     MkdirRequest,
@@ -98,6 +101,11 @@ from .models import (
     UpscaleEnqueueRequest,
     UpscaleEstimateRequest,
     UpscalePreviewRequest,
+    UpscaleWorkerCreate,
+    UpscaleWorkerFail,
+    UpscaleWorkerHeartbeat,
+    UpscaleWorkerProgress,
+    UpscaleWorkerUpdate,
     UserCreateRequest,
     UserUpdateRequest,
     VaultChangePasswordRequest,
@@ -113,7 +121,7 @@ from .models import (
 from .process_manager import process_manager
 from .telemetry import collect_telemetry
 from .terminal import terminal_websocket
-from . import archives, subtitles, torrents, upscaler, vault
+from . import archives, image_upscaler, subtitles, torrents, upscaler, vault
 
 ensure_dirs()
 
@@ -132,6 +140,8 @@ _GZIP_SKIP_PREFIXES = (
     "/api/vault/open/video-preview",
     "/api/vault/encrypted/file",
     "/api/upscaler/preview/",
+    "/api/upscaler/image/preview/",
+    "/api/upscaler/worker/",
     "/api/system/speedtest",
 )
 
@@ -1601,6 +1611,26 @@ def api_upscaler_estimate(
     return upscaler.estimate_video(target_path, is_vault=False)
 
 
+def _require_worker(request: Request) -> Dict[str, Any]:
+    auth = request.headers.get("authorization") or ""
+    if not auth.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Token de worker ausente.")
+    raw = auth[7:].strip()
+    return upscaler.authenticate_worker_token(raw)
+
+
+def _assert_img_preview_access(meta: Dict[str, Any], request: Request, user: Dict[str, Any]) -> None:
+    if meta.get("vault"):
+        if not has_permission(user, "vault"):
+            raise HTTPException(status_code=403, detail="Você não tem permissão para acessar o Cofre.")
+        vault.require_unlocked_key(user["username"], _vault_sid(request))
+        return
+    if not has_permission(user, "files"):
+        raise HTTPException(status_code=403, detail="Sem permissão para acessar Arquivos.")
+    if not _upscale_path_in_scope(str(meta.get("source_path") or ""), user):
+        raise HTTPException(status_code=403, detail="Sem permissão para acessar esta prévia.")
+
+
 @app.post("/api/upscaler/enqueue")
 def api_upscaler_enqueue(
     body: UpscaleEnqueueRequest,
@@ -1616,6 +1646,7 @@ def api_upscaler_enqueue(
         output_mode=body.output_mode,
         origin="manual",
         is_vault=False,
+        execution_target=body.execution_target,
     )
 
 
@@ -1741,6 +1772,7 @@ def api_vault_upscaler_enqueue(
         origin="manual",
         is_vault=True,
         vault_rel_path=body.path,
+        execution_target=body.execution_target,
     )
 
 
@@ -1834,6 +1866,246 @@ def api_upscaler_scan(
     _user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
 ) -> Dict[str, Any]:
     return upscaler.scan_watch_folders(force=True)
+
+
+# --- Ampliação de Imagens (IA Neural + DSP) ---
+
+@app.post("/api/upscaler/image/estimate")
+def api_upscaler_image_estimate(
+    body: ImageUpscaleEstimateRequest,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root_str = _user_files_access(user)
+    target_path = _resolve_path(body.path, scope=scope, custom_root=root_str)
+    return image_upscaler.estimate_image(target_path, is_vault=False)
+
+
+@app.post("/api/upscaler/image/preview")
+def api_upscaler_image_preview(
+    body: ImageUpscalePreviewRequest,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root_str = _user_files_access(user)
+    target_path = _resolve_path(body.path, scope=scope, custom_root=root_str)
+    return image_upscaler.create_image_preview(
+        target_path,
+        scale=body.scale,
+        profile=body.profile,
+        fmt=body.fmt,
+        is_vault=False,
+    )
+
+
+@app.get("/api/upscaler/image/preview/{preview_id}/{side}")
+def api_upscaler_image_preview_file(
+    preview_id: str,
+    side: str,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_auth),
+):
+    meta, img_file = image_upscaler.get_image_preview_meta_and_file(preview_id, side)
+    _assert_img_preview_access(meta, request, user)
+    ext = img_file.suffix.lower()
+    mime = image_upscaler._FORMAT_MIME.get(ext, "image/png")
+    return FastFileResponse(
+        str(img_file),
+        media_type=mime,
+        headers={"Cache-Control": "private, no-store" if meta.get("vault") else "private, max-age=600"},
+    )
+
+
+@app.delete("/api/upscaler/image/preview/{preview_id}")
+def api_upscaler_image_preview_delete(
+    preview_id: str,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_auth),
+) -> Dict[str, Any]:
+    meta = image_upscaler.get_image_preview_meta(preview_id)
+    _assert_img_preview_access(meta, request, user)
+    return image_upscaler.delete_image_preview(preview_id)
+
+
+@app.post("/api/upscaler/image/apply")
+def api_upscaler_image_apply(
+    body: ImageUpscaleApplyRequest,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root_str = _user_files_access(user)
+    target_path = _resolve_path(body.path, scope=scope, custom_root=root_str)
+    return image_upscaler.apply_image_upscale(
+        target_path,
+        scale=body.scale,
+        profile=body.profile,
+        fmt=body.fmt,
+        output_mode=body.output_mode,
+        preview_id=body.preview_id,
+        is_vault=False,
+    )
+
+
+@app.post("/api/vault/open/upscaler/image/estimate")
+def api_vault_upscaler_image_estimate(
+    body: ImageUpscaleEstimateRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    target_path = vault._resolve_open_path(body.path)
+    return image_upscaler.estimate_image(target_path, is_vault=True)
+
+
+@app.post("/api/vault/open/upscaler/image/preview")
+def api_vault_upscaler_image_preview(
+    body: ImageUpscalePreviewRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    target_path = vault._resolve_open_path(body.path)
+    return image_upscaler.create_image_preview(
+        target_path,
+        scale=body.scale,
+        profile=body.profile,
+        fmt=body.fmt,
+        is_vault=True,
+        vault_rel_path=body.path,
+    )
+
+
+@app.post("/api/vault/open/upscaler/image/apply")
+def api_vault_upscaler_image_apply(
+    body: ImageUpscaleApplyRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    target_path = vault._resolve_open_path(body.path)
+    return image_upscaler.apply_image_upscale(
+        target_path,
+        scale=body.scale,
+        profile=body.profile,
+        fmt=body.fmt,
+        output_mode=body.output_mode,
+        preview_id=body.preview_id,
+        is_vault=True,
+    )
+
+
+# --- Workers Externos (PC / GPU Auxiliar) — Gestão (Admin) ---
+
+@app.get("/api/upscaler/workers")
+def api_upscaler_workers_list(
+    _user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
+) -> List[Dict[str, Any]]:
+    return upscaler.list_workers()
+
+
+@app.post("/api/upscaler/workers")
+def api_upscaler_workers_create(
+    body: UpscaleWorkerCreate,
+    _user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
+) -> Dict[str, Any]:
+    return upscaler.create_worker(name=body.name, allow_vault=body.allow_vault)
+
+
+@app.patch("/api/upscaler/workers/{worker_id}")
+def api_upscaler_workers_update(
+    worker_id: str,
+    body: UpscaleWorkerUpdate,
+    _user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
+) -> Dict[str, Any]:
+    return upscaler.update_worker(worker_id, name=body.name, allow_vault=body.allow_vault)
+
+
+@app.delete("/api/upscaler/workers/{worker_id}")
+def api_upscaler_workers_delete(
+    worker_id: str,
+    _user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
+) -> Dict[str, Any]:
+    return upscaler.delete_worker(worker_id)
+
+
+# --- Protocolo do Worker Externo (Bearer token com privilégio mínimo) ---
+
+@app.post("/api/upscaler/worker/heartbeat")
+def api_upscaler_worker_heartbeat(
+    body: UpscaleWorkerHeartbeat,
+    worker: Dict[str, Any] = Depends(_require_worker),
+) -> Dict[str, Any]:
+    return upscaler.worker_heartbeat(worker["id"], body.dict())
+
+
+@app.post("/api/upscaler/worker/claim")
+def api_upscaler_worker_claim(
+    worker: Dict[str, Any] = Depends(_require_worker),
+) -> Dict[str, Any]:
+    job = upscaler.worker_claim_job(worker)
+    return {"job": job}
+
+
+@app.get("/api/upscaler/worker/jobs/{job_id}/input")
+def api_upscaler_worker_job_input(
+    job_id: str,
+    worker: Dict[str, Any] = Depends(_require_worker),
+):
+    src, _is_v = upscaler.worker_get_job_input(worker["id"], job_id)
+    return FastFileResponse(
+        str(src),
+        media_type="application/octet-stream",
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@app.post("/api/upscaler/worker/jobs/{job_id}/progress")
+def api_upscaler_worker_job_progress(
+    job_id: str,
+    body: UpscaleWorkerProgress,
+    worker: Dict[str, Any] = Depends(_require_worker),
+) -> Dict[str, Any]:
+    return upscaler.worker_update_progress(
+        worker["id"],
+        job_id,
+        progress_pct=body.progress_pct,
+        fps=body.fps,
+        speed=body.speed,
+        eta_seconds=body.eta_seconds,
+    )
+
+
+@app.post("/api/upscaler/worker/jobs/{job_id}/upload")
+async def api_upscaler_worker_job_upload(
+    job_id: str,
+    request: Request,
+    worker: Dict[str, Any] = Depends(_require_worker),
+) -> Dict[str, Any]:
+    tmp_path, free_bytes = upscaler.worker_prepare_upload(worker["id"], job_id)
+    written = 0
+    max_allowed = max(10 * 1024 * 1024, free_bytes - 256 * 1024 * 1024)
+    try:
+        with open(str(tmp_path), "wb") as fh:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                written += len(chunk)
+                if written > max_allowed:
+                    raise HTTPException(status_code=507, detail="Upload excede espaço livre seguro.")
+                fh.write(chunk)
+    except HTTPException:
+        upscaler._cleanup_tmp(str(tmp_path))
+        raise
+    except Exception as exc:
+        upscaler._cleanup_tmp(str(tmp_path))
+        raise HTTPException(status_code=500, detail=f"Falha ao gravar upload: {exc}") from exc
+    return upscaler.worker_complete_job_from_tmp(worker["id"], job_id)
+
+
+@app.post("/api/upscaler/worker/jobs/{job_id}/fail")
+def api_upscaler_worker_job_fail(
+    job_id: str,
+    body: UpscaleWorkerFail,
+    worker: Dict[str, Any] = Depends(_require_worker),
+) -> Dict[str, Any]:
+    return upscaler.worker_fail_job(worker["id"], job_id, error=body.error, cancelled=body.cancelled)
 
 
 # --- Terminal WebSocket (autenticado + permissão 'terminal') ---
