@@ -35,7 +35,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
-import { formatBytes } from '../lib/format';
+import { formatBytes, formatVideoDuration } from '../lib/format';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
 import { ImageUpscaleModal } from '../components/ImageUpscaleModal';
 import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
@@ -55,6 +55,7 @@ interface LightboxItem {
   key: string;
   name: string;
   size: number;
+  duration?: number | null;
   is_image: boolean;
   is_video: boolean;
   is_audio: boolean;
@@ -776,6 +777,7 @@ export function VaultView({
           key: `open:${e.path}`,
           name: e.name,
           size: e.size,
+          duration: e.duration,
           is_image: e.is_image,
           is_video: e.is_video,
           is_audio: e.is_audio,
@@ -1471,6 +1473,7 @@ export function VaultView({
                               alt={e.name}
                               fallback={iconEl}
                               sizeLabel={formatBytes(e.size)}
+                              durationLabel={formatVideoDuration(e.duration)}
                             />
                           ) : !e.is_dir && e.is_image && !failedThumbs[thumbKey] ? (
                             <>
@@ -1678,7 +1681,11 @@ export function VaultView({
                   </span>
                 </button>
                 <span className="hidden sm:inline font-mono text-[11px] text-zinc-500 shrink-0">
-                  {e.is_dir ? '—' : formatBytes(e.size)}
+                  {e.is_dir
+                    ? '—'
+                    : `${formatBytes(e.size)}${
+                        e.is_video && e.duration ? ` · ${formatVideoDuration(e.duration)}` : ''
+                      }`}
                 </span>
                 <div className="flex items-center gap-1 shrink-0">
                   {!e.is_dir && (
@@ -2141,6 +2148,9 @@ export function VaultView({
                 <div className="truncate text-sm font-medium text-zinc-100">{activeMedia.name}</div>
                 <div className="text-[11px] font-mono text-zinc-400">
                   {activeIdx + 1} / {mediaItems.length} · {formatBytes(activeMedia.size)}
+                  {activeMedia.is_video && activeMedia.duration
+                    ? ` · ${formatVideoDuration(activeMedia.duration)}`
+                    : ''}
                   {mode === 'encrypted' ? ' · AES-256-GCM' : ''}
                 </div>
               </div>

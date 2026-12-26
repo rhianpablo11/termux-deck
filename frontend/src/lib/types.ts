@@ -194,6 +194,7 @@ export interface FileEntry {
   is_video: boolean;
   is_audio: boolean;
   is_archive?: boolean;
+  duration?: number | null;
   protected: boolean;
 }
 

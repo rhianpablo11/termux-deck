@@ -9,6 +9,7 @@ interface Props {
   frames?: number;
   fallback: ReactNode;
   sizeLabel?: string;
+  durationLabel?: string;
 }
 
 export interface PreviewAsset {
@@ -250,6 +251,7 @@ export function VideoHoverThumb({
   frames = 12,
   fallback,
   sizeLabel,
+  durationLabel,
 }: Props) {
   const instanceId = useId();
   const [isTouch, setIsTouch] = useState<boolean>(() => _isTouchDevice());
@@ -652,6 +654,12 @@ export function VideoHoverThumb({
             style={{ width: `${((frame + 1) / effectiveFrames) * 100}%` }}
           />
         </div>
+      )}
+
+      {durationLabel && (
+        <span className="pointer-events-none absolute bottom-1.5 left-1.5 rounded-md bg-black/70 px-1.5 py-0.5 font-mono text-[10px] text-white backdrop-blur-sm">
+          {durationLabel}
+        </span>
       )}
 
       {sizeLabel && (

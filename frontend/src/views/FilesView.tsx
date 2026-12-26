@@ -39,7 +39,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
-import { copyToClipboard, formatBytes } from '../lib/format';
+import { copyToClipboard, formatBytes, formatVideoDuration } from '../lib/format';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
 import { ImageUpscaleModal } from '../components/ImageUpscaleModal';
 import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
@@ -1252,6 +1252,7 @@ export function FilesView({
                             alt={entry.name}
                             fallback={<EntryIcon entry={entry} />}
                             sizeLabel={formatBytes(entry.size)}
+                            durationLabel={formatVideoDuration(entry.duration)}
                           />
                         ) : hasThumb ? (
                           <>
@@ -1437,7 +1438,13 @@ export function FilesView({
                     </button>
                   </td>
                   <td className="hidden sm:table-cell px-4 py-2.5 font-mono text-zinc-400">
-                    {entry.is_dir ? '—' : formatBytes(entry.size)}
+                    {entry.is_dir
+                      ? '—'
+                      : `${formatBytes(entry.size)}${
+                          entry.is_video && entry.duration
+                            ? ` · ${formatVideoDuration(entry.duration)}`
+                            : ''
+                        }`}
                   </td>
                   <td className="hidden md:table-cell px-4 py-2.5 text-zinc-500">
                     {formatDate(entry.modified)}
@@ -2083,6 +2090,9 @@ export function FilesView({
                   </div>
                   <div className="text-[11px] text-zinc-400 font-mono">
                     {activeMediaIndex + 1} / {mediaEntries.length} · {formatBytes(activeMedia.size)}
+                    {activeMedia.is_video && activeMedia.duration
+                      ? ` · ${formatVideoDuration(activeMedia.duration)}`
+                      : ''}
                   </div>
                 </div>
               </div>

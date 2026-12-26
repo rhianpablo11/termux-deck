@@ -34,6 +34,7 @@ from .file_manager import (
     generate_thumbnail_for_path,
     generate_video_preview_for_path,
     guess_media_type,
+    populate_video_durations,
 )
 
 VAULT_DIR = (DECK_DIR / "vault").resolve()
@@ -401,6 +402,7 @@ def open_list(rel_path: Optional[str]) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="Não é uma pasta.")
 
     entries: List[Dict[str, Any]] = []
+    video_pairs: List[Tuple[Path, os.stat_result, Dict[str, Any]]] = []
     with os.scandir(target) as it:
         for item in it:
             full_path = target / item.name
@@ -415,7 +417,10 @@ def open_list(rel_path: Optional[str]) -> Dict[str, Any]:
             d["path"] = _to_rel(full_path)
             d["protected"] = False
             entries.append(d)
+            if d.get("is_video"):
+                video_pairs.append((full_path, st, d))
 
+    populate_video_durations(video_pairs)
     entries.sort(key=lambda e: (0 if e["is_dir"] else 1, e["name"].lower()))
     enqueue_auto_cache_folder(target, cache_dir=VAULT_CACHE_DIR, file_mode=0o600)
     cur_rel = _to_rel(target)

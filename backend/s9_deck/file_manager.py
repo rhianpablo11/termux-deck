@@ -19,13 +19,121 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from .config import AUTH_FILE, DECK_DIR, SECRETS_FILE, load_media_settings
+from .config import AUTH_FILE, DECK_DIR, SECRETS_FILE, load_json, load_media_settings, save_json_atomic
 from .archives import is_archive_name
 
 HOME_DIR = Path.home().resolve()
 MEDIA_ROOT = (HOME_DIR / "Downloads" / "media").resolve()
 VAULT_DIR = (DECK_DIR / "vault").resolve()
 THUMB_CACHE_DIR = (DECK_DIR / "cache" / "thumbs").resolve()
+_DURATION_CACHE_FILE = (DECK_DIR / "cache" / "video_durations.json").resolve()
+_DURATION_CACHE_LOCK = threading.Lock()
+_DURATION_CACHE: Optional[Dict[str, float]] = None
+_DURATION_CACHE_MAX = 4000
+
+
+def _duration_cache_key(full_path: Path, st: os.stat_result) -> str:
+    raw = f"{full_path}:{st.st_mtime_ns}:{st.st_size}".encode("utf-8", errors="ignore")
+    return hashlib.sha1(raw).hexdigest()[:20]
+
+
+def _load_duration_cache_unlocked() -> Dict[str, float]:
+    global _DURATION_CACHE
+    if _DURATION_CACHE is None:
+        raw = load_json(_DURATION_CACHE_FILE, {})
+        if isinstance(raw, dict):
+            _DURATION_CACHE = {
+                str(k): float(v) for k, v in raw.items() if isinstance(v, (int, float))
+            }
+        else:
+            _DURATION_CACHE = {}
+    return _DURATION_CACHE
+
+
+def _fast_probe_video_duration(target: Path) -> float:
+    if not shutil.which("ffprobe"):
+        return 0.0
+    try:
+        res = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-analyzeduration",
+                "0",
+                "-probesize",
+                "65536",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(target),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=2.5,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            val = float(res.stdout.strip())
+            return val if val > 0 else 0.0
+    except Exception:
+        pass
+    return 0.0
+
+
+def populate_video_durations(
+    pairs: List[Tuple[Path, os.stat_result, Dict[str, Any]]],
+    max_probe: int = 24,
+) -> None:
+    if not pairs:
+        return
+    to_probe: List[Tuple[str, Path, Dict[str, Any]]] = []
+    with _DURATION_CACHE_LOCK:
+        cache = _load_duration_cache_unlocked()
+        for full_path, st, entry in pairs:
+            if not entry.get("is_video"):
+                continue
+            key = _duration_cache_key(full_path, st)
+            if key in cache:
+                val = cache[key]
+                entry["duration"] = round(val, 1) if val > 0 else None
+            elif len(to_probe) < max_probe:
+                to_probe.append((key, full_path, entry))
+
+    if not to_probe:
+        return
+
+    deadline = time.monotonic() + 2.5
+    results: List[Tuple[str, float, Dict[str, Any]]] = []
+    with ThreadPoolExecutor(max_workers=min(4, len(to_probe))) as pool:
+        futs = [(key, entry, pool.submit(_fast_probe_video_duration, fp)) for key, fp, entry in to_probe]
+        for key, entry, fut in futs:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            try:
+                dur = float(fut.result(timeout=rem))
+                results.append((key, dur if dur > 0 else 0.0, entry))
+            except Exception:
+                continue
+
+    if not results:
+        return
+    with _DURATION_CACHE_LOCK:
+        cache = _load_duration_cache_unlocked()
+        for key, dur, entry in results:
+            cache[key] = dur
+            entry["duration"] = round(dur, 1) if dur > 0 else None
+        if len(cache) > _DURATION_CACHE_MAX:
+            overflow = len(cache) - _DURATION_CACHE_MAX
+            for old_k in list(cache.keys())[:overflow]:
+                cache.pop(old_k, None)
+        try:
+            _DURATION_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            save_json_atomic(_DURATION_CACHE_FILE, cache, mode=0o600)
+        except Exception:
+            pass
 _THUMB_MAX_CACHE_BYTES = 100 * 1024 * 1024  # 100 MB default
 _PREVIEW_PRESETS: Dict[str, Tuple[int, int, int, int]] = {
     # preset: (tile_w, tile_h, webp_quality, webp_compression_level)
@@ -318,6 +426,7 @@ def build_entry_dict(full_path: Path, name: str, st: os.stat_result, is_symlink:
         "is_video": is_video,
         "is_audio": is_audio,
         "is_archive": (not is_dir) and is_archive_name(name),
+        "duration": None,
         "protected": _is_protected_root(full_path),
     }
 
@@ -336,6 +445,7 @@ def list_directory(
         raise HTTPException(status_code=400, detail="O caminho informado não é uma pasta.")
 
     entries: List[Dict[str, Any]] = []
+    video_pairs: List[Tuple[Path, os.stat_result, Dict[str, Any]]] = []
     try:
         with os.scandir(target) as it:
             for item in it:
@@ -356,10 +466,14 @@ def list_directory(
                         is_dir = False
                 except OSError:
                     continue
-                entries.append(build_entry_dict(full_path, name, st, is_symlink, is_dir))
+                d = build_entry_dict(full_path, name, st, is_symlink, is_dir)
+                entries.append(d)
+                if d.get("is_video"):
+                    video_pairs.append((full_path, st, d))
     except PermissionError:
         raise HTTPException(status_code=403, detail="Sem permissão para listar esta pasta.")
 
+    populate_video_durations(video_pairs)
     entries.sort(key=lambda e: (0 if e["is_dir"] else 1, e["name"].lower()))
     enqueue_auto_cache_folder(target, cache_dir=THUMB_CACHE_DIR, file_mode=0o600)
     parent: Optional[str] = None
