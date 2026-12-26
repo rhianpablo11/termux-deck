@@ -2296,23 +2296,45 @@ export function SystemView({
                     Token
                   </button>
                 </div>
-                <div className="flex items-center gap-2">
-                  <code className="flex-1 truncate rounded-lg bg-black/40 px-2.5 py-1.5 font-mono text-[10px] text-zinc-300">
-                    {`python3 worker/termux_deck_worker.py --server ${window.location.origin} --token ${createdToken.token}`}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const cmd = `python3 worker/termux_deck_worker.py --server ${window.location.origin} --token ${createdToken.token}`;
-                      navigator.clipboard?.writeText(cmd);
-                      setCopiedKey('cmd');
-                      setTimeout(() => setCopiedKey(''), 1800);
-                    }}
-                    className="btn-secondary py-1.5 px-2.5 text-[11px]"
-                  >
-                    {copiedKey === 'cmd' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                    Comando
-                  </button>
+                <div className="space-y-1.5">
+                  <div className="text-[10px] text-zinc-400">Linux / WSL / macOS (1 comando):</div>
+                  <div className="flex items-center gap-2">
+                    <code className="flex-1 truncate rounded-lg bg-black/40 px-2.5 py-1.5 font-mono text-[10px] text-zinc-300">
+                      {`deck-worker configure --server ${window.location.origin} --token ${createdToken.token} && deck-worker start`}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cmd = `deck-worker configure --server ${window.location.origin} --token ${createdToken.token} && deck-worker start`;
+                        navigator.clipboard?.writeText(cmd);
+                        setCopiedKey('cmd-sh');
+                        setTimeout(() => setCopiedKey(''), 1800);
+                      }}
+                      className="btn-secondary py-1.5 px-2.5 text-[11px] shrink-0"
+                    >
+                      {copiedKey === 'cmd-sh' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                      WSL/Linux
+                    </button>
+                  </div>
+                  <div className="text-[10px] text-zinc-400 pt-0.5">Windows (PowerShell):</div>
+                  <div className="flex items-center gap-2">
+                    <code className="flex-1 truncate rounded-lg bg-black/40 px-2.5 py-1.5 font-mono text-[10px] text-zinc-300">
+                      {`.\\worker\\deck-worker.ps1 configure -Server ${window.location.origin} -Token ${createdToken.token}; .\\worker\\deck-worker.ps1 start`}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cmd = `.\\worker\\deck-worker.ps1 configure -Server ${window.location.origin} -Token ${createdToken.token}; .\\worker\\deck-worker.ps1 start`;
+                        navigator.clipboard?.writeText(cmd);
+                        setCopiedKey('cmd-ps');
+                        setTimeout(() => setCopiedKey(''), 1800);
+                      }}
+                      className="btn-secondary py-1.5 px-2.5 text-[11px] shrink-0"
+                    >
+                      {copiedKey === 'cmd-ps' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                      Windows
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -2374,10 +2396,19 @@ export function SystemView({
                       <div className="flex flex-wrap items-center gap-2">
                         <span
                           className={`h-2 w-2 rounded-full shrink-0 ${
-                            w.online ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-600'
+                            !w.online
+                              ? 'bg-zinc-600'
+                              : w.enabled === false
+                              ? 'bg-amber-400'
+                              : 'bg-emerald-400 animate-pulse'
                           }`}
                         />
                         <span className="font-semibold text-zinc-100 truncate">{w.name}</span>
+                        {w.online && w.enabled === false && (
+                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-200">
+                            pausado
+                          </span>
+                        )}
                         {w.busy && (
                           <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px] text-violet-200">
                             processando
@@ -2403,6 +2434,27 @@ export function SystemView({
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api
+                            .updateUpscaleWorker(w.id, { enabled: w.enabled === false })
+                            .catch(() => {});
+                          loadUpscaler(false);
+                        }}
+                        title={
+                          w.enabled === false
+                            ? 'Ativar recebimento de tarefas neste PC'
+                            : 'Pausar este PC (fica em standby com 0% CPU/GPU)'
+                        }
+                        className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                          w.enabled === false
+                            ? 'border-amber-500/35 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                            : 'border-emerald-500/35 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                        }`}
+                      >
+                        {w.enabled === false ? 'Pausado' : 'Ativo'}
+                      </button>
                       <label className="inline-flex items-center gap-1 text-[11px] text-zinc-300 cursor-pointer">
                         <input
                           type="checkbox"

@@ -158,12 +158,14 @@ Com **Pillow** (e opcionalmente o módulo de IA acima), você pode ampliar fotos
 
 Para vídeos pesados, você pode conectar qualquer computador (Windows, Linux, macOS ou WSL) como **motor auxiliar de upscaling** sem tirar seus arquivos finais do servidor:
 1. Em **Sistema → Configurações Avançadas → Workers Externos**, gere um token Bearer dedicado (`tdw_...`) com permissão mínima e controle de acesso ao **Cofre**.
-2. No PC, configure e inicie o cliente em `worker/` (ver [worker/README.md](worker/README.md)):
+2. No PC, configure e gerencie com o comando **`deck-worker`** (ver [worker/README.md](worker/README.md)):
    ```bash
-   # Linux / macOS / WSL
-   ./worker/setup-worker.sh
-   worker/.venv/bin/python worker/termux_deck_worker.py --server http://<IP-DO-SERVIDOR>:8000 --token tdw_SEU_TOKEN
+   # Linux / WSL / macOS
+   ./worker/deck-worker setup
+   deck-worker configure --server http://<IP-DO-SERVIDOR>:8000 --token tdw_SEU_TOKEN
+   deck-worker start      # liga em 2º plano (use 'toggle' ou 'stop' para desligar)
    ```
+   *(Você também pode pausar/reativar qualquer PC remotamente em 1 toque pelo botão **Ativo / Pausado** no painel.)*
 3. Ao enfileirar um vídeo, o modal exibe **estimativas lado a lado (`Servidor` vs `Worker PC`)** calibradas automaticamente pelo micro-benchmark do PC e permite escolher **Automático**, **Este servidor** ou **Worker PC**.
 4. **Zero-rastro local:** no Linux prioriza `/dev/shm` (RAM); ao concluir, cancelar ou pressionar `Ctrl+C`, realiza sobrescrita com zeros (sempre obrigatória no Cofre) e apaga a pasta temporária, sem jamais gravar logs ou nomes do Cofre no PC.
 

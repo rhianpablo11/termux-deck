@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+# Termux Deck — CLI para instalar, configurar e ligar/desligar o Worker PC (Linux / WSL / macOS)
+set -euo pipefail
+
+SELF_PATH="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || realpath "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
+WORKER_DIR="$(cd "$(dirname "$SELF_PATH")" && pwd)"
+VENV_DIR="$WORKER_DIR/.venv"
+VENV_PY="$VENV_DIR/bin/python"
+WORKER_PY="$WORKER_DIR/termux_deck_worker.py"
+STATE_DIR="$HOME/.termux-deck-worker"
+CFG_FILE="$STATE_DIR/config.json"
+PID_FILE="$STATE_DIR/worker.pid"
+LOG_FILE="/tmp/tdw-status-${USER:-worker}.log"
+BIN_LINK="$HOME/.local/bin/deck-worker"
+
+is_running() {
+  if [ -f "$PID_FILE" ]; then
+    local pid
+    pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+cmd_setup() {
+  echo "==> [1/3] Verificando FFmpeg..."
+  if ! command -v ffmpeg >/dev/null 2>&1; then
+    echo "Aviso: ffmpeg não encontrado. Instale com: sudo apt install -y ffmpeg (ou brew install ffmpeg)"
+  else
+    echo "    FFmpeg OK: $(ffmpeg -version 2>/dev/null | head -n 1)"
+  fi
+
+  echo "==> [2/3] Criando ambiente virtual Python em $VENV_DIR..."
+  mkdir -p "$STATE_DIR" "$HOME/.local/bin"
+  chmod 700 "$STATE_DIR"
+  python3 -m venv "$VENV_DIR"
+  "$VENV_DIR/bin/pip" install --upgrade pip >/dev/null
+
+  echo "==> [3/3] Instalando dependências de IA (ncnn, opencv-python-headless, numpy)..."
+  "$VENV_DIR/bin/pip" install -r "$WORKER_DIR/requirements.txt"
+
+  ln -sf "$WORKER_DIR/deck-worker" "$BIN_LINK"
+  chmod +x "$WORKER_DIR/deck-worker" "$WORKER_PY"
+
+  echo ""
+  echo "✔ Worker instalado e comando 'deck-worker' disponível!"
+  echo "  Próximos passos:"
+  echo "    1. No painel web → Sistema → Configurações Avançadas → Workers Externos → Gerar Token"
+  echo "    2. Configure: deck-worker configure"
+  echo "    3. Ligue:     deck-worker start"
+  echo "    4. Desligue:  deck-worker stop   (ou alterne com: deck-worker toggle)"
+}
+
+cmd_configure() {
+  local server="" token="" tile="" secure_wipe="false"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --server) server="${2:-}"; shift 2 ;;
+      --token) token="${2:-}"; shift 2 ;;
+      --tile) tile="${2:-}"; shift 2 ;;
+      --secure-wipe) secure_wipe="true"; shift ;;
+      *) echo "Opção desconhecida: $1" >&2; exit 1 ;;
+    esac
+  done
+
+  mkdir -p "$STATE_DIR"
+  chmod 700 "$STATE_DIR"
+
+  if [ -z "$server" ]; then
+    read -r -p "URL do Termux Deck (ex.: http://192.168.15.70:8000): " server
+  fi
+  if [ -z "$token" ]; then
+    read -r -s -p "Token do Worker (tdw_...): " token
+    echo ""
+  fi
+  if [ -z "$server" ] || [ -z "$token" ]; then
+    echo "Erro: URL e token são obrigatórios." >&2
+    exit 1
+  fi
+  if [ -z "$tile" ]; then
+    tile="200"
+  fi
+
+  python3 - "$CFG_FILE" "$server" "$token" "$tile" "$secure_wipe" <<'PY'
+import json, os, sys
+cfg_path, server, token, tile, secure = sys.argv[1:]
+data = {
+    "server": server.strip().rstrip("/"),
+    "token": token.strip(),
+    "tile": max(64, min(1024, int(tile))),
+    "secure_wipe": secure == "true",
+}
+with open(cfg_path, "w", encoding="utf-8") as fh:
+    json.dump(data, fh, indent=2)
+os.chmod(cfg_path, 0o600)
+PY
+  echo "✔ Configuração salva com permissão 600 em $CFG_FILE"
+  echo "  Agora execute: deck-worker start"
+}
+
+cmd_start() {
+  if [ ! -x "$VENV_PY" ]; then
+    echo "Ambiente virtual não encontrado. Rode: deck-worker setup" >&2
+    exit 1
+  fi
+  if [ ! -f "$CFG_FILE" ]; then
+    echo "Worker não configurado. Rode: deck-worker configure" >&2
+    exit 1
+  fi
+  if is_running; then
+    echo "Worker já está rodando (PID $(cat "$PID_FILE")). Use 'deck-worker status' ou 'deck-worker restart'."
+    exit 0
+  fi
+
+  : > "$LOG_FILE"
+  chmod 600 "$LOG_FILE"
+  nohup "$VENV_PY" "$WORKER_PY" >>"$LOG_FILE" 2>&1 </dev/null &
+  local pid=$!
+  echo "$pid" > "$PID_FILE"
+  sleep 1
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "✔ Worker iniciado em segundo plano (PID $pid)."
+    echo "  Use 'deck-worker status' ou 'deck-worker logs -f' para acompanhar."
+    echo "  Use 'deck-worker stop' para desligar sem deixar rastros."
+  else
+    echo "✖ Worker encerrou ao iniciar. Últimas linhas:" >&2
+    cat "$LOG_FILE" >&2 || true
+    rm -f "$PID_FILE"
+    exit 1
+  fi
+}
+
+cmd_stop() {
+  if ! is_running; then
+    rm -f "$PID_FILE" "$LOG_FILE"
+    echo "Worker já estava parado."
+    return 0
+  fi
+  local pid
+  pid="$(cat "$PID_FILE")"
+  echo "Parando worker (PID $pid) e limpando rastros temporários..."
+  kill -TERM "$pid" 2>/dev/null || true
+  for _ in $(seq 1 16); do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      break
+    fi
+    sleep 0.5
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -KILL "$pid" 2>/dev/null || true
+  fi
+  rm -f "$PID_FILE" "$LOG_FILE"
+  echo "✔ Worker desligado (sem rastros locais)."
+}
+
+cmd_status() {
+  if is_running; then
+    local pid rss server
+    pid="$(cat "$PID_FILE")"
+    rss="$(ps -o rss= -p "$pid" 2>/dev/null | awk '{printf "%.1f MB", $1/1024}' || echo "?")"
+    server="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("server",""))' "$CFG_FILE" 2>/dev/null || echo "?")"
+    echo "● Worker ATIVO — PID $pid · RAM $rss · Servidor: $server"
+    if [ -f "$LOG_FILE" ]; then
+      echo "--- últimas linhas ---"
+      tail -n 6 "$LOG_FILE" || true
+    fi
+  else
+    echo "○ Worker PARADO"
+    if [ -f "$CFG_FILE" ]; then
+      local server
+      server="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("server",""))' "$CFG_FILE" 2>/dev/null || echo "?")"
+      echo "  Configurado para: $server (use 'deck-worker start')"
+    else
+      echo "  Ainda não configurado (use 'deck-worker configure')"
+    fi
+  fi
+}
+
+cmd_logs() {
+  if [ ! -f "$LOG_FILE" ]; then
+    echo "Nenhum log ativo (worker parado ou sem saída ainda)."
+    exit 0
+  fi
+  if [ "${1:-}" = "-f" ]; then
+    tail -n 40 -f "$LOG_FILE"
+  else
+    tail -n 40 "$LOG_FILE"
+  fi
+}
+
+cmd_test() {
+  if [ ! -x "$VENV_PY" ]; then
+    echo "Ambiente virtual não encontrado. Rode: deck-worker setup" >&2
+    exit 1
+  fi
+  "$VENV_PY" "$WORKER_PY" --self-test
+}
+
+cmd_uninstall() {
+  cmd_stop
+  rm -f "$BIN_LINK"
+  rm -rf "$STATE_DIR" "$VENV_DIR"
+  echo "✔ Worker desinstalado (venv, config e symlink removidos)."
+}
+
+usage() {
+  cat <<'EOF'
+Uso: deck-worker <comando>
+
+Comandos:
+  setup       Instala venv, dependências de IA e o comando global 'deck-worker'
+  configure   Salva URL do servidor e token em ~/.termux-deck-worker/config.json (600)
+  start       Inicia o worker em segundo plano
+  stop        Encerra com limpeza segura (zero-rastro) e apaga log temporário
+  restart     Reinicia o worker
+  toggle      Alterna entre ligado e desligado (ON/OFF com 1 comando)
+  status      Mostra se está ativo, PID, RAM e últimas mensagens
+  logs [-f]   Mostra (ou acompanha com -f) a saída em tempo real
+  test        Detecta CPU/GPU/encoders e roda benchmark sem conectar ao servidor
+  uninstall   Remove venv, configuração e comando global
+EOF
+}
+
+case "${1:-status}" in
+  setup) shift; cmd_setup "$@" ;;
+  configure) shift; cmd_configure "$@" ;;
+  start) shift; cmd_start "$@" ;;
+  stop) shift; cmd_stop "$@" ;;
+  restart) cmd_stop; cmd_start ;;
+  toggle) if is_running; then cmd_stop; else cmd_start; fi ;;
+  status) cmd_status ;;
+  logs) shift; cmd_logs "$@" ;;
+  test) cmd_test ;;
+  uninstall) cmd_uninstall ;;
+  -h|--help|help) usage ;;
+  *) echo "Comando inválido: $1" >&2; usage; exit 1 ;;
+esac

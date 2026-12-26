@@ -185,9 +185,16 @@ export function UpscaleModal({
     return currentTargetEst?.profiles?.[profile] || null;
   }, [currentTargetEst, profile]);
 
+  const pausedOnlineWorkers = useMemo(() => {
+    const list = estimate?.online_workers || [];
+    const scoped = source === 'vault' ? list.filter((w) => w.allow_vault) : list;
+    return scoped.filter((w) => w.enabled === false);
+  }, [estimate?.online_workers, source]);
+
   const compatOnlineWorkers = useMemo(() => {
     const list = estimate?.online_workers || [];
-    return source === 'vault' ? list.filter((w) => w.allow_vault) : list;
+    const scoped = source === 'vault' ? list.filter((w) => w.allow_vault) : list;
+    return scoped.filter((w) => w.enabled !== false);
   }, [estimate?.online_workers, source]);
 
   const hasRemoteAi = useMemo(
@@ -538,10 +545,12 @@ export function UpscaleModal({
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <label className="text-xs text-zinc-400">Onde processar</label>
-            <span className={`inline-flex items-center gap-1 text-[10px] font-medium ${compatOnlineWorkers.length > 0 ? 'text-sky-300' : 'text-zinc-500'}`}>
-              <span className={`h-1.5 w-1.5 rounded-full ${compatOnlineWorkers.length > 0 ? 'bg-sky-400 animate-pulse' : 'bg-zinc-600'}`} />
+            <span className={`inline-flex items-center gap-1 text-[10px] font-medium ${compatOnlineWorkers.length > 0 ? 'text-sky-300' : pausedOnlineWorkers.length > 0 ? 'text-amber-300' : 'text-zinc-500'}`}>
+              <span className={`h-1.5 w-1.5 rounded-full ${compatOnlineWorkers.length > 0 ? 'bg-sky-400 animate-pulse' : pausedOnlineWorkers.length > 0 ? 'bg-amber-400' : 'bg-zinc-600'}`} />
               {compatOnlineWorkers.length > 0
                 ? `${compatOnlineWorkers.length} Worker PC online`
+                : pausedOnlineWorkers.length > 0
+                ? 'Worker PC pausado (ative em Sistema)'
                 : 'Apenas este servidor'}
             </span>
           </div>

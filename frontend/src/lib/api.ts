@@ -793,7 +793,7 @@ export const api = {
     }),
   updateUpscaleWorker: (
     workerId: string,
-    body: { name?: string; allow_vault?: boolean }
+    body: { name?: string; allow_vault?: boolean; enabled?: boolean }
   ) =>
     request<UpscaleWorkerItem>(
       `/api/upscaler/workers/${encodeURIComponent(workerId)}`,

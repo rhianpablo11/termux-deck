@@ -871,20 +871,39 @@ def _process_job(
         _ACTIVE_DIR = None
 
 
+def _load_worker_config() -> Dict[str, Any]:
+    cfg_path = Path.home() / ".termux-deck-worker" / "config.json"
+    if not cfg_path.is_file():
+        return {}
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
 def main() -> int:
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
 
+    saved_cfg = _load_worker_config()
+    default_server = os.environ.get("DECK_WORKER_SERVER") or str(saved_cfg.get("server") or "")
+    default_token = os.environ.get("DECK_WORKER_TOKEN") or str(saved_cfg.get("token") or "")
+    default_threads = int(saved_cfg.get("threads") or max(2, min(8, os.cpu_count() or 4)))
+    default_tile = int(saved_cfg.get("tile") or 200)
+    default_secure = bool(saved_cfg.get("secure_wipe", False))
+    default_model_dir = str(saved_cfg.get("model_dir") or (Path.home() / ".termux-deck-worker" / "models"))
+
     ap = argparse.ArgumentParser(description="Termux Deck — Worker Externo (PC / GPU Auxiliar)")
-    ap.add_argument("--server", default=os.environ.get("DECK_WORKER_SERVER", ""), help="URL do Termux Deck (ex.: http://192.168.15.70:8000)")
-    ap.add_argument("--token", default=os.environ.get("DECK_WORKER_TOKEN", ""), help="Token do worker (tdw_...)")
-    ap.add_argument("--threads", type=int, default=max(2, min(8, os.cpu_count() or 4)))
-    ap.add_argument("--tile", type=int, default=200, help="Tamanho do tile IA (200 recomendado para GPUs 2 GB)")
+    ap.add_argument("--server", default=default_server, help="URL do Termux Deck (ex.: http://192.168.15.70:8000)")
+    ap.add_argument("--token", default=default_token, help="Token do worker (tdw_...)")
+    ap.add_argument("--threads", type=int, default=default_threads)
+    ap.add_argument("--tile", type=int, default=default_tile, help="Tamanho do tile IA (200 recomendado para GPUs 2 GB)")
     ap.add_argument("--poll", type=float, default=3.0, help="Intervalo de verificação da fila (s)")
-    ap.add_argument("--secure-wipe", action="store_true", help="Sobrescreve arquivos temp com zeros em todos os jobs (sempre ativo no Cofre)")
+    ap.add_argument("--secure-wipe", action="store_true", default=default_secure, help="Sobrescreve arquivos temp com zeros em todos os jobs (sempre ativo no Cofre)")
     ap.add_argument("--skip-benchmark", action="store_true")
     ap.add_argument("--no-auto-download", action="store_true")
-    ap.add_argument("--model-dir", default=str(Path.home() / ".termux-deck-worker" / "models"))
+    ap.add_argument("--model-dir", default=default_model_dir)
     ap.add_argument("--once", action="store_true", help="Executa no máximo 1 job e encerra")
     ap.add_argument("--self-test", action="store_true", help="Testa hardware, codecs e IA sem conectar ao servidor")
     args = ap.parse_args()
@@ -938,17 +957,29 @@ def main() -> int:
 
     _log(f"Conectando ao Termux Deck em {args.server}...")
     last_hb = 0.0
+    remote_enabled = True
     try:
         while not _STOP_EVENT.is_set():
             now = time.monotonic()
             if now - last_hb >= 10.0:
                 last_hb = now
                 try:
-                    client.json_req("POST", "/api/upscaler/worker/heartbeat", hb_payload)
+                    hb_res = client.json_req("POST", "/api/upscaler/worker/heartbeat", hb_payload)
+                    new_enabled = bool(hb_res.get("enabled", True))
+                    if new_enabled != remote_enabled:
+                        remote_enabled = new_enabled
+                        if not remote_enabled:
+                            _log("Worker pausado pelo painel — em standby (0% CPU/GPU)...")
+                        else:
+                            _log("Worker reativado pelo painel — aguardando tarefas.")
                 except Exception as exc:
                     _log(f"Aviso heartbeat: {exc}")
                     time.sleep(min(10.0, args.poll * 2))
                     continue
+
+            if not remote_enabled:
+                _STOP_EVENT.wait(timeout=args.poll)
+                continue
 
             try:
                 res = client.json_req("POST", "/api/upscaler/worker/claim")

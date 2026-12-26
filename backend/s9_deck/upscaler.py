@@ -551,6 +551,7 @@ def _public_worker(w: Dict[str, Any]) -> Dict[str, Any]:
         "id": str(w["id"]),
         "name": str(w.get("name") or "Worker"),
         "allow_vault": bool(w.get("allow_vault", True)),
+        "enabled": bool(w.get("enabled", True)),
         "online": online,
         "busy": bool(w.get("busy_job_id")) if online else False,
         "created_at": float(w.get("created_at") or 0.0),
@@ -579,6 +580,7 @@ def create_worker(name: str, allow_vault: bool = True) -> Dict[str, Any]:
         "name": clean_name,
         "token_hash": _hash_worker_token(raw_token),
         "allow_vault": bool(allow_vault),
+        "enabled": True,
         "created_at": time.time(),
         "last_seen": 0.0,
         "hostname": "",
@@ -605,14 +607,23 @@ def list_workers() -> List[Dict[str, Any]]:
         return [_public_worker(w) for w in _load_workers_unlocked()]
 
 
-def list_online_workers(is_vault: Optional[bool] = None) -> List[Dict[str, Any]]:
+def list_online_workers(
+    is_vault: Optional[bool] = None, only_enabled: bool = True
+) -> List[Dict[str, Any]]:
     items = [w for w in list_workers() if w["online"]]
+    if only_enabled:
+        items = [w for w in items if w.get("enabled", True)]
     if is_vault is True:
         items = [w for w in items if w["allow_vault"]]
     return items
 
 
-def update_worker(worker_id: str, name: Optional[str] = None, allow_vault: Optional[bool] = None) -> Dict[str, Any]:
+def update_worker(
+    worker_id: str,
+    name: Optional[str] = None,
+    allow_vault: Optional[bool] = None,
+    enabled: Optional[bool] = None,
+) -> Dict[str, Any]:
     with _LOCK:
         for w in _load_workers_unlocked():
             if w.get("id") != worker_id:
@@ -624,6 +635,8 @@ def update_worker(worker_id: str, name: Optional[str] = None, allow_vault: Optio
                 w["name"] = clean
             if allow_vault is not None:
                 w["allow_vault"] = bool(allow_vault)
+            if enabled is not None:
+                w["enabled"] = bool(enabled)
             _save_workers_unlocked()
             return _public_worker(w)
     raise HTTPException(status_code=404, detail="Worker não encontrado.")
@@ -740,7 +753,8 @@ def worker_heartbeat(worker_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         )
         if was_offline or new_caps != prev_caps:
             _save_workers_unlocked()
-    return {"ok": True, "active_job_cancelled": cancel_active}
+        enabled_now = bool(w.get("enabled", True))
+    return {"ok": True, "enabled": enabled_now, "active_job_cancelled": cancel_active}
 
 
 def _best_online_worker(require_ai: bool = False, is_vault: bool = False) -> Optional[Dict[str, Any]]:
@@ -751,6 +765,8 @@ def _best_online_worker(require_ai: bool = False, is_vault: bool = False) -> Opt
         for w in _load_workers_unlocked():
             last_seen = float(w.get("last_seen") or 0.0)
             if last_seen <= 0 or (now - last_seen) > _WORKER_ONLINE_TTL:
+                continue
+            if not w.get("enabled", True):
                 continue
             if is_vault and not w.get("allow_vault", True):
                 continue
@@ -896,7 +912,7 @@ def estimate_video(source_path: Path, is_vault: bool = False) -> Dict[str, Any]:
     cfg = load_config()
     threads = int(cfg["threads"])
     ai_ok = ai_info()["available"]
-    online_workers = list_online_workers(is_vault=None)
+    online_workers = list_online_workers(is_vault=None, only_enabled=False)
     best_dsp_worker = _best_online_worker(require_ai=False, is_vault=is_vault)
     best_ai_worker = _best_online_worker(require_ai=True, is_vault=is_vault)
 
@@ -2466,6 +2482,8 @@ def worker_claim_job(worker: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         w_ref = next((item for item in _load_workers_unlocked() if item.get("id") == wid), None)
         if w_ref is None:
             raise HTTPException(status_code=401, detail="Worker revogado.")
+        if not w_ref.get("enabled", True):
+            return None
         allow_vault = bool(w_ref.get("allow_vault", True))
         has_ai = bool(w_ref.get("ai_available", False))
         for j in _load_jobs_unlocked():

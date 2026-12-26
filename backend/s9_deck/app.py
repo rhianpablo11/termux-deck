@@ -2014,7 +2014,9 @@ def api_upscaler_workers_update(
     body: UpscaleWorkerUpdate,
     _user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
 ) -> Dict[str, Any]:
-    return upscaler.update_worker(worker_id, name=body.name, allow_vault=body.allow_vault)
+    return upscaler.update_worker(
+        worker_id, name=body.name, allow_vault=body.allow_vault, enabled=body.enabled
+    )
 
 
 @app.delete("/api/upscaler/workers/{worker_id}")

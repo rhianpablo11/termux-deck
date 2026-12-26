@@ -472,6 +472,7 @@ class UpscaleWorkerCreate(BaseModel):
 class UpscaleWorkerUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=60)
     allow_vault: Optional[bool] = None
+    enabled: Optional[bool] = None
 
 
 class UpscaleWorkerHeartbeat(BaseModel):

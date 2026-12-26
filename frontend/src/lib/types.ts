@@ -457,6 +457,7 @@ export interface UpscaleWorkerItem {
   id: string;
   name: string;
   allow_vault: boolean;
+  enabled?: boolean;
   online: boolean;
   busy: boolean;
   created_at: number;
