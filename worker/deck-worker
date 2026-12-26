@@ -69,7 +69,7 @@ cmd_configure() {
   chmod 700 "$STATE_DIR"
 
   if [ -z "$server" ]; then
-    read -r -p "URL do Termux Deck (ex.: http://192.168.15.70:8000): " server
+    read -r -p "URL do Termux Deck (ex.: http://192.168.1.100:8000): " server
   fi
   if [ -z "$token" ]; then
     read -r -s -p "Token do Worker (tdw_...): " token

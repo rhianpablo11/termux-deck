@@ -1879,7 +1879,7 @@ export function FilesView({
 
       {/* Barra Flutuante de Ações em Lote */}
       {selectMode && (
-        <div className="fixed bottom-4 left-1/2 z-40 w-[calc(100%-1.5rem)] max-w-xl -translate-x-1/2 glass-card border-emerald-500/40 bg-[#0D111A]/95 px-3.5 py-2.5 shadow-2xl flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="fixed bottom-20 md:bottom-5 left-1/2 md:left-[calc(50%+7.5rem)] z-[45] w-[calc(100%-1.5rem)] max-w-xl -translate-x-1/2 glass-card border-emerald-500/40 backdrop-blur-2xl px-3.5 py-2.5 shadow-2xl flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2 min-w-0">
             <span className="font-semibold text-emerald-300 shrink-0">
               {selectedPaths.size} selecionado(s)

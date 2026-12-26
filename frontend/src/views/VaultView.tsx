@@ -2628,7 +2628,7 @@ export function VaultView({
 
       {/* Barra Flutuante de Ações em Lote no Cofre */}
       {selectMode && status?.unlocked && (
-        <div className="fixed bottom-4 left-1/2 z-40 w-[calc(100%-1.5rem)] max-w-2xl -translate-x-1/2 glass-card border-amber-500/40 bg-[#0D111A]/95 px-3.5 py-2.5 shadow-2xl flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="fixed bottom-20 md:bottom-5 left-1/2 md:left-[calc(50%+7.5rem)] z-[45] w-[calc(100%-1.5rem)] max-w-2xl -translate-x-1/2 glass-card border-amber-500/40 backdrop-blur-2xl px-3.5 py-2.5 shadow-2xl flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-semibold text-amber-200 shrink-0">
             {selectedKeys.size} selecionado(s)
           </span>

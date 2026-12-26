@@ -97,6 +97,11 @@ def load_secrets() -> Dict[str, str]:
     return {str(k): str(v) for k, v in data.items()}
 
 
+def save_secrets(secrets: Dict[str, str]) -> None:
+    clean = {str(k): str(v) for k, v in secrets.items()}
+    save_json_atomic(SECRETS_FILE, clean, mode=0o600)
+
+
 def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
     try:
         n = int(val)

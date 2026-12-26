@@ -891,4 +891,12 @@ export const api = {
       `/api/upscaler/workers/${encodeURIComponent(workerId)}`,
       { method: 'DELETE' }
     ),
+
+  // Servidor FTP (pyftpdlib)
+  getFtpConfig: () => request<import('./types').FtpConfig>('/api/system/ftp-config'),
+  updateFtpConfig: (body: import('./types').FtpConfigUpdate) =>
+    request<import('./types').FtpConfig>('/api/system/ftp-config', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
 };

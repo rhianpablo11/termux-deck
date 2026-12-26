@@ -833,3 +833,32 @@ export interface DuplicatesReport {
   vault_wasted_bytes: number;
   vault_groups: DuplicateGroup[];
 }
+
+export interface FtpConfig {
+  installed: boolean;
+  configured: boolean;
+  service_id: string | null;
+  service_name: string;
+  running: boolean;
+  status: ServiceStatus;
+  pid: number | null;
+  memory_mb: number;
+  port: number;
+  username: string;
+  directory: string;
+  write_enabled: boolean;
+  autostart: boolean;
+  has_password: boolean;
+  host: string;
+  url: string;
+}
+
+export interface FtpConfigUpdate {
+  port: number;
+  username: string;
+  password?: string;
+  directory: string;
+  write_enabled: boolean;
+  autostart: boolean;
+  enabled?: boolean | null;
+}

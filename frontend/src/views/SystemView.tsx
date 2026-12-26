@@ -10,6 +10,8 @@ import {
   Copy,
   CornerLeftUp,
   ExternalLink,
+  Eye,
+  EyeOff,
   Flame,
   FolderOpen,
   Gauge,
@@ -24,6 +26,7 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Server,
   Shield,
   SlidersHorizontal,
   Smartphone,
@@ -44,6 +47,7 @@ import type {
   AuthStatus,
   CachePrewarmStatus,
   FileBookmark,
+  FtpConfig,
   MediaCacheStats,
   MediaSettings,
   NavTab,
@@ -215,6 +219,134 @@ export function SystemView({
   const [speedStep, setSpeedStep] = useState('');
   const [speedResult, setSpeedResult] = useState<SpeedTestResult | null>(null);
   const [speedErr, setSpeedErr] = useState('');
+
+  // Configuração do Servidor FTP (pyftpdlib)
+  const [ftpCfg, setFtpCfg] = useState<FtpConfig | null>(null);
+  const [ftpPort, setFtpPort] = useState<string>('2121');
+  const [ftpUser, setFtpUser] = useState<string>('');
+  const [ftpPass, setFtpPass] = useState<string>('');
+  const [ftpShowPass, setFtpShowPass] = useState(false);
+  const [ftpDir, setFtpDir] = useState<string>('/');
+  const [ftpWrite, setFtpWrite] = useState(true);
+  const [ftpAutostart, setFtpAutostart] = useState(true);
+  const [ftpDirSuggestions, setFtpDirSuggestions] = useState<string[]>([]);
+  const [ftpDirFocus, setFtpDirFocus] = useState(false);
+  const [ftpSaving, setFtpSaving] = useState(false);
+  const [ftpToggling, setFtpToggling] = useState(false);
+  const [ftpMsg, setFtpMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const loadFtpConfig = useCallback(async (syncForm = true) => {
+    if (!canAdvanced) return;
+    try {
+      const cfg = await api.getFtpConfig();
+      setFtpCfg(cfg);
+      if (syncForm) {
+        setFtpPort(String(cfg.port));
+        setFtpUser(cfg.username);
+        setFtpDir(cfg.directory || '/');
+        setFtpWrite(cfg.write_enabled);
+        setFtpAutostart(cfg.autostart);
+        setFtpPass('');
+      }
+    } catch {
+      // ignore
+    }
+  }, [canAdvanced]);
+
+  useEffect(() => {
+    if (!canAdvanced || !showAdvanced) return;
+    loadFtpConfig(true);
+  }, [canAdvanced, showAdvanced, loadFtpConfig]);
+
+  useEffect(() => {
+    if (!canAdvanced || !ftpDirFocus || ftpDir.trim() === '/') {
+      setFtpDirSuggestions([]);
+      return;
+    }
+    const t = setTimeout(() => {
+      api
+        .suggestDirs(ftpDir, 8)
+        .then(setFtpDirSuggestions)
+        .catch(() => setFtpDirSuggestions([]));
+    }, 200);
+    return () => clearTimeout(t);
+  }, [canAdvanced, ftpDirFocus, ftpDir]);
+
+  const handleSaveFtp = async (e: FormEvent) => {
+    e.preventDefault();
+    setFtpMsg(null);
+    const portNum = Number(ftpPort);
+    if (!Number.isInteger(portNum) || portNum < 1024 || portNum > 65535) {
+      setFtpMsg({ type: 'err', text: 'A porta FTP deve estar entre 1024 e 65535.' });
+      return;
+    }
+    if (!ftpUser.trim()) {
+      setFtpMsg({ type: 'err', text: 'Informe o usuário do servidor FTP.' });
+      return;
+    }
+    if (ftpPass && ftpPass.length < 4) {
+      setFtpMsg({ type: 'err', text: 'A nova senha FTP deve ter pelo menos 4 caracteres.' });
+      return;
+    }
+    if (!ftpCfg?.has_password && !ftpPass) {
+      setFtpMsg({ type: 'err', text: 'Defina uma senha inicial para o servidor FTP.' });
+      return;
+    }
+    setFtpSaving(true);
+    try {
+      const updated = await api.updateFtpConfig({
+        port: portNum,
+        username: ftpUser.trim(),
+        password: ftpPass || undefined,
+        directory: ftpDir.trim() || '/',
+        write_enabled: ftpWrite,
+        autostart: ftpAutostart,
+      });
+      setFtpCfg(updated);
+      setFtpPort(String(updated.port));
+      setFtpUser(updated.username);
+      setFtpDir(updated.directory);
+      setFtpWrite(updated.write_enabled);
+      setFtpAutostart(updated.autostart);
+      setFtpPass('');
+      setFtpMsg({
+        type: 'ok',
+        text: updated.running
+          ? `Servidor FTP salvo e ativo em ${updated.url} (PID ${updated.pid ?? '—'}).`
+          : 'Configuração FTP salva com sucesso.',
+      });
+    } catch (err) {
+      setFtpMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao salvar configuração FTP.',
+      });
+    } finally {
+      setFtpSaving(false);
+    }
+  };
+
+  const handleToggleFtp = async () => {
+    if (!ftpCfg?.service_id) return;
+    setFtpToggling(true);
+    setFtpMsg(null);
+    try {
+      if (ftpCfg.running) {
+        await api.stopService(ftpCfg.service_id);
+        setFtpMsg({ type: 'ok', text: 'Servidor FTP parado.' });
+      } else {
+        await api.startService(ftpCfg.service_id);
+        setFtpMsg({ type: 'ok', text: `Servidor FTP iniciado em ${ftpCfg.url}.` });
+      }
+      await loadFtpConfig(false);
+    } catch (err) {
+      setFtpMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao alternar estado do FTP.',
+      });
+    } finally {
+      setFtpToggling(false);
+    }
+  };
 
   const loadBrowseDir = useCallback(async (target?: string) => {
     setBrowseLoading(true);
@@ -764,7 +896,7 @@ export function SystemView({
 
           <dl className="grid grid-cols-2 gap-3 text-xs">
             {[
-              ['Versão do Painel', `v${appVersion || telemetry?.app_version || '1.5.0'}`],
+              ['Versão do Painel', `v${appVersion || telemetry?.app_version || '1.6.0'}`],
               ['Modelo', telemetry?.device.model ?? '—'],
               [
                 'Android',
@@ -978,7 +1110,7 @@ export function SystemView({
             <div>
               <h3 className="text-sm font-semibold text-zinc-100">Ajuda, Tour & Manual</h3>
               <p className="text-xs text-zinc-400">
-                Reveja o tour de boas-vindas ou consulte o manual rápido de uso ({`v${appVersion || telemetry?.app_version || '1.5.0'}`}).
+                Reveja o tour de boas-vindas ou consulte o manual rápido de uso ({`v${appVersion || telemetry?.app_version || '1.6.0'}`}).
               </p>
             </div>
           </div>
@@ -2057,11 +2189,11 @@ export function SystemView({
                   </div>
                 )}
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
                 <select
                   value={wfTarget}
                   onChange={(e) => setWfTarget(e.target.value as UpscaleTarget)}
-                  className="input-dark py-1.5 text-xs w-32"
+                  className="input-dark py-1.5 text-xs w-full"
                 >
                   <option value="1080p">Full HD 1080p</option>
                   <option value="1440p">2K 1440p</option>
@@ -2070,7 +2202,7 @@ export function SystemView({
                 <select
                   value={wfProfile}
                   onChange={(e) => setWfProfile(e.target.value as UpscaleProfile)}
-                  className="input-dark py-1.5 text-xs w-40"
+                  className="input-dark py-1.5 text-xs w-full"
                 >
                   <option value="restore">Restauração SD</option>
                   <option value="fast">Rápido</option>
@@ -2083,7 +2215,7 @@ export function SystemView({
                 <select
                   value={wfCodec}
                   onChange={(e) => setWfCodec(e.target.value as UpscaleCodec)}
-                  className="input-dark py-1.5 text-xs w-32"
+                  className="input-dark py-1.5 text-xs w-full"
                 >
                   <option value="hevc">HEVC (~50% menor)</option>
                   <option value="h264">H.264 Universal</option>
@@ -2091,11 +2223,13 @@ export function SystemView({
                 <select
                   value={wfOutput}
                   onChange={(e) => setWfOutput(e.target.value as UpscaleOutputMode)}
-                  className="input-dark py-1.5 text-xs w-40"
+                  className="input-dark py-1.5 text-xs w-full"
                 >
                   <option value="alongside">Mesma pasta</option>
                   <option value="subfolder">Subpasta Upscaled/</option>
                 </select>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <label className="inline-flex items-center gap-1.5 text-zinc-300 cursor-pointer">
                   <input
                     type="checkbox"
@@ -2103,13 +2237,13 @@ export function SystemView({
                     onChange={(e) => setWfRecursive(e.target.checked)}
                     className="rounded border-white/20 bg-white/5 accent-emerald-500"
                   />
-                  Subpastas
+                  Incluir subpastas
                 </label>
                 <button
                   type="button"
                   disabled={upscaleSaving || !wfPath.trim()}
                   onClick={handleAddWatchFolder}
-                  className="btn-secondary py-1.5 px-3 text-xs ml-auto"
+                  className="btn-secondary py-1.5 px-3 text-xs"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   Adicionar
@@ -2487,6 +2621,253 @@ export function SystemView({
             )}
           </div>
         </div>
+      )}
+
+      {/* Servidor FTP (pyftpdlib) */}
+      {canAdvanced && (
+        <form onSubmit={handleSaveFtp} className="glass-card p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-500/15 border border-sky-500/25">
+                <Server className="h-4 w-4 text-sky-400" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-semibold text-zinc-100">
+                    Servidor FTP (pyftpdlib)
+                  </h3>
+                  {!ftpCfg ? (
+                    <span className="rounded-full bg-zinc-500/20 px-2 py-0.5 text-[10px] text-zinc-400">
+                      Carregando...
+                    </span>
+                  ) : !ftpCfg.installed ? (
+                    <span className="rounded-full bg-amber-500/20 border border-amber-500/30 px-2 py-0.5 text-[10px] text-amber-200">
+                      pyftpdlib não instalado
+                    </span>
+                  ) : ftpCfg.running ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      Rodando · PID {ftpCfg.pid ?? '—'} · :{ftpCfg.port}
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-zinc-500/20 px-2 py-0.5 text-[10px] text-zinc-400">
+                      Parado
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Configure porta, usuário, senha (armazenada em <code className="font-mono text-zinc-300">secrets.json</code> · <code className="font-mono text-zinc-300">chmod 600</code>) e pasta raiz do servidor FTP.
+                </p>
+              </div>
+            </div>
+            {ftpCfg?.configured && ftpCfg.service_id && (
+              <button
+                type="button"
+                disabled={ftpToggling || !ftpCfg.installed}
+                onClick={handleToggleFtp}
+                className={`py-1.5 px-3 text-xs shrink-0 self-start sm:self-auto ${
+                  ftpCfg.running ? 'btn-danger' : 'btn-secondary border-emerald-500/35 text-emerald-300'
+                }`}
+              >
+                {ftpToggling ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : ftpCfg.running ? (
+                  <Square className="h-3.5 w-3.5" />
+                ) : (
+                  <Play className="h-3.5 w-3.5" />
+                )}
+                {ftpCfg.running ? 'Parar' : 'Ligar'}
+              </button>
+            )}
+          </div>
+
+          {ftpCfg && !ftpCfg.installed && (
+            <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+              Para ativar o servidor FTP, execute no Termux:{' '}
+              <code className="font-mono text-amber-100">pip install pyftpdlib</code>
+            </div>
+          )}
+
+          {ftpCfg?.configured && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 px-3.5 py-2 text-xs">
+              <div className="min-w-0 flex flex-wrap items-center gap-2 font-mono text-[11px] text-zinc-300">
+                <span className="text-sky-300 truncate">{ftpCfg.url}</span>
+                <span className="text-zinc-500">·</span>
+                <span className="text-zinc-400">usuário: <span className="text-zinc-200">{ftpCfg.username}</span></span>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyText(ftpCfg.url)}
+                className="btn-secondary py-1 px-2 text-[11px] shrink-0"
+              >
+                {copiedIp === ftpCfg.url ? (
+                  <Check className="h-3 w-3 text-emerald-400" />
+                ) : (
+                  <Copy className="h-3 w-3" />
+                )}
+                Copiar URL
+              </button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <label className="space-y-1">
+              <span className="text-zinc-400">Porta (1024–65535)</span>
+              <input
+                type="number"
+                min={1024}
+                max={65535}
+                required
+                className="input-dark font-mono"
+                value={ftpPort}
+                onChange={(e) => setFtpPort(e.target.value)}
+              />
+            </label>
+
+            <label className="space-y-1">
+              <span className="text-zinc-400">Usuário</span>
+              <input
+                type="text"
+                required
+                autoComplete="off"
+                className="input-dark font-mono"
+                placeholder="ex.: termux"
+                value={ftpUser}
+                onChange={(e) => setFtpUser(e.target.value)}
+              />
+            </label>
+
+            <label className="space-y-1">
+              <span className="flex flex-wrap items-center justify-between gap-1 text-zinc-400">
+                <span>Senha FTP</span>
+                <span className="rounded bg-emerald-500/10 border border-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] text-emerald-300">
+                  {ftpCfg?.has_password ? 'salva em secrets.json (600)' : 'não definida'}
+                </span>
+              </span>
+              <div className="relative">
+                <input
+                  type={ftpShowPass ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  className="input-dark pr-9 font-mono"
+                  placeholder={
+                    ftpCfg?.has_password
+                      ? '•••••••• (vazio mantém a atual)'
+                      : 'Mínimo 4 caracteres'
+                  }
+                  value={ftpPass}
+                  onChange={(e) => setFtpPass(e.target.value)}
+                />
+                <button
+                  type="button"
+                  onClick={() => setFtpShowPass((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200"
+                  title={ftpShowPass ? 'Ocultar senha' : 'Mostrar senha'}
+                >
+                  {ftpShowPass ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+            </label>
+
+            <div className="space-y-1">
+              <span className="text-zinc-400">Diretório raiz (-d)</span>
+              <div className="relative">
+                <input
+                  type="text"
+                  required
+                  className="input-dark font-mono"
+                  placeholder="/"
+                  value={ftpDir}
+                  onFocus={() => setFtpDirFocus(true)}
+                  onBlur={() => setTimeout(() => setFtpDirFocus(false), 180)}
+                  onChange={(e) => setFtpDir(e.target.value)}
+                />
+                {ftpDirFocus && ftpDirSuggestions.length > 0 && (
+                  <div className="absolute left-0 right-0 z-20 mt-1 max-h-40 overflow-y-auto rounded-xl border border-white/[0.1] bg-[#0B0E15]/95 p-1 shadow-xl">
+                    {ftpDirSuggestions.map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onMouseDown={(ev) => {
+                          ev.preventDefault();
+                          setFtpDir(d);
+                          setFtpDirFocus(false);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left font-mono text-[11px] text-zinc-200 hover:bg-sky-500/15"
+                      >
+                        <FolderOpen className="h-3 w-3 shrink-0 text-amber-400" />
+                        <span className="truncate">{d}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1 pt-0.5">
+                {[
+                  ['Raiz /', '/'],
+                  ['Home ~', '~'],
+                  ['Downloads', '~/Downloads'],
+                  ['Mídia', '~/Downloads/media'],
+                ].map(([lbl, p]) => (
+                  <button
+                    key={lbl}
+                    type="button"
+                    onClick={() => setFtpDir(p)}
+                    className="rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[10px] text-zinc-300 hover:bg-white/[0.09]"
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 text-xs text-zinc-200">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={ftpWrite}
+                onChange={(e) => setFtpWrite(e.target.checked)}
+                className="rounded border-white/20 bg-white/5 accent-sky-500"
+              />
+              <span>Permitir escrita / upload (<code className="font-mono text-zinc-300">-w</code>)</span>
+            </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={ftpAutostart}
+                onChange={(e) => setFtpAutostart(e.target.checked)}
+                className="rounded border-white/20 bg-white/5 accent-emerald-500"
+              />
+              <span>Iniciar automaticamente com o Deck</span>
+            </label>
+          </div>
+
+          {ftpMsg && (
+            <div
+              className={`rounded-xl border px-3 py-2 text-xs ${
+                ftpMsg.type === 'ok'
+                  ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                  : 'bg-red-500/10 border-red-500/25 text-red-300'
+              }`}
+            >
+              {ftpMsg.text}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span className="text-[11px] text-zinc-500">
+              Se estiver ativo, o servidor FTP é reiniciado automaticamente ao salvar.
+            </span>
+            <button
+              type="submit"
+              disabled={ftpSaving || (ftpCfg !== null && !ftpCfg.installed)}
+              className="btn-primary py-1.5 px-3.5 text-xs"
+            >
+              {ftpSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+              {ftpSaving ? 'Aplicando...' : 'Salvar e Aplicar'}
+            </button>
+          </div>
+        </form>
       )}
 
       {/* Usuários & Permissões (somente Admin) */}

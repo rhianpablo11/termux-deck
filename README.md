@@ -1,26 +1,28 @@
 # Termux Deck
 
+[![Version](https://img.shields.io/badge/Release-v1.6.0-10B981)](https://github.com)
 ![Platform](https://img.shields.io/badge/Android-8%2B-3DDC84?logo=android&logoColor=white)
 ![Termux](https://img.shields.io/badge/Termux-F--Droid-000000)
 ![Backend](https://img.shields.io/badge/FastAPI-Python%203.10%2B-009688?logo=fastapi&logoColor=white)
 ![Frontend](https://img.shields.io/badge/React%20%2B%20TypeScript-Vite-61DAFB?logo=react&logoColor=black)
 ![Security](https://img.shields.io/badge/Vault-AES--256--GCM-F59E0B)
-![AI Module](https://img.shields.io/badge/IA%20Upscaler-NCNN%20Vulkan%20(Opcional)-8B5CF6)
+![AI Upscaler](https://img.shields.io/badge/IA%20Multimodelo-NCNN%20Vulkan-8B5CF6)
+![PC Worker](https://img.shields.io/badge/PC%20Worker-Zero--Rastro-0EA5E9)
 
-Transforme qualquer smartphone ou tablet **Android com Termux** em um **servidor doméstico completo, rápido e privado**, com painel estilo **Portainer** acessível na rede local (**LAN**) ou de qualquer lugar via **Tailscale**.
+Transforme qualquer smartphone ou tablet **Android com Termux** em um **servidor doméstico completo, rápido e privado** — com painel estilo **Portainer**, player de vídeo próprio, Cofre criptografado, upscaling por IA multimodelo, gerenciador de armazenamento e acesso seguro via **LAN** ou **Tailscale**.
 
-Leve (~50 MB de RAM em repouso), resiliente (auto-recuperação via `runsv`), com tema **Claro / Escuro / Sistema**, **6 cores de destaque**, **controle multi-usuário** e instalador automático de 1 comando.
+Leve (~50–60 MB de RAM em repouso), resiliente (auto-recuperação via `runsv`), com tema **Claro / Escuro / Sistema**, **6 cores de destaque**, **controle multi-usuário** e instalador automático de 1 comando.
 
 ---
 
-## Destaques
+## Por que Termux Deck?
 
-- **Leve e eficiente:** o painel consome ~50 MB de RAM em idle; serviços pesados (como Jellyfin) e ferramentas de mídia rodam **sob demanda**.
-- **Detecção real de serviços:** monitora processos do sistema (`/proc` + portas TCP), exibe PID/RAM reais, auto-start controlado e protege o `sshd` contra parada acidental.
-- **Player próprio + Legendas + Upscaling:** reprodução fluida com prévia na barra de tempo, legendas sincronizadas (locais, embutidas e OpenSubtitles) e **upscaling em segundo plano (`HD → 1080p / 2K / 4K`)** com prévia comparativa **Antes vs Depois** (zoom, pinça, tela cheia e cortina deslizável).
-- **Cofre Seguro em dois níveis:** **Espaço Isolado (Opção A)** instantâneo e **AES-256-GCM (Opção B)** em blocos de 256 KB cifrando nome e conteúdo — com sessão **isolada por dispositivo/navegador**.
-- **Módulo de IA opcional:** super-resolução neural `2×` via **NCNN + Vulkan GPU** (Adreno, Mali, Xclipse ou fallback CPU NEON) instalada à parte via `scripts/install-ai-upscaler.sh`, mantendo a instalação base enxuta.
-- **Pronto para vários dispositivos:** instalador idempotente (`install.sh`) que detecta automaticamente hardware, RAM, IP de LAN/Tailscale e supervisiona o painel com `runsv`.
+- **Ultra-leve e sob demanda:** o painel consome ~55 MB de RAM em repouso; serviços pesados (como Jellyfin) e processamento de IA rodam apenas quando solicitados.
+- **Gerenciamento real de serviços:** inspeciona `/proc` e portas TCP em tempo real (PID e RAM reais), protege o `sshd` contra parada acidental, descobre serviços pela porta e inclui **configurador completo de servidor FTP (`pyftpdlib`)** com credenciais isoladas (`chmod 600`).
+- **Player próprio + A→B + Legendas:** streaming `HTTP 206` fluido com **duração de vídeo em cache**, prévia na linha do tempo, legendas sincronizadas (locais, embutidas e OpenSubtitles), zoom/pinça livre e **marcador discreto A→B** para gerar um vídeo mesclado com apenas um trecho aprimorado por IA.
+- **IA fotorrealista multimodelo + PC Worker zero-rastro:** escolhe automaticamente o melhor modelo neural conforme o hardware e tipo de mídia (vídeos no celular, vídeos no PC ou fotos de alta fidelidade), com suporte a **descarregar vídeos e imagens para um PC/GPU auxiliar** sem deixar rastros locais.
+- **Cofre Seguro em dois níveis + modo furtivo:** **Opção A** (Espaço Isolado instantâneo) e **Opção B** (**AES-256-GCM** cifrando nome e conteúdo), com sessão **exclusiva por dispositivo/navegador**, **auto-trava a partir de 1 minuto** e invisibilidade total quando trancado (inclusive no Gerenciador de Armazenamento, Duplicados, Downloads e Torrents).
+- **100% agnóstico de dispositivo:** o `install.sh` detecta arquitetura, RAM e IPs de LAN/Tailscale automaticamente em qualquer Android com Termux.
 
 ---
 
@@ -28,80 +30,115 @@ Leve (~50 MB de RAM em repouso), resiliente (auto-recuperação via `runsv`), co
 
 | Aba | O que faz |
 |---|---|
-| **Dashboard** | Telemetria em tempo real (CPU/load, RAM, armazenamento, bateria, temperatura, uptime), **alerta rápido quando o Cofre está destrancado** (com botão **Trancar agora**) e cartões dos serviços com botão direto **Abrir**. |
-| **Serviços** | Gerenciamento real de processos, `Start`/`Stop`/`Restart`, `Auto-start`, proteção do SSH, descoberta automática por porta e cadastro/edição de novos serviços pela interface. |
-| **Cinema** | Controle sob demanda do **Jellyfin** (via `proot-distro` Debian) para economizar RAM quando não estiver assistindo, com ajuste automático de heap `.NET` conforme a memória do aparelho. |
-| **Downloader** | Download via `yt-dlp` + `ffmpeg` + scraper para páginas com `iframe`/JWPlayer (HLS/DASH, JS empacotado `p,a,c,k,e,d`, validação `Range`), seletor de pasta, **destino direto no Cofre com desbloqueio inline** e **automação Opção A → B (AES-256)** ao concluir. |
-| **Torrents** | Interface integrada ao **Transmission** via JSON-RPC (magnets, URLs, upload `.torrent`), controle de velocidade/fila, **download direto no Cofre Opção A** com **automação para AES-256**, privacidade total (torrents do Cofre ficam 100% ocultos quando trancado) e endurecimento opcional da porta `9091`. |
-| **Arquivos** | Explorador web com **Lista/Grade**, upload/download, editor de texto, **extração segura de `.zip`, `.rar`, `.7z` e `.tar.*`** (protegida contra Zip Slip, symlinks e bombas), miniaturas rápidas (`Pillow` + EXIF), prévias animadas WebP, breadcrumbs copiáveis, **player próprio (`DeckVideoPlayer`)** com tela cheia, zoom/pinça + pan, `Fit/Fill`, **Realce HD+** (GPU cliente), **legendas (`CC`)** com ajuste de offset/tamanho e busca **OpenSubtitles**, **Modo Compatível** ao vivo (`ffmpeg`) e **Upscaling HD+ / 4K** com prévia comparativa. |
-| **Cofre Seguro** | Dois níveis com senha própria e auto-trava: **Opção A** (Espaço Isolado com Lista/Grade, extração segura, legendas, miniaturas privadas e upscaling em 2º plano) e **Opção B** (`AES-256-GCM` cifrando nome e conteúdo em disco, sem cache). Permite mover/copiar entre **A ↔ B** e **Servidor ↔ Cofre**. |
-| **Ferramentas (WASM)** | Suporte self-hosted via `serve-webapp.py` (com headers COOP/COEP e baixo uso de RAM) para apps estáticos como **VERT**, **BentoPDF** e **Squoosh**. |
-| **Terminal** | Terminal interativo PTY via WebSocket (`xterm.js`) com barra de teclas rápidas para uso no celular. |
-| **Logs** | Streaming em tempo real via SSE dos logs individuais de cada serviço. |
-| **Sistema** | Versão do painel, hardware/rede, **Aparência (Sistema / Claro / Escuro)** + **6 temas de cor**, **Tour Guiado & Manual de Uso**, **Teste de Velocidade da Rede**, **Minha Conta** e **Configurações Avançadas** (permissionada via `advanced_settings`): Cache LRU, pré-geração em lote, legendas automáticas, **Upscaling Automático (Watch Folders + proteção térmica)** e gestão multi-usuário. |
+| **Dashboard** | Telemetria em tempo real (CPU/load, RAM, disco, bateria, temperatura, uptime), alerta discreto quando o Cofre está destrancado (com botão **Trancar agora**) e cartões dos serviços com botão direto **Abrir**. |
+| **Serviços** | Controle real de processos (`Start`/`Stop`/`Restart`/`Auto-start`), proteção do `sshd`, descoberta automática por porta e cadastro/edição pela UI. |
+| **Cinema** | Controle sob demanda do **Jellyfin** via `proot-distro` (Debian) para economizar RAM quando não estiver assistindo, com ajuste automático do heap `.NET`. |
+| **Downloader** | `yt-dlp` + `ffmpeg` + scraper para `iframe`/JWPlayer (HLS/DASH, JS `p,a,c,k,e,d`, validação `Range`), escolha de pasta, destino direto no **Cofre** (desbloqueio inline) e automação **Opção A → B (AES-256)**. |
+| **Torrents** | Integração nativa com **Transmission** (JSON-RPC), magnets/URLs/upload `.torrent`, download direto no Cofre com automação **A → B**, privacidade total enquanto trancado e endurecimento opcional da porta `9091`. |
+| **Arquivos** | Lista/Grade com **duração de vídeos em cache**, **ações em lote** (mover/apagar múltiplos itens), upload/download, editor de texto, extração segura (`.zip`, `.rar`, `.7z`, `.tar.*`), **Metadados de Mídia** (`ffprobe` + EXIF/GPS), **Gerenciador de Armazenamento** e **Localizador de Duplicados exatos (`SHA-256`)**, miniaturas (`Pillow`), prévias WebP, **Player próprio (`DeckVideoPlayer`)** com marcador **A→B mesclado**, legendas (`CC` + OpenSubtitles), **Modo Compatível** e **Upscaling HD+ / 4K**. |
+| **Cofre Seguro** | Dois níveis com senha própria e auto-trava (**1 min** até **2 h**): **Opção A** (instantânea, Lista/Grade, seleção em lote, metadados, legendas, extração segura, upscaling de vídeos/imagens) e **Opção B** (**AES-256-GCM**, sem cache em disco). Mover/criptografar/descriptografar em lote entre **A ↔ B** e **Servidor ↔ Cofre**. |
+| **Ferramentas (WASM)** | Servidor estático leve (`serve-webapp.py` com COOP/COEP) para apps client-side como **VERT**, **BentoPDF** e **Squoosh**. |
+| **Terminal** | Shell interativo PTY via WebSocket (`xterm.js`) com barra de teclas rápidas para uso no celular. |
+| **Logs** | Streaming em tempo real via SSE dos logs individuais e rotacionados de cada serviço. |
+| **Sistema** | Versão do painel, hardware/rede, **Aparência (Sistema / Claro / Escuro + 6 cores de destaque)**, **Tour Guiado & Manual**, **Teste de Velocidade da Rede**, **Minha Conta** e **Configurações Avançadas** (`advanced_settings`): **Servidor FTP (`pyftpdlib`)**, Cache LRU, pré-geração em lote, legendas automáticas, **Upscaling Automático (Watch Folders + proteção térmica)**, **Workers Externos (PC)** e gestão multi-usuário. |
 
 ---
 
-## Arquitetura & Como Funciona
+## Arquitetura
 
-```text
-  Navegador (PC ou Celular — LAN / Tailscale)
-                       │
-                       ▼  HTTP / Range 206 / SSE / WebSocket
-     ┌───────────────────────────────────────────────────┐
-     │     Termux Deck  —  FastAPI + Uvicorn (:8000)     │
-     │         Supervisionado por runsv (auto-restart)   │
-     └────┬──────────┬──────────┬──────────┬─────────────┘
-          │          │          │          │
-          ▼          ▼          ▼          ▼
-     Serviços    Arquivos &   Cofre      Downloads &
-   (/proc + TCP)   Mídia     (A & B)      Cinema
-    • sshd       • Pillow    • Opção A   • Transmission
-    • ftp        • WebP LRU    Isolada   • yt-dlp + Scraper
-    • custom     • ffmpeg    • Opção B   • Jellyfin (proot)
-                 • Upscaler   AES-256    • WASM Apps
-                 • IA (opc.)
+```mermaid
+flowchart TB
+    Clients["Navegador Web (PC / Mobile — LAN ou Tailscale)"]
+    subgraph Android["Servidor Android (Termux + runsv)"]
+        Deck["Termux Deck (FastAPI + Uvicorn :8000)"]
+        Svc["Gerenciador de Serviços (/proc + TCP: sshd, ftp, transmission)"]
+        Files["Arquivos & Mídia (HTTP 206, Pillow, WebP LRU, ffprobe, SHA-256)"]
+        Vault["Cofre Seguro (Opção A Isolada + Opção B AES-256-GCM)"]
+        Up["Upscaler Engine (FFmpeg DSP + NCNN/Vulkan IA + A→B Merge)"]
+        Cinema["Cinema & Tools (Jellyfin proot-distro + WASM Apps)"]
+    end
+    Worker["Worker Externo Opcional (Windows / Linux / WSL / macOS — Zero-Rastro)"]
+
+    Clients <-->|"HTTP / Range / SSE / WS"| Deck
+    Deck --> Svc
+    Deck --> Files
+    Deck --> Vault
+    Deck --> Up
+    Deck --> Cinema
+    Worker <-->|"Bearer Token (tdw_...) / RAM Temp"| Up
 ```
 
-### Por baixo dos panos
-- **Streaming fluido (`SmartGZip` + `HTTP 206`):** JSON/HTML/JS são comprimidos com GZip, enquanto vídeos/áudios/prévias pulam compressão e usam buffer de `512 KB` para *seek* instantâneo.
-- **Cache inteligente LRU:** miniaturas e prévias animadas respeitam limite configurável (`20–500 MB`), sobrescrevendo automaticamente os itens menos usados. Semáforos isolam o processamento (máx. 1 prévia pesada por vez) para evitar picos de RAM/OOM.
-- **Upscaling seguro (DSP + IA modular):**
-  - Os perfis DSP (**Restauração SD**, **Rápido**, **Cinema HD+**, **Nitidez Máx**) usam `ffmpeg` (`deblock`, `hqdn3d`, `Lanczos`/`Spline`, `FidelityFX CAS`) com `HEVC`/`H.264`, **limite inteligente de bitrate (`maxrate`)** proporcional ao original (evitando arquivos gigantes), prioridade baixa (`nice 15`) e **proteção térmica da bateria**.
-  - A **prévia comparativa Antes vs Depois** roda **assincronamente** com barra de progresso, cria espelho H.264 sem perda visual para prévias HEVC (compatibilidade total em navegadores), **fica salva por 2 horas** (acessível de qualquer dispositivo autenticado) e inclui **zoom/pinça `1×–6×`**, **tela cheia**, **cortina deslizável**, **botão "Segurar: Original"** e sincronia quadro a quadro.
-  - Tarefas do **Cofre Opção A** continuam processando mesmo após trancar o Cofre, permanecendo ocultas até o próximo desbloqueio.
-- **Legendas sincronizadas:** detecta sidecars (`.srt`/`.vtt`/`.ass`/`.ssa`) e faixas embutidas (`.mkv` via `ffprobe`), converte para `WebVTT` com detecção automática de codificação (`UTF-8`/`cp1252`/`latin-1`), aplica offset ao vivo e busca no OpenSubtitles salvando `.srt` ao lado do vídeo (compatível com o player e o Jellyfin).
+### Destaques de engenharia
+- **Streaming fluido (`SmartGZip` + `HTTP 206`):** respostas de texto/JSON/JS são comprimidas; vídeos, áudios e prévias pulam compressão e usam buffer de `512 KB` para *seek* instantâneo.
+- **Durações e miniaturas em cache:** metadados rápidos (`ffprobe`) ficam indexados por `SHA-1` (`video_durations.json`) para exibir duração de vídeos na grade e lista sem reprocessar; cache LRU configurável (`20–500 MB`) com semáforo anti-OOM.
+- **Gerenciador de Armazenamento furtivo:** calcula espaço por categoria, maiores pastas e maiores arquivos. Quando o **Cofre** está **trancado**, seu espaço fica mascarado como `Cache / Sistema`; quando **destrancado na sessão atual**, o detalhamento (**Opção A**, **Opção B** e categorias) é exibido de forma exclusiva para essa sessão.
+- **Localizador de Duplicados em 3 estágios:** agrupa por tamanho exato → hash parcial (64 KB iniciais + finais) → **`SHA-256` completo**, sugerindo automaticamente qual cópia manter e permitindo limpeza em lote.
+- **Metadados de mídia completos:** exibe codecs, perfil, FPS, bitrate, pixel format, rotação, trilhas de áudio/legendas e dados EXIF/câmera/GPS (para imagens).
+
+---
+
+## Upscaling por IA Multimodelo & Worker PC
+
+O Termux Deck combina perfis DSP otimizados via `ffmpeg` (**Restauração SD**, **Rápido**, **Cinema HD+**, **Nitidez Máx**) com **super-resolução neural `NCNN` + `Vulkan GPU`** (com fallback CPU) e seleção automática de modelo:
+
+| Modelo | Nome na UI | Melhor uso |
+|---|---|---|
+| `4xLSDIRCompactC3` | **Realista Leve** | Vídeos e séries direto no celular Android (rápido e natural) |
+| `RealESRGAN_General_x4_v3` | **Realista Padrão** | Vídeos/séries no PC Worker e fotos no celular (equilíbrio ideal de nitidez e textura real) |
+| `high-fidelity-4x` | **Máximo Detalhe** | Fotos e imagens (especialmente no PC Worker) |
+| `realesr-animevideov3-x2` | **Anime / Rápido** | Animes, desenhos e conteúdo 2D com traços limpos |
+
+### Prévia Antes vs Depois & Trecho A→B mesclado
+- **Prévia comparativa configurável:** escolha **posição inicial** e **duração do trecho**; a prévia roda em segundo plano, fica salva por **2 horas** (acessível de qualquer dispositivo), oferece **cortina deslizável**, **lado a lado**, **zoom/pinça `1×–6×`**, tela cheia real e botão **Salvar como vídeo** (com áudio original).
+- **Marcador discreto A→B no player:** desativado por padrão (ative em `⋯` → *Mostrar marcador A→B* dentro do player) para marcar um trecho específico enquanto assiste e gerar um **novo vídeo completo mesclado** (`[antes] + [trecho A→B com IA/DSP] + [depois]`) com áudio contínuo.
+
+### Worker Externo (PC / GPU Auxiliar — Zero-Rastro)
+Descarregue upscaling pesado de **vídeos e imagens** para qualquer PC (Windows, Linux, macOS ou WSL) mantendo os arquivos finais exclusivamente no servidor:
+1. Em **Sistema → Configurações Avançadas → Workers Externos**, gere um token Bearer (`tdw_...`) e defina se o PC tem permissão para processar itens do Cofre.
+2. No PC (ver [worker/README.md](worker/README.md)):
+   ```bash
+   # Linux / WSL / macOS
+   ./worker/deck-worker setup
+   deck-worker configure --server http://<IP-DO-SERVIDOR>:8000 --token tdw_SEU_TOKEN
+   deck-worker start      # 2º plano ('toggle' / 'stop' / 'logs -f' / 'test')
+   ```
+   ```powershell
+   # Windows (PowerShell — ideal para notebooks com GPU dedicada + QuickSync)
+   .\worker\deck-worker.ps1 setup
+   .\worker\deck-worker.ps1 configure -Server http://<IP-DO-SERVIDOR>:8000 -Token tdw_SEU_TOKEN
+   .\worker\deck-worker.ps1 start
+   ```
+3. Você pode pausar/reativar cada worker em 1 toque direto pelo celular (**Ativo / Pausado**).
+4. **Zero-rastro local:** no Linux/WSL prioriza `/dev/shm` (RAM); ao concluir, cancelar ou encerrar, sobrescreve arquivos temporários com zeros (obrigatório no Cofre) e apaga pastas e logs efêmeros — sem nunca expor nomes reais do Cofre.
 
 ---
 
 ## Segurança & Privacidade
 
-- **Autenticação robusta:** senhas com hash `PBKDF2`, sessões em cookie `HttpOnly` + `SameSite=Lax`, *rate limiting* contra força bruta e invalidação imediata de sessões antigas (`token_version`) ao trocar a senha.
-- **Controle de acesso (RBAC):** permissões por usuário para cada aba, escopo de arquivos (`full` / `media` / `custom`) e permissão dedicada `advanced_settings`.
-- **Cofre Seguro por dispositivo:** a chave **AES-256-GCM** fica **somente em RAM**, vinculada à sessão individual de cada navegador/dispositivo (destrancar no celular não destranca no PC), e é limpa na auto-trava, logout ou troca de senha.
-- **Cofre discreto:** enquanto trancado (ou para contas sem permissão), itens, downloads, torrents, tarefas e prévias do Cofre ficam **100% ocultos** e protegidos com `403`/`423`. Ao trancar, o cache de prévias do Cofre é apagado automaticamente.
-- **Endurecimento de plataforma:**
-  - Extração de compactados com bloqueio de **Zip Slip**, symlinks/arquivos especiais e limite contra *zip bombs*;
-  - Allowlist estrita de hosts no download de legendas (anti-SSRF);
-  - Validação de `Origin` no WebSocket do Terminal (anti-CSWSH);
-  - Bloqueio de diretórios internos sensíveis (`~/.s9-deck`, `auth.json`, `secrets.json`) no explorador e no upscaler;
-  - Headers HTTP `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: same-origin` e `Cache-Control: private, no-store` no Cofre.
+- **Autenticação forte:** senhas com hash `PBKDF2`, sessão em cookie `HttpOnly` + `SameSite=Lax`, *rate limiting* contra força bruta e revogação imediata de sessões (`token_version`) ao trocar a senha.
+- **RBAC granular:** permissões por aba, escopo de arquivos (`full` / `media` / `custom`) e permissão dedicada `advanced_settings`.
+- **Cofre por dispositivo:** a chave **AES-256-GCM** fica apenas em RAM, isolada por sessão/navegador (destrancar no celular não destranca no PC). Auto-trava configurável (**1 min** a **2 h**) com limpeza imediata da interface e bloqueio com `403`/`423` no backend.
+- **Segredos isolados (`chmod 600`):** credenciais do FTP e do Transmission ficam exclusivamente em `~/.s9-deck/secrets.json` (referenciadas como `${FTP_PASSWORD}`), nunca expostas na API ou no frontend.
+- **Proteções ativas:**
+  - Bloqueio de **Zip Slip**, symlinks/arquivos especiais e *zip bombs* na extração de arquivos;
+  - Allowlist anti-SSRF no download de legendas;
+  - Verificação de `Origin` no WebSocket do Terminal (anti-CSWSH);
+  - Bloqueio de diretórios internos sensíveis (`~/.s9-deck`, `auth.json`, `secrets.json`) no explorador e upscaler;
+  - Headers `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: same-origin` e `Cache-Control: private, no-store` no Cofre.
 
 ---
 
 ## Pré-requisitos
 
-- Qualquer smartphone ou tablet **Android 8+** com **Termux** instalado pelo **[F-Droid](https://f-droid.org/packages/com.termux/)** *(não use a versão desatualizada da Play Store)*.
+- Qualquer smartphone ou tablet **Android 8+** com **Termux** instalado pelo **[F-Droid](https://f-droid.org/packages/com.termux/)** *(não use a versão da Play Store)*.
 - Recomendado (opcional):
-  - **Termux:API** (F-Droid) — leitura extra de bateria/sensores e `termux-wake-lock`.
+  - **Termux:API** (F-Droid) — leitura de bateria/temperatura e `termux-wake-lock`.
   - **Termux:Boot** (F-Droid) — inicialização automática ao ligar o aparelho.
-  - **Tailscale** — acesso remoto criptografado fora de casa sem abrir portas no roteador.
+  - **Tailscale** — acesso remoto criptografado fora da rede local sem abrir portas no roteador.
 
 ---
 
 ## Instalação rápida no Termux
-
-Dentro do **Termux**:
 
 ```bash
 pkg update -y && pkg install -y git
@@ -110,85 +147,64 @@ cd termux-deck
 bash install.sh
 ```
 
-O instalador é interativo, idempotente (nunca sobrescreve suas configurações ou Cofre já existentes) e instala automaticamente `python-cryptography`, `python-pillow`, `7zip` e `unrar`.
+O instalador é interativo, idempotente (preserva dados e Cofre já existentes) e instala automaticamente `python-cryptography`, `python-pillow`, `7zip` e `unrar`.
 
-### Instalação automática por flags
+### Instalação não-interativa por flags
 
 ```bash
-# Instalação padrão sem perguntas (Downloader + Transmission + auto-start)
+# Padrão (Downloader + Transmission + auto-start)
 bash install.sh -y
 
-# Com Jellyfin (Debian via proot-distro), FTP e módulo opcional de IA Neural 2×
+# Completo (Jellyfin via proot-distro + FTP + módulo opcional de IA Neural)
 bash install.sh -y --with-jellyfin --with-ftp --with-ai-upscaler
 
-# Em outra porta e forçando rebuild do frontend
+# Porta customizada + rebuild do frontend
 bash install.sh -y --port 8080 --rebuild
 ```
 
 | Flag | Descrição |
 |---|---|
-| `-y`, `--non-interactive` | Executa sem prompts usando padrões seguros |
+| `-y`, `--non-interactive` | Executa sem perguntas usando padrões seguros |
 | `--port <PORTA>` | Porta web do painel (padrão: `8000`) |
-| `--with-jellyfin` | Instala `proot-distro` + Debian + Jellyfin com limite de RAM automático |
+| `--with-jellyfin` | Instala `proot-distro` + Debian + Jellyfin com limite automático de RAM |
 | `--with-transmission` | Instala e cadastra o `transmission-daemon` |
-| `--with-ftp` | Instala `pyftpdlib` na porta `2121` com usuário atual e senha aleatória em `secrets.json` |
-| `--with-ai-upscaler` | Instala o módulo opcional de **IA Neural 2×** (`vulkan-loader-android` + `libncnn` + modelo Real-ESRGAN leve) |
+| `--with-ftp` | Instala `pyftpdlib` na porta `2121` (configurável pela UI em Sistema) |
+| `--with-ai-upscaler` | Instala módulo opcional de IA Neural (`vulkan-loader-android` + `libncnn` + modelo leve) |
 | `--no-downloader` | Não instala `yt-dlp` nem `ffmpeg` |
-| `--no-boot` | Não modifica `~/.bashrc` nem `~/.termux/boot/start-services.sh` |
+| `--no-boot` | Não altera `~/.bashrc` nem `~/.termux/boot/start-services.sh` |
 | `--rebuild` | Recompila `frontend/dist/` mesmo se já existir |
 
-### Módulo Opcional: IA Neural 2× (Vulkan GPU)
-
-Para manter a instalação base leve e compatível com qualquer aparelho, o upscaling neural (`Real-ESRGAN` via `ncnn`) é um **módulo independente**. Você pode instalá-lo a qualquer momento sem reinstalar o painel:
+### Módulo opcional de IA Neural (a qualquer momento)
 
 ```bash
 bash scripts/install-ai-upscaler.sh
 deck-restart
 ```
 
-O script verifica que o `ffmpeg` não será removido, baixa o modelo leve `realesr-animevideov3-x2` (~1.2 MB) e detecta automaticamente a GPU Vulkan do aparelho (Adreno, Mali, Xclipse) — com fallback para CPU NEON.
-
-### Ampliação de Imagens (IA Neural + DSP)
-
-Com **Pillow** (e opcionalmente o módulo de IA acima), você pode ampliar fotos **2× ou 4×** diretamente em **Arquivos** ou no **Cofre (Opção A)** — pelo botão de varinha na lista/grade ou dentro do visualizador:
-- **Modos:** **IA Neural** (`Real-ESRGAN` em subprocesso dedicado para não reter VRAM/RAM no painel), **Foto HD+** (denoise bilateral + Lanczos + Unsharp) e **Rápido** (Lanczos + nitidez).
-- **Comparador Antes/Depois** com cortina deslizável, lado a lado, zoom/pinça `1×–6×` e botão **Segurar: Original** — reaproveitando a prévia instantaneamente ao salvar a cópia.
-
-### Worker Externo (PC / GPU Auxiliar — Zero-Rastro)
-
-Para vídeos pesados, você pode conectar qualquer computador (Windows, Linux, macOS ou WSL) como **motor auxiliar de upscaling** sem tirar seus arquivos finais do servidor:
-1. Em **Sistema → Configurações Avançadas → Workers Externos**, gere um token Bearer dedicado (`tdw_...`) com permissão mínima e controle de acesso ao **Cofre**.
-2. No PC, configure e gerencie com o comando **`deck-worker`** (ver [worker/README.md](worker/README.md)):
-   ```bash
-   # Linux / WSL / macOS
-   ./worker/deck-worker setup
-   deck-worker configure --server http://<IP-DO-SERVIDOR>:8000 --token tdw_SEU_TOKEN
-   deck-worker start      # liga em 2º plano (use 'toggle' ou 'stop' para desligar)
-   ```
-   *(Você também pode pausar/reativar qualquer PC remotamente em 1 toque pelo botão **Ativo / Pausado** no painel.)*
-3. Ao enfileirar um vídeo, o modal exibe **estimativas lado a lado (`Servidor` vs `Worker PC`)** calibradas automaticamente pelo micro-benchmark do PC e permite escolher **Automático**, **Este servidor** ou **Worker PC**.
-4. **Zero-rastro local:** no Linux prioriza `/dev/shm` (RAM); ao concluir, cancelar ou pressionar `Ctrl+C`, realiza sobrescrita com zeros (sempre obrigatória no Cofre) e apaga a pasta temporária, sem jamais gravar logs ou nomes do Cofre no PC.
-
 ---
 
 ## Primeiro acesso & comandos CLI
 
-1. Abra o endereço exibido ao final da instalação (ex.: `http://<IP-DO-CELULAR>:8000`).
-2. Crie a conta de **administrador**.
-3. **Comandos rápidos no terminal do Termux (ou via SSH):**
-   ```bash
-   deck-status                         # status do runsv, /api/health, RAM e portas
-   deck-restart                        # reinicia o painel com segurança
-   deck-passwd                         # altera a senha do admin
-   deck-passwd --user maria --create   # cria usuário padrão
-   deck-passwd --user joao --create --admin
-   ```
+1. Abra o endereço exibido ao concluir (ex.: `http://<IP-DO-CELULAR>:8000`).
+2. Crie a conta de **administrador** na tela inicial.
+3. Comandos disponíveis no Termux / SSH:
+
+```bash
+deck-status                         # status runsv, /api/health, RAM e portas
+deck-restart                        # reinicia o painel com segurança
+deck-passwd                         # altera a senha do admin
+deck-passwd --user maria --create   # cria usuário padrão
+deck-passwd --user joao --create --admin
+```
 
 ---
 
-## Supervisão e auto-recuperação (`runsv`)
+## Configuração do Servidor FTP pela Interface
 
-Quando `termux-services` (`runsvdir`) está ativo, o painel é registrado em `$PREFIX/var/service/s9-deck` e reiniciado **automaticamente em ~1 segundo** caso o processo seja encerrado por pressão de memória do Android.
+Com `pyftpdlib` instalado (via `--with-ftp` ou `pip install pyftpdlib`), acesse **Sistema → Configurações Avançadas → Servidor FTP (pyftpdlib)** para:
+- Alterar **porta**, **usuário**, **senha** (gravada em `secrets.json` com `chmod 600` e nunca retornada na API) e **diretório raiz (`-d`)** com autocomplete;
+- Ativar/desativar permissão de **escrita (`-w`)** e **auto-start** com o painel;
+- **Ligar / Parar** ou **Salvar e Aplicar** com reinício automático e URL `ftp://` copiável (compatível com clientes como PocketMount, WinSCP, FileZilla e gerenciadores Android).
 
 ---
 
@@ -198,11 +214,11 @@ Quando `termux-services` (`runsvdir`) está ativo, o painel é registrado em `$P
 # Requisito no PC: Node.js 18+, rsync e alias SSH configurado
 ./deploy.sh meu-android
 
-# Ou usando variável de ambiente
-S9_SSH_HOST=meu-android ./deploy.sh
+# Ou via variável de ambiente
+DECK_SSH_HOST=meu-android ./deploy.sh
 ```
 
-O `deploy.sh` compila `frontend/dist`, sincroniza `backend/` e `frontend/dist/` via `rsync`, instala `python-pillow`, `7zip` e `unrar` se ausentes, configura `runsv`, reinicia o painel e valida `/api/health`.
+O `deploy.sh` compila `frontend/dist`, sincroniza via `rsync`, garante pacotes nativos (`python-cryptography`, `python-pillow`, `7zip`, `unrar`), configura `runsv`, reinicia o painel e valida `/api/health`.
 
 ---
 
@@ -211,8 +227,10 @@ O `deploy.sh` compila `frontend/dist`, sincroniza `backend/` e `frontend/dist/` 
 ```text
 .
 ├── backend/
-│   ├── s9_deck/                 # API FastAPI (auth, vault, files, archives, subtitles, upscaler, ai_upscale_worker, downloader, torrents, terminal, logs, telemetry)
-│   ├── requirements.txt         # Dependências Python
+│   ├── s9_deck/                 # API FastAPI (auth, vault, files, storage_tools, archives,
+│   │                            # subtitles, upscaler, ai_models, image_upscaler, downloader,
+│   │                            # torrents, terminal, log_manager, process_manager, telemetry)
+│   ├── requirements.txt         # Dependências Python (compatível com Python 3.10–3.14)
 │   ├── deck-restart             # CLI de reinício seguro
 │   ├── deck-status              # CLI de diagnóstico
 │   ├── s9-deck-passwd           # CLI de contas (alias: deck-passwd)
@@ -221,13 +239,21 @@ O `deploy.sh` compila `frontend/dist`, sincroniza `backend/` e `frontend/dist/` 
 │   └── start-jellyfin.sh        # Wrapper proot-distro para Jellyfin sob demanda
 ├── frontend/
 │   ├── src/
-│   │   ├── components/          # DeckVideoPlayer, UpscaleModal, UpscalePreviewCompare, VideoHoverThumb, LoginScreen, WelcomeGuideModal, Modals
+│   │   ├── components/          # DeckVideoPlayer, UpscaleModal, UpscalePreviewCompare,
+│   │   │                        # ImageUpscaleModal, StorageManagerModal, MediaMetadataModal,
+│   │   │                        # VideoHoverThumb, LoginScreen, WelcomeGuideModal, LogDrawer
 │   │   ├── lib/                 # api.ts, types.ts, format.ts, theme.ts
-│   │   └── views/               # Dashboard, Services, Cinema, Downloader, Torrents, Files, Vault, Terminal, Logs, System
+│   │   └── views/               # Dashboard, Services, Cinema, Downloader, Torrents,
+│   │                            # Files, Vault, Terminal, Logs, System
 │   └── index.html               # Bootstrap anti-FOUC do tema
+├── worker/                      # Worker Externo PC (Linux/WSL/macOS/Windows — Zero-Rastro)
+│   ├── termux_deck_worker.py    # Engine de IA + FFmpeg com limpeza segura
+│   ├── deck-worker              # CLI POSIX (setup/configure/start/stop/toggle/status/logs/test)
+│   ├── deck-worker.ps1          # CLI PowerShell para Windows
+│   └── README.md                # Guia detalhado do Worker
 ├── scripts/
-│   └── install-ai-upscaler.sh   # Módulo opcional de IA Neural 2× (NCNN/Vulkan)
-├── deploy.sh                    # Build local + deploy via rsync/SSH + setup runsv
+│   └── install-ai-upscaler.sh   # Módulo opcional de IA Neural (NCNN/Vulkan)
+├── deploy.sh                    # Build local + rsync/SSH + runsv
 ├── install.sh                   # Instalador universal para rodar direto no Termux
 └── README.md
 ```
@@ -240,8 +266,12 @@ O `deploy.sh` compila `frontend/dist`, sincroniza `backend/` e `frontend/dist/` 
 - **Painel não responde:** execute `deck-status` e, se necessário, `deck-restart`.
 - **Vídeos `.mkv`/HEVC/AC3 sem som no navegador:** use o botão **Compatível** no player (remux/transcode ao vivo via `ffmpeg`) ou assista pelo **Jellyfin** na aba **Cinema**.
 - **Python 3.14 no Termux:** `backend/requirements.txt` já mantém compatibilidade completa (`fastapi==0.115.12` + `pydantic<2`), e pacotes nativos (`python-cryptography`, `python-pillow`, `libncnn`) são instalados via `pkg`.
-- **Backup de dados:** todas as configurações, logs e arquivos do Cofre ficam isolados em `~/.s9-deck/` (customizável via `S9_DECK_DIR`), fora do repositório Git.
+- **Backup de dados:** todas as configurações, logs, caches e arquivos do Cofre ficam isolados em `~/.s9-deck/` (customizável via `S9_DECK_DIR`), fora do repositório Git.
 
 ---
 
-> **Nota de compatibilidade:** por compatibilidade com instalações existentes, o diretório padrão `~/.s9-deck`, o pacote interno `s9_deck`, o formato criptografado `S9VT1` e o comando legado `s9-deck-passwd` permanecem suportados (além dos aliases `deck-passwd`, `deck-status` e `deck-restart`).
+> **Nota de compatibilidade:** para manter retrocompatibilidade com instalações existentes, o diretório padrão `~/.s9-deck`, o pacote interno `s9_deck`, o formato criptografado `S9VT1` e o comando legado `s9-deck-passwd` continuam suportados (além dos aliases `deck-passwd`, `deck-status` e `deck-restart`).
+
+## Licença
+
+Consulte o repositório para informações de licença e contribuições.

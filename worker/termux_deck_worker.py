@@ -1590,7 +1590,7 @@ def main() -> int:
     default_model_dir = str(saved_cfg.get("model_dir") or (Path.home() / ".termux-deck-worker" / "models"))
 
     ap = argparse.ArgumentParser(description="Termux Deck — Worker Externo (PC / GPU Auxiliar)")
-    ap.add_argument("--server", default=default_server, help="URL do Termux Deck (ex.: http://192.168.15.70:8000)")
+    ap.add_argument("--server", default=default_server, help="URL do Termux Deck (ex.: http://192.168.1.100:8000)")
     ap.add_argument("--token", default=default_token, help="Token do worker (tdw_...)")
     ap.add_argument("--threads", type=int, default=default_threads)
     ap.add_argument("--tile", type=int, default=default_tile, help="Tamanho do tile IA (200 recomendado para GPUs 2 GB)")

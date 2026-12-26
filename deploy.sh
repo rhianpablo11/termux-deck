@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REMOTE_HOST="${1:-${S9_SSH_HOST:-s9}}"
+REMOTE_HOST="${1:-${DECK_SSH_HOST:-${S9_SSH_HOST:-s9}}}"
 REMOTE_DECK_DIR="~/.s9-deck"
 
 echo "==> [1/5] Compilando frontend (React + TypeScript)..."
@@ -37,10 +37,10 @@ ln -sf "$HOME/.s9-deck/bin/deck-status" "$PREFIX/bin/deck-status"
 ln -sf "$HOME/.s9-deck/bin/deck-status" "$PREFIX/bin/s9-deck-status"
 '
 
-echo "==> [4/5] Verificando dependências Python no S9..."
+echo "==> [4/5] Verificando dependências Python em $REMOTE_HOST..."
 ssh -o BatchMode=yes "$REMOTE_HOST" '
 if ! python -c "import fastapi, uvicorn, psutil, websockets, yt_dlp, pyftpdlib, cryptography" >/dev/null 2>&1; then
-  echo "Instalando dependências Python no S9..."
+  echo "Instalando dependências Python no dispositivo remoto..."
   command -v pkg >/dev/null 2>&1 && pkg install -y python-cryptography || true
   python -m pip install --only-binary=:all: "fastapi==0.115.12" "pydantic<2" uvicorn websockets yt-dlp
   python -m pip install pyftpdlib
@@ -57,7 +57,7 @@ if ! command -v unrar >/dev/null 2>&1 || (! command -v 7zz >/dev/null 2>&1 && ! 
 fi
 '
 
-echo "==> [5/5] Configurando supervisão (runsv), reiniciando S9 Deck e validando health check..."
+echo "==> [5/5] Configurando supervisão (runsv), reiniciando Termux Deck e validando health check..."
 ssh -o BatchMode=yes "$REMOTE_HOST" '
 if command -v sv >/dev/null 2>&1 && [ -d "$PREFIX/var/service" ] && pgrep -f "[/]runsvdir" >/dev/null 2>&1; then
   SV_DIR="$PREFIX/var/service/s9-deck"

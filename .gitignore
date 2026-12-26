@@ -21,8 +21,28 @@ secrets.json
 auth.json
 downloads.json
 services.json
+upscale_*.json
+media_settings.json
+video_durations.json
 vault/
 *.s9enc
+*.db
+*.sqlite
+*.key
+*.pem
+
+# Local media & AI model weights (never commit!)
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.webm
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.bin
+*.param
 
 # Backups, logs & OS junk
 *.bak

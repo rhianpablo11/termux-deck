@@ -553,3 +553,39 @@ class UpscaleWorkerProgress(BaseModel):
 class UpscaleWorkerFail(BaseModel):
     error: str = Field(default="", max_length=500)
     cancelled: bool = Field(default=False)
+
+
+class FtpConfigUpdate(BaseModel):
+    port: int = Field(..., ge=1024, le=65535)
+    username: str = Field(..., min_length=1, max_length=64)
+    password: Optional[str] = Field(default=None, max_length=128)
+    directory: str = Field(default="/", min_length=1, max_length=512)
+    write_enabled: bool = Field(default=True)
+    autostart: bool = Field(default=True)
+    enabled: Optional[bool] = Field(default=None)
+
+    @validator("username")
+    def validate_ftp_username(cls, v: str) -> str:
+        val = (v or "").strip()
+        if not val:
+            raise ValueError("Informe um usuário FTP válido.")
+        if any(c.isspace() or c in (":", "/", "\\", "\x00") or ord(c) < 32 for c in val):
+            raise ValueError("Usuário FTP não pode conter espaços, '/', ':', '\\' ou caracteres de controle.")
+        return val
+
+    @validator("password")
+    def validate_ftp_password(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or v == "":
+            return None
+        if any(c in ("\x00", "\n", "\r") for c in v):
+            raise ValueError("Senha FTP contém caracteres inválidos.")
+        if len(v) < 4:
+            raise ValueError("Senha FTP deve ter pelo menos 4 caracteres.")
+        return v
+
+    @validator("directory")
+    def validate_ftp_directory(cls, v: str) -> str:
+        val = (v or "").strip()
+        if not val or "\x00" in val or "\n" in val or "\r" in val:
+            raise ValueError("Diretório FTP inválido.")
+        return val

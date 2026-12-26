@@ -1,4 +1,5 @@
 import datetime
+import importlib.util
 import os
 import re
 import shutil
@@ -22,6 +23,7 @@ from .config import (
     load_services,
     resolve_command,
     sanitize_command,
+    save_secrets,
     save_services,
 )
 from .log_manager import append_log_line, get_log_path, read_tail, rotate_log_if_needed
@@ -732,6 +734,273 @@ class ProcessManager:
             self._starting_since.pop(service_id, None)
             self._last_errors.pop(service_id, None)
             return {"deleted": True, "id": service_id}
+
+    @staticmethod
+    def _find_ftp_service(services: List[Dict[str, Any]]) -> Tuple[int, Optional[Dict[str, Any]]]:
+        for idx, svc in enumerate(services):
+            svc_id = str(svc.get("id") or "")
+            if svc_id in ("ftp-pocketmount", "ftp"):
+                return idx, svc
+        for idx, svc in enumerate(services):
+            pattern = str(svc.get("match_pattern") or "").lower()
+            cmd_str = " ".join(str(x) for x in (svc.get("command") or [])).lower()
+            if "pyftpdlib" in pattern or "pyftpdlib" in cmd_str:
+                return idx, svc
+        return -1, None
+
+    @staticmethod
+    def _parse_pyftpdlib_cmd(command: List[str], fallback_port: Optional[int] = None) -> Dict[str, Any]:
+        port = int(fallback_port) if fallback_port else 2121
+        username = os.environ.get("USER") or "termux"
+        directory = "/"
+        write_enabled = False
+        secret_key = "FTP_PASSWORD"
+        has_password_flag = False
+        has_literal_password = False
+
+        i = 0
+        n = len(command)
+        while i < n:
+            tok = str(command[i])
+            if tok in ("-w", "--write"):
+                write_enabled = True
+            elif tok in ("-p", "--port") and i + 1 < n:
+                i += 1
+                try:
+                    p = int(command[i])
+                    if 1 <= p <= 65535:
+                        port = p
+                except ValueError:
+                    pass
+            elif tok.startswith("--port="):
+                try:
+                    p = int(tok.split("=", 1)[1])
+                    if 1 <= p <= 65535:
+                        port = p
+                except ValueError:
+                    pass
+            elif tok in ("-u", "--user") and i + 1 < n:
+                i += 1
+                username = str(command[i])
+            elif tok.startswith("--user="):
+                username = tok.split("=", 1)[1]
+            elif tok in ("-d", "--directory") and i + 1 < n:
+                i += 1
+                directory = str(command[i])
+            elif tok.startswith("--directory="):
+                directory = tok.split("=", 1)[1]
+            elif tok in ("-P", "--password") and i + 1 < n:
+                i += 1
+                val = str(command[i])
+                has_password_flag = True
+                m = re.fullmatch(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", val)
+                if m:
+                    secret_key = m.group(1)
+                elif val:
+                    has_literal_password = True
+            elif tok.startswith("--password="):
+                val = tok.split("=", 1)[1]
+                has_password_flag = True
+                m = re.fullmatch(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", val)
+                if m:
+                    secret_key = m.group(1)
+                elif val:
+                    has_literal_password = True
+            i += 1
+
+        return {
+            "port": port,
+            "username": username,
+            "directory": directory or "/",
+            "write_enabled": write_enabled,
+            "secret_key": secret_key,
+            "has_password_flag": has_password_flag,
+            "has_literal_password": has_literal_password,
+        }
+
+    def get_ftp_config(self, request_host: str = "localhost") -> Dict[str, Any]:
+        installed = importlib.util.find_spec("pyftpdlib") is not None
+        services = load_services()
+        secrets = load_secrets()
+        host = self.extract_hostname(request_host)
+        _idx, svc = self._find_ftp_service(services)
+
+        if svc is None:
+            return {
+                "installed": installed,
+                "configured": False,
+                "service_id": None,
+                "service_name": "FTP (pyftpdlib)",
+                "running": False,
+                "status": "stopped",
+                "pid": None,
+                "memory_mb": 0.0,
+                "port": 2121,
+                "username": os.environ.get("USER") or "termux",
+                "directory": "/",
+                "write_enabled": True,
+                "autostart": True,
+                "has_password": bool(secrets.get("FTP_PASSWORD")),
+                "host": host,
+                "url": f"ftp://{host}:2121/",
+            }
+
+        svc_id = str(svc.get("id"))
+        parsed = self._parse_pyftpdlib_cmd(svc.get("command") or [], svc.get("port"))
+        runtime = self.get_service_runtime(svc_id, request_host)
+        secret_key = parsed["secret_key"]
+        has_password = bool(secrets.get(secret_key)) or bool(parsed["has_literal_password"])
+        port = int(parsed["port"])
+        return {
+            "installed": installed,
+            "configured": True,
+            "service_id": svc_id,
+            "service_name": str(svc.get("name") or svc_id),
+            "running": runtime.get("status") == "running",
+            "status": runtime.get("status", "stopped"),
+            "pid": runtime.get("pid"),
+            "memory_mb": runtime.get("memory_mb", 0.0),
+            "port": port,
+            "username": parsed["username"],
+            "directory": parsed["directory"],
+            "write_enabled": bool(parsed["write_enabled"]),
+            "autostart": bool(svc.get("autostart", False)),
+            "has_password": has_password,
+            "host": host,
+            "url": f"ftp://{host}:{port}/",
+        }
+
+    def update_ftp_config(self, cfg: Dict[str, Any], request_host: str = "localhost") -> Dict[str, Any]:
+        with self._lock:
+            if importlib.util.find_spec("pyftpdlib") is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="pyftpdlib não está instalado. Instale com: pip install pyftpdlib",
+                )
+
+            port = int(cfg["port"])
+            username = str(cfg["username"]).strip()
+            new_password = cfg.get("password")
+            raw_dir = str(cfg.get("directory") or "/").strip()
+            write_enabled = bool(cfg.get("write_enabled", True))
+            autostart = bool(cfg.get("autostart", True))
+            enabled = cfg.get("enabled")
+
+            if raw_dir == "/":
+                resolved_dir = "/"
+            else:
+                expanded = os.path.expanduser(raw_dir)
+                resolved_dir = os.path.abspath(expanded)
+            if not os.path.isdir(resolved_dir):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Diretório não encontrado no servidor: {resolved_dir}",
+                )
+
+            services = load_services()
+            idx, existing = self._find_ftp_service(services)
+            existing_id = str(existing.get("id")) if existing else None
+
+            # Verifica conflito de porta com outro serviço cadastrado
+            for other in services:
+                if existing_id and str(other.get("id")) == existing_id:
+                    continue
+                if other.get("port") == port:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"A porta {port} já está em uso pelo serviço '{other.get('name', other.get('id'))}'.",
+                    )
+
+            secrets = load_secrets()
+            secret_key = "FTP_PASSWORD"
+            if existing is not None:
+                parsed_prev = self._parse_pyftpdlib_cmd(existing.get("command") or [], existing.get("port"))
+                secret_key = parsed_prev["secret_key"]
+
+            if new_password:
+                secrets[secret_key] = str(new_password)
+                save_secrets(secrets)
+            elif not secrets.get(secret_key):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Defina uma senha para o servidor FTP (mín. 4 caracteres).",
+                )
+
+            cmd = ["python", "-m", "pyftpdlib"]
+            if write_enabled:
+                cmd.append("-w")
+            cmd += [
+                "-p",
+                str(port),
+                "-u",
+                username,
+                "-P",
+                f"${{{secret_key}}}",
+                "-d",
+                resolved_dir,
+            ]
+
+            was_running = False
+            if existing is not None and existing_id is not None:
+                prev_runtime = self.get_service_runtime(existing_id, request_host)
+                was_running = prev_runtime.get("status") in ("running", "starting")
+                prev_cmd = list(existing.get("command") or [])
+                config_changed = prev_cmd != cmd
+                if was_running and (config_changed or enabled is False):
+                    self.stop_service(existing_id, request_host)
+                    time.sleep(0.2)
+                    self._snap_ts = 0.0
+
+                services = load_services()
+                idx, existing = self._find_ftp_service(services)
+                if existing is None or idx < 0:
+                    raise HTTPException(status_code=500, detail="Erro interno ao localizar serviço FTP.")
+                existing["command"] = cmd
+                existing["match_pattern"] = "pyftpdlib"
+                existing["match_mode"] = "cmdline"
+                existing["port"] = port
+                existing["protocol"] = "ftp"
+                existing["autostart"] = autostart
+                existing["has_secrets"] = True
+                services[idx] = existing
+                save_services(services)
+                svc_id = existing_id
+            else:
+                svc_id = "ftp"
+                if any(s.get("id") == svc_id for s in services):
+                    svc_id = "ftp-server"
+                new_svc = {
+                    "id": svc_id,
+                    "name": "FTP (pyftpdlib)",
+                    "description": "Servidor FTP compatível com clientes móveis e desktop",
+                    "command": cmd,
+                    "match_pattern": "pyftpdlib",
+                    "match_mode": "cmdline",
+                    "port": port,
+                    "url_path": "/",
+                    "protocol": "ftp",
+                    "autostart": autostart,
+                    "protected": False,
+                    "category": "storage",
+                    "has_secrets": True,
+                    "working_dir": str(Path.home()),
+                }
+                services.append(new_svc)
+                save_services(services)
+                config_changed = True
+
+            self._snap_ts = 0.0
+            should_run = enabled is True or (enabled is None and was_running)
+            if should_run:
+                curr_rt = self.get_service_runtime(svc_id, request_host)
+                if curr_rt.get("status") != "running":
+                    self.start_service(svc_id, request_host)
+            elif enabled is False:
+                curr_rt = self.get_service_runtime(svc_id, request_host)
+                if curr_rt.get("status") in ("running", "starting"):
+                    self.stop_service(svc_id, request_host)
+
+            return self.get_ftp_config(request_host)
 
     def run_autostart(self) -> None:
         services = load_services()

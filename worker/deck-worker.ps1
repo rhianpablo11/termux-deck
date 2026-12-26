@@ -55,7 +55,7 @@ function Invoke-Setup {
 
 function Invoke-Configure {
     New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
-    if (-not $Server) { $Server = Read-Host 'URL do Termux Deck (ex.: http://192.168.15.70:8000)' }
+    if (-not $Server) { $Server = Read-Host 'URL do Termux Deck (ex.: http://192.168.1.100:8000)' }
     if (-not $Token) {
         $sec = Read-Host 'Token do Worker (tdw_...)' -AsSecureString
         $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)

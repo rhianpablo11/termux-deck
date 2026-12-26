@@ -84,6 +84,7 @@ from .models import (
     DownloadJobCreate,
     DownloadProbeRequest,
     FileContentUpdate,
+    FtpConfigUpdate,
     ImageUpscaleApplyRequest,
     ImageUpscaleEstimateRequest,
     ImageUpscalePreviewRequest,
@@ -1647,6 +1648,28 @@ def api_system_media_settings_put(
     _user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
 ) -> Dict[str, Any]:
     return save_media_settings(body.dict(exclude_none=True))
+
+
+# --- Configuração do servidor FTP (pyftpdlib) — permissionado: advanced_settings ---
+
+
+@app.get("/api/system/ftp-config")
+def api_system_ftp_config_get(
+    request: Request,
+    _user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
+) -> Dict[str, Any]:
+    return process_manager.get_ftp_config(request.headers.get("host", "localhost"))
+
+
+@app.put("/api/system/ftp-config")
+def api_system_ftp_config_put(
+    body: FtpConfigUpdate,
+    request: Request,
+    _user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
+) -> Dict[str, Any]:
+    return process_manager.update_ftp_config(
+        body.dict(), request.headers.get("host", "localhost")
+    )
 
 
 # --- Teste de velocidade da rede (LAN / Tailscale) ---

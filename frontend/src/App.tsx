@@ -99,7 +99,7 @@ export default function App() {
   const [logDrawerId, setLogDrawerId] = useState<string | null>(null);
   const [filesInitialPath, setFilesInitialPath] = useState<string | null>(null);
   const [auth, setAuth] = useState<AuthStatus | null>(null);
-  const [appVersion, setAppVersion] = useState<string>('1.5.0');
+  const [appVersion, setAppVersion] = useState<string>('1.6.0');
   const [guideOpen, setGuideOpen] = useState(false);
   const [guideMode, setGuideMode] = useState<'tour' | 'manual'>('tour');
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -650,7 +650,7 @@ export default function App() {
       </div>
 
       {/* Bottom Navigation Mobile */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 flex items-center justify-between gap-0.5 overflow-x-auto border-t border-white/[0.08] bg-[#0B0E15]/95 backdrop-blur-xl px-1.5 py-1.5">
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 flex items-center justify-between gap-0.5 overflow-x-auto border-t border-white/[0.08] bg-[#0B0E15]/95 backdrop-blur-xl px-1.5 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
         {visibleNavItems.map(({ id, label, icon: Icon }) => {
           const active = tab === id;
           return (
