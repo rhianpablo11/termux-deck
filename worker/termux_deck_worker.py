@@ -75,6 +75,91 @@ def _log(msg: str) -> None:
         print(safe, flush=True)
 
 
+def _fmt_eta(seconds: Optional[int]) -> str:
+    if seconds is None or seconds < 0:
+        return "--"
+    s = int(seconds)
+    if s < 60:
+        return f"{s}s"
+    m, sec = divmod(s, 60)
+    if m < 60:
+        return f"{m}m {sec:02d}s"
+    h, m = divmod(m, 60)
+    return f"{h}h {m:02d}m"
+
+
+def _render_progress_bar(
+    label: str,
+    pct: float,
+    fps: float,
+    eta: Optional[int],
+    is_tty: bool,
+    state: Dict[str, Any],
+    finish: bool = False,
+) -> None:
+    if finish:
+        if state.get("active") and is_tty:
+            pad = " " * max(0, int(state.get("last_len", 0)))
+            try:
+                sys.stdout.write(f"\r{pad}\r")
+                sys.stdout.flush()
+            except Exception:
+                pass
+        state["active"] = False
+        state["last_len"] = 0
+        return
+
+    pct_clamped = max(0.0, min(100.0, float(pct)))
+    eta_s = _fmt_eta(eta)
+    fps_s = f"{fps:.2f}" if fps < 10.0 else f"{fps:.1f}"
+    if is_tty:
+        width = 20
+        filled = int(round((pct_clamped / 100.0) * width))
+        bar = "█" * filled + "░" * (width - filled)
+        text = f"  [{bar}] {pct_clamped:5.1f}% | {fps_s} fps | ETA {eta_s}"
+        prev_len = int(state.get("last_len", 0))
+        extra_pad = " " * max(0, prev_len - len(text))
+        try:
+            sys.stdout.write(f"\r{text}{extra_pad}")
+            sys.stdout.flush()
+        except UnicodeEncodeError:
+            ascii_bar = "#" * filled + "-" * (width - filled)
+            text = f"  [{ascii_bar}] {pct_clamped:5.1f}% | {fps_s} fps | ETA {eta_s}"
+            sys.stdout.write(f"\r{text}{extra_pad}")
+            sys.stdout.flush()
+        except Exception:
+            pass
+        state["active"] = True
+        state["last_len"] = len(text)
+    else:
+        now = time.monotonic()
+        last_pct = float(state.get("last_log_pct", -100.0))
+        last_ts = float(state.get("last_log_ts", 0.0))
+        if (pct_clamped - last_pct >= 10.0) or (now - last_ts >= 15.0) or (pct_clamped >= 99.0 and last_pct < 99.0):
+            state["last_log_pct"] = pct_clamped
+            state["last_log_ts"] = now
+            _log(f"  [{label}] {pct_clamped:5.1f}% | {fps_s} fps | ETA {eta_s}")
+
+
+def _drain_pipe(pipe, buf: bytearray, max_bytes: int = 4096) -> None:
+    if pipe is None:
+        return
+    try:
+        while True:
+            chunk = pipe.read(1024)
+            if not chunk:
+                break
+            if isinstance(chunk, str):
+                data = chunk.encode("utf-8", errors="replace")
+            else:
+                data = chunk
+            buf.extend(data)
+            if len(buf) > max_bytes:
+                del buf[: len(buf) - max_bytes]
+    except Exception:
+        pass
+
+
 def _temp_roots() -> List[Path]:
     roots: List[Path] = []
     if platform.system() == "Linux":
@@ -540,7 +625,7 @@ def _pick_encoder(codec: str, hw_encoders: List[str], preset: str, crf: int, max
             "-tag:v",
             "hvc1",
             "-x265-params",
-            f"log-level=error:pools={threads}:vbv-maxrate={maxrate}:vbv-bufsize={maxrate * 2}",
+            f"log-level=error:pools={threads}:rc-lookahead=10:vbv-maxrate={maxrate}:vbv-bufsize={maxrate * 2}",
         ], False
     return [
         "-c:v",
@@ -911,6 +996,10 @@ def _get_cached_ncnn_net(ai_info: Dict[str, Any], threads: int, ncnn_mod):
     net = _NCNN_NET_CACHE.get(key)
     if net is not None:
         return net
+    if use_vk:
+        _log(f"  Carregando modelo Vulkan na GPU [{gpu_idx}] {ai_info.get('gpu_name', '')} (1ª vez pode levar ~10-20s)...")
+    else:
+        _log("  Carregando modelo NCNN na CPU...")
     net = ncnn_mod.Net()
     net.opt.use_vulkan_compute = use_vk
     if use_vk and gpu_idx >= 0 and hasattr(net, "set_vulkan_device"):
@@ -962,7 +1051,9 @@ def _run_ai_ncnn_job(
 
     # Always encode AI output with software libx264/libx265: CPU sits idle during GPU inference,
     # and Kaby Lake/older QSV rejects tall vertical resolutions (>2160px) or raw bgr24 pipe edge cases.
-    enc_args, _ = _pick_encoder(codec, [], "veryfast", crf, maxrate, threads)
+    # Reserve 1 CPU thread so the Vulkan GPU driver & OS aren't starved at 100% CPU during encoding.
+    enc_threads = max(1, threads - 1)
+    enc_args, _ = _pick_encoder(codec, [], "veryfast", crf, maxrate, enc_threads)
 
     dec_cmd = [
         _FFMPEG_BIN, "-hide_banner", "-loglevel", "error",
@@ -987,6 +1078,9 @@ def _run_ai_ncnn_job(
     enc_proc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, **_subproc_kwargs(include_stdin=False))
     _register_proc(dec_proc)
     _register_proc(enc_proc)
+    stderr_buf = bytearray()
+    stderr_thread = threading.Thread(target=_drain_pipe, args=(enc_proc.stderr, stderr_buf, 4096), daemon=True)
+    stderr_thread.start()
     done = 0
     t0 = time.monotonic()
     last_report = 0.0
@@ -1023,12 +1117,15 @@ def _run_ai_ncnn_job(
             enc_proc.stdin.close()
         except Exception:
             pass
-        enc_rc = enc_proc.wait(timeout=30.0)
+        report_cb(99.0, done / max(0.001, time.monotonic() - t0), "", 1, finish_bar=True)
+        _log("  Finalizando codificação (ffmpeg)...")
+        enc_rc = enc_proc.wait(timeout=300.0)
+        stderr_thread.join(timeout=2.0)
         dec_proc.wait(timeout=5.0)
         if cancelled or _STOP_EVENT.is_set():
             raise RuntimeError("CANCELLED")
         if enc_rc != 0:
-            err = (enc_proc.stderr.read().decode("utf-8", errors="ignore") if enc_proc.stderr else "")[-300:]
+            err = bytes(stderr_buf).decode("utf-8", errors="ignore")[-400:]
             raise RuntimeError(f"Encoder falhou (rc={enc_rc}): {err.strip()}")
         if done == 0:
             raise RuntimeError("Nenhum quadro foi decodificado.")
@@ -1037,6 +1134,7 @@ def _run_ai_ncnn_job(
             if p.poll() is None:
                 p.kill()
             _unregister_proc(p)
+        stderr_thread.join(timeout=1.0)
 
 
 def _process_job(
@@ -1047,6 +1145,7 @@ def _process_job(
     threads: int,
     tile: int,
     force_secure_wipe: bool,
+    hb_payload: Optional[Dict[str, Any]] = None,
 ) -> None:
     global _ACTIVE_DIR, _ACTIVE_SECURE_WIPE
     job_id = str(job["job_id"])
@@ -1070,9 +1169,43 @@ def _process_job(
     )
 
     cancel_flag = False
+    is_tty = bool(hasattr(sys.stdout, "isatty") and sys.stdout.isatty())
+    bar_state: Dict[str, Any] = {"active": False, "last_len": 0, "last_log_pct": -100.0, "last_log_ts": 0.0}
+    busy_key = f"preview:{job_id}" if is_preview else job_id
 
-    def _report(pct: float, fps: float, speed: str, eta: Optional[int]) -> bool:
+    hb_stop = threading.Event()
+
+    def _job_heartbeat_loop() -> None:
         nonlocal cancel_flag
+        while not hb_stop.wait(timeout=15.0):
+            if _STOP_EVENT.is_set():
+                break
+            try:
+                body = dict(hb_payload) if hb_payload is not None else {}
+                body["busy_job_id"] = busy_key
+                hb_res = client.json_req("POST", "/api/upscaler/worker/heartbeat", body, timeout=10.0)
+                if hb_res.get("active_job_cancelled"):
+                    cancel_flag = True
+                    with _ACTIVE_LOCK:
+                        for p in list(_ACTIVE_PROCS):
+                            if p.poll() is None:
+                                try:
+                                    p.terminate()
+                                except Exception:
+                                    pass
+                    break
+            except Exception:
+                pass
+
+    hb_thread = threading.Thread(target=_job_heartbeat_loop, daemon=True)
+    hb_thread.start()
+
+    def _report(pct: float, fps: float, speed: str, eta: Optional[int], finish_bar: bool = False) -> bool:
+        nonlocal cancel_flag
+        if finish_bar:
+            _render_progress_bar(kind_label, pct, fps, eta, is_tty, bar_state, finish=True)
+        elif fps > 0:
+            _render_progress_bar(kind_label, pct, fps, eta, is_tty, bar_state, finish=False)
         try:
             res = client.json_req(
                 "POST",
@@ -1090,7 +1223,7 @@ def _process_job(
         client.download_stream(
             f"{api_prefix}/input",
             in_path,
-            lambda: _STOP_EVENT.is_set(),
+            lambda: _STOP_EVENT.is_set() or cancel_flag,
         )
         _report(1.0, 0.0, "", None)
 
@@ -1104,12 +1237,14 @@ def _process_job(
         else:
             _run_dsp_job(job, in_path, out_path, hw_encoders, threads, _report)
 
+        _render_progress_bar(kind_label, 100.0, 0.0, 0, is_tty, bar_state, finish=True)
         if not out_path.is_file() or out_path.stat().st_size <= (500 if is_preview else 1024):
             raise RuntimeError("Saída gerada está vazia.")
-        _report(99.5, 0.0, "", 1)
+        _report(99.5, 0.0, "", 1, finish_bar=True)
         client.upload_stream(f"{api_prefix}/upload", out_path)
         _log(f"✔ {kind_label} concluído e enviado: {display} (rastro local apagado)")
     except Exception as exc:
+        _render_progress_bar(kind_label, 0.0, 0.0, None, is_tty, bar_state, finish=True)
         msg = str(exc)
         cancelled = msg == "CANCELLED" or cancel_flag or _STOP_EVENT.is_set()
         _log(f"{'■ Cancelado' if cancelled else '✖ Erro'} ({kind_label}): {display}" + ("" if cancelled else f" — {msg}"))
@@ -1123,6 +1258,9 @@ def _process_job(
         except Exception:
             pass
     finally:
+        hb_stop.set()
+        hb_thread.join(timeout=2.0)
+        _render_progress_bar(kind_label, 0.0, 0.0, None, is_tty, bar_state, finish=True)
         _destroy_tmpdir(tmpdir, secure=secure_wipe)
         _ACTIVE_DIR = None
 
@@ -1381,7 +1519,7 @@ def main() -> int:
             job = res.get("job")
             if job:
                 hb_payload["busy_job_id"] = f"preview:{job['job_id']}" if job.get("kind") == "preview" else job["job_id"]
-                _process_job(client, job, ai_info, hw_encoders, args.threads, args.tile, args.secure_wipe)
+                _process_job(client, job, ai_info, hw_encoders, args.threads, args.tile, args.secure_wipe, hb_payload=hb_payload)
                 hb_payload["busy_job_id"] = None
                 try:
                     client.json_req("POST", "/api/upscaler/worker/heartbeat", hb_payload)
