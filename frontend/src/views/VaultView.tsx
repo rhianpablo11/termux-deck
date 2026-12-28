@@ -1,8 +1,10 @@
 import { FormEvent, TouchEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
+  ArrowDown,
   ArrowLeftRight,
   ArrowUp,
+  ArrowUpDown,
   Check,
   CheckSquare,
   ChevronLeft,
@@ -28,6 +30,7 @@ import {
   Music,
   Pencil,
   Save,
+  Search,
   Shield,
   ShieldCheck,
   Trash2,
@@ -46,10 +49,11 @@ import { MediaMetadataModal } from '../components/MediaMetadataModal';
 import { StorageManagerModal } from '../components/StorageManagerModal';
 import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
 import { clearVaultPreviewCache, VideoHoverThumb } from '../components/VideoHoverThumb';
-import type { FileBookmark, FileEntry, SubtitleTrack, UpscalePreviewStatus, UpscaleStatus, VaultEncryptedEntry, VaultStatus } from '../lib/types';
+import type { FileBookmark, FileEntry, SubtitleTrack, UpscalePreviewStatus, UpscaleStatus, VaultEncryptedEntry, VaultNavTarget, VaultStatus } from '../lib/types';
 
 interface Props {
   canFiles?: boolean;
+  initialTarget?: VaultNavTarget | null;
   onOpenFolder?: (path: string) => void;
   onAuthRequired: () => void;
   onNotify: (type: 'ok' | 'err', text: string) => void;
@@ -71,6 +75,7 @@ interface LightboxItem {
 
 export function VaultView({
   canFiles = false,
+  initialTarget = null,
   onOpenFolder,
   onAuthRequired,
   onNotify,
@@ -139,6 +144,34 @@ export function VaultView({
   const [batchBusy, setBatchBusy] = useState(false);
   const [metadataTarget, setMetadataTarget] = useState<{ path: string; name: string } | null>(null);
   const [storageOpen, setStorageOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'dirs' | 'video' | 'image' | 'audio' | 'archive' | 'other'>('all');
+  const [sortBy, setSortBy] = useState<'name' | 'modified' | 'size' | 'duration' | 'type'>(() => {
+    try {
+      const v = localStorage.getItem('deck_vault_sort_by');
+      if (v === 'modified' || v === 'size' || v === 'duration' || v === 'type') return v;
+    } catch {
+      // ignore
+    }
+    return 'name';
+  });
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>(() => {
+    try {
+      return localStorage.getItem('deck_vault_sort_dir') === 'desc' ? 'desc' : 'asc';
+    } catch {
+      return 'asc';
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('deck_vault_sort_by', sortBy);
+      localStorage.setItem('deck_vault_sort_dir', sortDir);
+    } catch {
+      // ignore
+    }
+  }, [sortBy, sortDir]);
+  const [highlightName, setHighlightName] = useState<string | null>(null);
+  const lastTargetTsRef = useRef<number>(0);
   const [upscaleStatus, setUpscaleStatus] = useState<UpscaleStatus | null>(null);
   const [upscalePreviews, setUpscalePreviews] = useState<UpscalePreviewStatus[]>([]);
   const prevVaultUpscaleRef = useRef<Set<string>>(new Set());
@@ -872,9 +905,87 @@ export function VaultView({
     }
   };
 
+  useEffect(() => {
+    if (!status?.unlocked || !initialTarget || initialTarget.ts === lastTargetTsRef.current) return;
+    lastTargetTsRef.current = initialTarget.ts;
+    setMode(initialTarget.mode);
+    if (initialTarget.mode === 'open') {
+      loadOpen(initialTarget.path || '');
+      if (initialTarget.highlight) {
+        setHighlightName(initialTarget.highlight);
+        const timer = setTimeout(() => setHighlightName(null), 5000);
+        return () => clearTimeout(timer);
+      }
+    }
+  }, [status?.unlocked, initialTarget, loadOpen]);
+
+  const filteredOpenEntries = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = openEntries.filter((e) => {
+      if (q && !e.name.toLowerCase().includes(q)) return false;
+      if (typeFilter === 'dirs') return e.is_dir;
+      if (typeFilter === 'video') return !e.is_dir && e.is_video;
+      if (typeFilter === 'image') return !e.is_dir && e.is_image;
+      if (typeFilter === 'audio') return !e.is_dir && e.is_audio;
+      if (typeFilter === 'archive') return !e.is_dir && Boolean(e.is_archive);
+      if (typeFilter === 'other') {
+        return !e.is_dir && !e.is_video && !e.is_image && !e.is_audio && !e.is_archive;
+      }
+      return true;
+    });
+    const mult = sortDir === 'asc' ? 1 : -1;
+    const cmpName = (a: FileEntry, b: FileEntry) =>
+      a.name.localeCompare(b.name, 'pt-BR', { numeric: true, sensitivity: 'base' });
+    const extOf = (name: string) => {
+      const i = name.lastIndexOf('.');
+      return i > 0 ? name.slice(i + 1).toLowerCase() : '';
+    };
+    return [...list].sort((a, b) => {
+      if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+      let diff = 0;
+      if (sortBy === 'modified') diff = (a.modified || 0) - (b.modified || 0);
+      else if (sortBy === 'size') diff = (a.size || 0) - (b.size || 0);
+      else if (sortBy === 'duration') diff = (a.duration || 0) - (b.duration || 0);
+      else if (sortBy === 'type') diff = extOf(a.name).localeCompare(extOf(b.name), 'pt-BR');
+      else diff = cmpName(a, b);
+      return diff !== 0 ? diff * mult : cmpName(a, b);
+    });
+  }, [openEntries, search, typeFilter, sortBy, sortDir]);
+
+  const filteredEncEntries = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = encEntries.filter((e) => {
+      if (q && !e.name.toLowerCase().includes(q)) return false;
+      if (typeFilter === 'dirs') return false;
+      if (typeFilter === 'video') return e.is_video;
+      if (typeFilter === 'image') return e.is_image;
+      if (typeFilter === 'audio') return e.is_audio;
+      if (typeFilter === 'archive') return /\.(zip|rar|7z|tar|gz|bz2|xz)$/i.test(e.name);
+      if (typeFilter === 'other') {
+        return !e.is_video && !e.is_image && !e.is_audio && !/\.(zip|rar|7z|tar|gz|bz2|xz)$/i.test(e.name);
+      }
+      return true;
+    });
+    const mult = sortDir === 'asc' ? 1 : -1;
+    const cmpName = (a: VaultEncryptedEntry, b: VaultEncryptedEntry) =>
+      a.name.localeCompare(b.name, 'pt-BR', { numeric: true, sensitivity: 'base' });
+    const extOf = (name: string) => {
+      const i = name.lastIndexOf('.');
+      return i > 0 ? name.slice(i + 1).toLowerCase() : '';
+    };
+    return [...list].sort((a, b) => {
+      let diff = 0;
+      if (sortBy === 'modified') diff = (a.modified || 0) - (b.modified || 0);
+      else if (sortBy === 'size') diff = (a.size || 0) - (b.size || 0);
+      else if (sortBy === 'type') diff = extOf(a.name).localeCompare(extOf(b.name), 'pt-BR');
+      else diff = cmpName(a, b);
+      return diff !== 0 ? diff * mult : cmpName(a, b);
+    });
+  }, [encEntries, search, typeFilter, sortBy, sortDir]);
+
   const mediaItems: LightboxItem[] = useMemo(() => {
     if (mode === 'open') {
-      return openEntries
+      return filteredOpenEntries
         .filter((e) => !e.is_dir && (e.is_image || e.is_video || e.is_audio))
         .map((e) => ({
           key: `open:${e.path}`,
@@ -888,7 +999,7 @@ export function VaultView({
           downloadUrl: api.vaultOpenDownloadUrl(e.path, false),
         }));
     }
-    return encEntries
+    return filteredEncEntries
       .filter((e) => e.is_image || e.is_video || e.is_audio)
       .map((e) => ({
         key: `enc:${e.id}`,
@@ -900,7 +1011,7 @@ export function VaultView({
         inlineUrl: api.vaultEncFileUrl(e.id, true),
         downloadUrl: api.vaultEncFileUrl(e.id, false),
       }));
-  }, [mode, openEntries, encEntries]);
+  }, [mode, filteredOpenEntries, filteredEncEntries]);
 
   const activeIdx = activeMediaKey
     ? mediaItems.findIndex((i) => i.key === activeMediaKey)
@@ -1156,10 +1267,10 @@ export function VaultView({
             type="button"
             onClick={() => setStorageOpen(true)}
             className="btn-secondary py-1.5 px-3 text-xs"
-            title="Uso de espaço (incluindo Cofre) e duplicados"
+            title="Uso de espaço (incluindo Cofre) e verificação de arquivos duplicados"
           >
             <HardDrive className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Espaço</span>
+            <span className="hidden sm:inline">Espaço & Duplicados</span>
           </button>
 
           <button
@@ -1544,15 +1655,77 @@ export function VaultView({
             );
           })()}
 
+          {/* Filtro e ordenação (Opção A) */}
+          <div className="flex flex-wrap items-center gap-2 border-b border-white/[0.06] px-3.5 py-2.5">
+            <div className="relative flex-1 min-w-[150px]">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+              <input
+                className="input-dark pl-8 py-1.5 text-xs"
+                placeholder="Filtrar no Cofre..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <select
+              className="input-dark py-1.5 px-2.5 text-xs w-auto"
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}
+            >
+              <option value="all">Todos os tipos</option>
+              <option value="dirs">Pastas</option>
+              <option value="video">Vídeos</option>
+              <option value="image">Imagens</option>
+              <option value="audio">Áudios</option>
+              <option value="archive">Compactados</option>
+              <option value="other">Outros</option>
+            </select>
+            <div className="inline-flex items-center gap-1">
+              <select
+                className="input-dark py-1.5 px-2.5 text-xs w-auto"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+              >
+                <option value="name">Nome</option>
+                <option value="modified">Data</option>
+                <option value="size">Tamanho</option>
+                <option value="duration">Duração</option>
+                <option value="type">Tipo</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                className="btn-secondary py-1.5 px-2 text-xs"
+                title={sortDir === 'asc' ? 'Crescente' : 'Decrescente'}
+              >
+                {sortDir === 'asc' ? <ArrowUp className="h-3.5 w-3.5" /> : <ArrowDown className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+            {(search.trim() !== '' || typeFilter !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setTypeFilter('all');
+                }}
+                className="btn-secondary py-1.5 px-2.5 text-[11px] text-amber-200 border-amber-500/30"
+              >
+                <ArrowUpDown className="h-3 w-3" />
+                Limpar ({filteredOpenEntries.length}/{openEntries.length})
+              </button>
+            )}
+          </div>
+
           {viewMode === 'grid' ? (
             <div className="p-3 sm:p-4">
-              {openEntries.length === 0 ? (
+              {filteredOpenEntries.length === 0 ? (
                 <div className="py-12 text-center text-xs text-zinc-500">
-                  Espaço Isolado vazio. Envie arquivos ou crie pastas acima.
+                  {openEntries.length === 0
+                    ? 'Espaço Isolado vazio. Envie arquivos ou crie pastas acima.'
+                    : 'Nenhum item corresponde ao filtro atual.'}
                 </div>
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
-                  {openEntries.map((e) => {
+                  {filteredOpenEntries.map((e) => {
                     const thumbKey = `open:${e.path}`;
                     const openItem = async () => {
                       bumpTimer();
@@ -1793,8 +1966,15 @@ export function VaultView({
             </div>
           ) : (
           <div className="divide-y divide-white/[0.05]">
-            {openEntries.map((e) => (
-              <div key={e.path} className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-white/[0.03]">
+            {filteredOpenEntries.map((e) => (
+              <div
+                key={e.path}
+                className={`flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-white/[0.03] transition ${
+                  highlightName && e.name === highlightName
+                    ? 'bg-amber-500/15 ring-1 ring-inset ring-amber-400/60'
+                    : ''
+                }`}
+              >
                 <button
                   type="button"
                   onClick={async () => {
@@ -2046,15 +2226,75 @@ export function VaultView({
             </div>
           </div>
 
+          {/* Filtro e ordenação (Opção B) */}
+          <div className="flex flex-wrap items-center gap-2 border-b border-white/[0.06] px-3.5 py-2.5">
+            <div className="relative flex-1 min-w-[150px]">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+              <input
+                className="input-dark pl-8 py-1.5 text-xs"
+                placeholder="Filtrar arquivos criptografados..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <select
+              className="input-dark py-1.5 px-2.5 text-xs w-auto"
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}
+            >
+              <option value="all">Todos os tipos</option>
+              <option value="video">Vídeos</option>
+              <option value="image">Imagens</option>
+              <option value="audio">Áudios</option>
+              <option value="archive">Compactados</option>
+              <option value="other">Outros</option>
+            </select>
+            <div className="inline-flex items-center gap-1">
+              <select
+                className="input-dark py-1.5 px-2.5 text-xs w-auto"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+              >
+                <option value="name">Nome</option>
+                <option value="modified">Data</option>
+                <option value="size">Tamanho</option>
+                <option value="type">Tipo</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                className="btn-secondary py-1.5 px-2 text-xs"
+                title={sortDir === 'asc' ? 'Crescente' : 'Decrescente'}
+              >
+                {sortDir === 'asc' ? <ArrowUp className="h-3.5 w-3.5" /> : <ArrowDown className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+            {(search.trim() !== '' || typeFilter !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setTypeFilter('all');
+                }}
+                className="btn-secondary py-1.5 px-2.5 text-[11px] text-amber-200 border-amber-500/30"
+              >
+                <ArrowUpDown className="h-3 w-3" />
+                Limpar ({filteredEncEntries.length}/{encEntries.length})
+              </button>
+            )}
+          </div>
+
           {viewMode === 'grid' ? (
             <div className="p-3 sm:p-4">
-              {encEntries.length === 0 ? (
+              {filteredEncEntries.length === 0 ? (
                 <div className="py-12 text-center text-xs text-zinc-500">
-                  Nenhum arquivo criptografado ainda. Use o botão acima ou mova itens do Espaço Isolado.
+                  {encEntries.length === 0
+                    ? 'Nenhum arquivo criptografado ainda. Use o botão acima ou mova itens do Espaço Isolado.'
+                    : 'Nenhum item corresponde ao filtro atual.'}
                 </div>
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
-                  {encEntries.map((e) => {
+                  {filteredEncEntries.map((e) => {
                     const thumbKey = `enc:${e.id}`;
                     const openEncItem = async () => {
                       bumpTimer();
@@ -2209,7 +2449,7 @@ export function VaultView({
             </div>
           ) : (
           <div className="divide-y divide-white/[0.05]">
-            {encEntries.map((e) => (
+            {filteredEncEntries.map((e) => (
               <div key={e.id} className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-white/[0.03]">
                 <button
                   type="button"
@@ -2638,8 +2878,8 @@ export function VaultView({
               onClick={() => {
                 const all =
                   mode === 'open'
-                    ? openEntries.map((x) => x.path)
-                    : encEntries.map((x) => x.id);
+                    ? filteredOpenEntries.map((x) => x.path)
+                    : filteredEncEntries.map((x) => x.id);
                 setSelectedKeys(selectedKeys.size === all.length ? new Set() : new Set(all));
               }}
               className="btn-secondary py-1 px-2 text-[11px]"

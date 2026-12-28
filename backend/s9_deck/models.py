@@ -203,6 +203,8 @@ class DownloadProbeRequest(BaseModel):
 
 class DownloadJobCreate(BaseModel):
     url: str = Field(..., min_length=4, max_length=2048)
+    source_url: Optional[str] = Field(default=None, max_length=2048)
+    auto_scrape_fallback: bool = Field(default=True)
     quality: str = Field(default="best")
     destination: Optional[str] = Field(default=None, max_length=500)
     allow_playlist: bool = Field(default=False)
@@ -265,6 +267,20 @@ class VaultImportFromServerRequest(BaseModel):
 
     @validator("target_mode")
     def validate_target_mode(cls, v: str) -> str:
+        val = (v or "open").strip().lower()
+        if val not in ("open", "encrypted"):
+            raise ValueError("target_mode deve ser 'open' ou 'encrypted'")
+        return val
+
+
+class VaultBatchImportRequest(BaseModel):
+    source_paths: List[str] = Field(..., min_items=1, max_items=200)
+    target_mode: str = Field(default="open")
+    dest_rel_dir: str = Field(default="", max_length=500)
+    delete_original: bool = Field(default=True)
+
+    @validator("target_mode")
+    def validate_batch_target_mode(cls, v: str) -> str:
         val = (v or "open").strip().lower()
         if val not in ("open", "encrypted"):
             raise ValueError("target_mode deve ser 'open' ou 'encrypted'")

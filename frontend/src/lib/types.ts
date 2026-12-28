@@ -255,15 +255,20 @@ export interface DownloadProbeResult {
 export interface DownloadJob {
   id: string;
   url: string;
+  source_url?: string | null;
   title: string;
   thumbnail?: string | null;
   extractor: string;
-  engine: 'yt-dlp' | 'direct' | 'scraper';
+  engine: 'yt-dlp' | 'direct' | 'scraper' | 'scraper_all';
   quality: string;
   destination: string;
   in_vault?: 'open' | 'encrypted' | null;
+  vault_subpath?: string | null;
+  vault_filename?: string | null;
   vault_auto_encrypt?: boolean;
   auto_encrypted?: boolean;
+  downloaded_count?: number;
+  total_items?: number;
   allow_playlist: boolean;
   subtitles: boolean;
   status: 'queued' | 'downloading' | 'processing' | 'done' | 'error' | 'canceled';
@@ -832,6 +837,13 @@ export interface DuplicatesReport {
   groups: DuplicateGroup[];
   vault_wasted_bytes: number;
   vault_groups: DuplicateGroup[];
+}
+
+export interface VaultNavTarget {
+  mode: 'open' | 'encrypted';
+  path?: string;
+  highlight?: string;
+  ts: number;
 }
 
 export interface FtpConfig {

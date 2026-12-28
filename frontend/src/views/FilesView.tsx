@@ -1,7 +1,9 @@
 import { DragEvent, FormEvent, TouchEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
+  ArrowDown,
   ArrowUp,
+  ArrowUpDown,
   Check,
   CheckSquare,
   ChevronLeft,
@@ -110,6 +112,31 @@ export function FilesView({
   const [loading, setLoading] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
   const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'dirs' | 'video' | 'image' | 'audio' | 'archive' | 'other'>('all');
+  const [sortBy, setSortBy] = useState<'name' | 'modified' | 'size' | 'duration' | 'type'>(() => {
+    try {
+      const v = localStorage.getItem('deck_files_sort_by');
+      if (v === 'modified' || v === 'size' || v === 'duration' || v === 'type') return v;
+    } catch {
+      // ignore
+    }
+    return 'name';
+  });
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>(() => {
+    try {
+      return localStorage.getItem('deck_files_sort_dir') === 'desc' ? 'desc' : 'asc';
+    } catch {
+      return 'asc';
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('deck_files_sort_by', sortBy);
+      localStorage.setItem('deck_files_sort_dir', sortDir);
+    } catch {
+      // ignore
+    }
+  }, [sortBy, sortDir]);
   const [dragOver, setDragOver] = useState(false);
   const [uploadState, setUploadState] = useState<{ name: string; pct: number } | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
@@ -175,8 +202,8 @@ export function FilesView({
   const [failedThumbs, setFailedThumbs] = useState<Record<string, boolean>>({});
   const touchStartX = useRef<number | null>(null);
 
-  // Enviar para o Cofre
-  const [vaultTarget, setVaultTarget] = useState<FileEntry | null>(null);
+  // Enviar para o Cofre (suporta 1 item ou vários em lote)
+  const [vaultTargets, setVaultTargets] = useState<FileEntry[]>([]);
   const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
   const [vaultLoading, setVaultLoading] = useState(false);
   const [vaultUnlockPw, setVaultUnlockPw] = useState('');
@@ -240,9 +267,42 @@ export function FilesView({
 
   const filteredEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return entries;
-    return entries.filter((e) => e.name.toLowerCase().includes(q));
-  }, [entries, search]);
+    const list = entries.filter((e) => {
+      if (q && !e.name.toLowerCase().includes(q)) return false;
+      if (typeFilter === 'dirs') return e.is_dir;
+      if (typeFilter === 'video') return !e.is_dir && e.is_video;
+      if (typeFilter === 'image') return !e.is_dir && e.is_image;
+      if (typeFilter === 'audio') return !e.is_dir && e.is_audio;
+      if (typeFilter === 'archive') return !e.is_dir && Boolean(e.is_archive);
+      if (typeFilter === 'other') {
+        return !e.is_dir && !e.is_video && !e.is_image && !e.is_audio && !e.is_archive;
+      }
+      return true;
+    });
+    const mult = sortDir === 'asc' ? 1 : -1;
+    const cmpName = (a: FileEntry, b: FileEntry) =>
+      a.name.localeCompare(b.name, 'pt-BR', { numeric: true, sensitivity: 'base' });
+    const extOf = (name: string) => {
+      const i = name.lastIndexOf('.');
+      return i > 0 ? name.slice(i + 1).toLowerCase() : '';
+    };
+    return [...list].sort((a, b) => {
+      if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+      let diff = 0;
+      if (sortBy === 'modified') {
+        diff = (a.modified || 0) - (b.modified || 0);
+      } else if (sortBy === 'size') {
+        diff = (a.size || 0) - (b.size || 0);
+      } else if (sortBy === 'duration') {
+        diff = (a.duration || 0) - (b.duration || 0);
+      } else if (sortBy === 'type') {
+        diff = extOf(a.name).localeCompare(extOf(b.name), 'pt-BR');
+      } else {
+        diff = cmpName(a, b);
+      }
+      return diff !== 0 ? diff * mult : cmpName(a, b);
+    });
+  }, [entries, search, typeFilter, sortBy, sortDir]);
 
   const mediaEntries = useMemo(
     () =>
@@ -752,8 +812,16 @@ export function FilesView({
     }
   };
 
-  const openSendToVaultModal = async (entry: FileEntry) => {
-    setVaultTarget(entry);
+  const hasAnyVaultDir = useMemo(() => vaultTargets.some((t) => t.is_dir), [vaultTargets]);
+  const vaultTargetsBytes = useMemo(
+    () => vaultTargets.reduce((acc, t) => acc + (t.size || 0), 0),
+    [vaultTargets]
+  );
+
+  const openSendToVaultModal = async (items: FileEntry | FileEntry[]) => {
+    const list = Array.isArray(items) ? items : [items];
+    if (list.length === 0) return;
+    setVaultTargets(list);
     setVaultMode('open');
     setVaultSubpath('');
     setVaultDeleteOrig(true);
@@ -769,7 +837,7 @@ export function FilesView({
       }
     } catch (err) {
       handleError(err);
-      setVaultTarget(null);
+      setVaultTargets([]);
     } finally {
       setVaultLoading(false);
     }
@@ -795,22 +863,46 @@ export function FilesView({
 
   const handleConfirmSendToVault = async (e: FormEvent) => {
     e.preventDefault();
-    if (!vaultTarget) return;
+    if (vaultTargets.length === 0) return;
+    const effectiveMode: 'open' | 'encrypted' = hasAnyVaultDir ? 'open' : vaultMode;
     setVaultSendBusy(true);
     try {
-      await api.vaultImportFromServer({
-        source_path: vaultTarget.path,
-        target_mode: vaultTarget.is_dir ? 'open' : vaultMode,
-        dest_rel_dir: vaultMode === 'open' || vaultTarget.is_dir ? vaultSubpath : '',
-        delete_original: vaultDeleteOrig,
-      });
-      onNotify(
-        'ok',
-        vaultDeleteOrig
-          ? `Movido para o Cofre: ${vaultTarget.name}`
-          : `Copiado para o Cofre: ${vaultTarget.name}`
-      );
-      setVaultTarget(null);
+      if (vaultTargets.length === 1) {
+        const target = vaultTargets[0];
+        await api.vaultImportFromServer({
+          source_path: target.path,
+          target_mode: effectiveMode,
+          dest_rel_dir: effectiveMode === 'open' ? vaultSubpath : '',
+          delete_original: vaultDeleteOrig,
+        });
+        onNotify(
+          'ok',
+          vaultDeleteOrig
+            ? `Movido para o Cofre: ${target.name}`
+            : `Copiado para o Cofre: ${target.name}`
+        );
+      } else {
+        const res = await api.vaultImportBatch({
+          source_paths: vaultTargets.map((t) => t.path),
+          target_mode: effectiveMode,
+          dest_rel_dir: effectiveMode === 'open' ? vaultSubpath : '',
+          delete_original: vaultDeleteOrig,
+        });
+        const verb = vaultDeleteOrig ? 'movido(s)' : 'copiado(s)';
+        if (res.failed > 0) {
+          onNotify(
+            'err',
+            `${res.imported} item(ns) ${verb} para o Cofre, ${res.failed} falhou(aram)${
+              res.errors?.[0] ? `: ${res.errors[0]}` : ''
+            }.`
+          );
+        } else {
+          onNotify('ok', `${res.imported} item(ns) ${verb} para o Cofre!`);
+        }
+        setSelectMode(false);
+        setSelectedPaths(new Set());
+      }
+      setVaultTargets([]);
       loadDir(currentPath);
     } catch (err) {
       if (err instanceof ApiError && err.status === 423) {
@@ -1198,6 +1290,59 @@ export function FilesView({
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
+
+          <select
+            className="input-dark py-1.5 px-2.5 text-xs w-auto"
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}
+            title="Filtrar por tipo"
+          >
+            <option value="all">Todos os tipos</option>
+            <option value="dirs">Pastas</option>
+            <option value="video">Vídeos</option>
+            <option value="image">Imagens</option>
+            <option value="audio">Áudios</option>
+            <option value="archive">Compactados</option>
+            <option value="other">Outros</option>
+          </select>
+
+          <div className="inline-flex items-center gap-1">
+            <select
+              className="input-dark py-1.5 px-2.5 text-xs w-auto"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+              title="Ordenar por"
+            >
+              <option value="name">Nome</option>
+              <option value="modified">Data</option>
+              <option value="size">Tamanho</option>
+              <option value="duration">Duração</option>
+              <option value="type">Tipo</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+              className="btn-secondary py-1.5 px-2 text-xs"
+              title={sortDir === 'asc' ? 'Crescente (clique p/ decrescente)' : 'Decrescente (clique p/ crescente)'}
+            >
+              {sortDir === 'asc' ? <ArrowUp className="h-3.5 w-3.5" /> : <ArrowDown className="h-3.5 w-3.5" />}
+            </button>
+          </div>
+
+          {(search.trim() !== '' || typeFilter !== 'all') && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('');
+                setTypeFilter('all');
+              }}
+              className="btn-secondary py-1.5 px-2.5 text-[11px] text-amber-200 border-amber-500/30"
+              title="Limpar filtros"
+            >
+              <ArrowUpDown className="h-3 w-3" />
+              Limpar ({filteredEntries.length}/{entries.length})
+            </button>
+          )}
 
           <div className="flex rounded-xl border border-white/[0.08] bg-white/[0.04] p-0.5">
             <button
@@ -1917,6 +2062,20 @@ export function FilesView({
             >
               <FolderInput className="h-3.5 w-3.5" /> Mover
             </button>
+            {canVault && (
+              <button
+                type="button"
+                disabled={selectedPaths.size === 0 || batchBusy}
+                onClick={() => {
+                  const chosen = entries.filter((e) => selectedPaths.has(e.path));
+                  openSendToVaultModal(chosen);
+                }}
+                className="btn-secondary py-1 px-2.5 text-[11px] text-amber-200 border-amber-500/35 hover:bg-amber-500/15"
+                title="Enviar itens selecionados para o Cofre Seguro"
+              >
+                <Lock className="h-3.5 w-3.5" /> Cofre
+              </button>
+            )}
             <button
               type="button"
               disabled={selectedPaths.size === 0 || batchBusy}
@@ -2105,27 +2264,44 @@ export function FilesView({
       )}
 
       {/* Modal Enviar para o Cofre Seguro */}
-      {vaultTarget && (
+      {vaultTargets.length > 0 && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
           <div className="glass-card w-full max-w-md p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
                 <Lock className="h-4 w-4 text-amber-300" />
-                Enviar para o Cofre Seguro
+                {vaultTargets.length > 1
+                  ? `Enviar ${vaultTargets.length} itens para o Cofre`
+                  : 'Enviar para o Cofre Seguro'}
               </h3>
               <button
                 type="button"
-                onClick={() => setVaultTarget(null)}
+                onClick={() => setVaultTargets([])}
                 className="text-zinc-400 hover:text-zinc-100"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="rounded-xl bg-[#0A0C12] border border-white/[0.06] px-3 py-2 text-xs text-zinc-300 truncate flex items-center gap-2">
-              <EntryIcon entry={vaultTarget} />
-              <span className="truncate">{vaultTarget.name}</span>
-            </div>
+            {vaultTargets.length === 1 ? (
+              <div className="rounded-xl bg-[#0A0C12] border border-white/[0.06] px-3 py-2 text-xs text-zinc-300 truncate flex items-center gap-2">
+                <EntryIcon entry={vaultTargets[0]} />
+                <span className="truncate">{vaultTargets[0].name}</span>
+              </div>
+            ) : (
+              <div className="rounded-xl bg-[#0A0C12] border border-white/[0.06] px-3 py-2 text-xs text-zinc-300 space-y-1">
+                <div className="font-medium text-amber-200">
+                  {vaultTargets.length} selecionado(s) · {formatBytes(vaultTargetsBytes)}
+                </div>
+                <div className="text-[11px] text-zinc-400 truncate">
+                  {vaultTargets
+                    .slice(0, 3)
+                    .map((t) => t.name)
+                    .join(', ')}
+                  {vaultTargets.length > 3 ? ` (+${vaultTargets.length - 3} mais)` : ''}
+                </div>
+              </div>
+            )}
 
             {vaultLoading ? (
               <div className="py-4 text-center text-xs text-zinc-400">
@@ -2139,7 +2315,7 @@ export function FilesView({
                 <div className="flex justify-end gap-2">
                   <button
                     type="button"
-                    onClick={() => setVaultTarget(null)}
+                    onClick={() => setVaultTargets([])}
                     className="btn-secondary text-xs"
                   >
                     Fechar
@@ -2148,7 +2324,7 @@ export function FilesView({
                     <button
                       type="button"
                       onClick={() => {
-                        setVaultTarget(null);
+                        setVaultTargets([]);
                         onOpenTab('vault');
                       }}
                       className="btn-primary text-xs"
@@ -2181,7 +2357,7 @@ export function FilesView({
                     <button
                       type="button"
                       onClick={() => {
-                        setVaultTarget(null);
+                        setVaultTargets([]);
                         onOpenTab('vault');
                       }}
                       className="text-[11px] text-amber-300 hover:underline"
@@ -2194,7 +2370,7 @@ export function FilesView({
                   <div className="flex gap-2">
                     <button
                       type="button"
-                      onClick={() => setVaultTarget(null)}
+                      onClick={() => setVaultTargets([])}
                       className="btn-secondary text-xs"
                     >
                       Cancelar
@@ -2219,7 +2395,7 @@ export function FilesView({
                       type="button"
                       onClick={() => setVaultMode('open')}
                       className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 font-medium transition ${
-                        vaultMode === 'open' || vaultTarget.is_dir
+                        vaultMode === 'open' || hasAnyVaultDir
                           ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
                           : 'bg-white/[0.03] border-white/[0.08] text-zinc-400'
                       }`}
@@ -2229,10 +2405,10 @@ export function FilesView({
                     </button>
                     <button
                       type="button"
-                      disabled={vaultTarget.is_dir}
+                      disabled={hasAnyVaultDir}
                       onClick={() => setVaultMode('encrypted')}
                       className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 font-medium transition disabled:opacity-40 disabled:cursor-not-allowed ${
-                        !vaultTarget.is_dir && vaultMode === 'encrypted'
+                        !hasAnyVaultDir && vaultMode === 'encrypted'
                           ? 'bg-amber-500/15 border-amber-500/35 text-amber-200'
                           : 'bg-white/[0.03] border-white/[0.08] text-zinc-400'
                       }`}
@@ -2241,14 +2417,14 @@ export function FilesView({
                       AES-256 (B)
                     </button>
                   </div>
-                  {vaultTarget.is_dir && (
+                  {hasAnyVaultDir && (
                     <p className="text-[10px] text-zinc-500">
                       Pastas só podem ser enviadas para o Espaço Isolado (Opção A).
                     </p>
                   )}
                 </div>
 
-                {(vaultMode === 'open' || vaultTarget.is_dir) && (
+                {(vaultMode === 'open' || hasAnyVaultDir) && (
                   <div>
                     <label className="mb-1 block text-[11px] text-zinc-400">
                       Subpasta no Espaço Isolado
@@ -2298,7 +2474,7 @@ export function FilesView({
                 <div className="flex justify-end gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => setVaultTarget(null)}
+                    onClick={() => setVaultTargets([])}
                     className="btn-secondary text-xs"
                   >
                     Cancelar
@@ -2311,7 +2487,11 @@ export function FilesView({
                     {vaultSendBusy
                       ? 'Processando...'
                       : vaultDeleteOrig
-                      ? 'Mover para o Cofre'
+                      ? vaultTargets.length > 1
+                        ? `Mover ${vaultTargets.length} para o Cofre`
+                        : 'Mover para o Cofre'
+                      : vaultTargets.length > 1
+                      ? `Copiar ${vaultTargets.length} para o Cofre`
                       : 'Copiar para o Cofre'}
                   </button>
                 </div>

@@ -116,6 +116,7 @@ from .models import (
     UserUpdateRequest,
     VaultBatchMoveRequest,
     VaultBatchTransferRequest,
+    VaultBatchImportRequest,
     VaultChangePasswordRequest,
     VaultDecryptToOpenRequest,
     VaultEncryptFromOpenRequest,
@@ -1548,6 +1549,58 @@ def api_vault_import_from_server(
         dest_rel_dir=body.dest_rel_dir,
         delete_original=body.delete_original,
     )
+
+
+@app.post("/api/vault/import-batch")
+def api_vault_import_batch(
+    body: VaultBatchImportRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    if not has_permission(user, "files"):
+        raise HTTPException(
+            status_code=403, detail="Você não tem permissão para acessar arquivos do servidor."
+        )
+    key = vault.require_unlocked_key(user["username"], _vault_sid(request))
+    scope, root_str = _user_files_access(user)
+    eff_root = _effective_root(scope, root_str)
+    imported = 0
+    failed = 0
+    errors: List[str] = []
+    for raw_path in body.source_paths:
+        try:
+            src = _resolve_path(raw_path, scope=scope, custom_root=root_str)
+            if body.delete_original and (
+                _is_protected_root(src) or (eff_root is not None and src == eff_root)
+            ):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Não é permitido mover pasta raiz protegida; use Copiar.",
+                )
+            vault.import_from_server(
+                src,
+                body.target_mode,
+                key,
+                dest_rel_dir=body.dest_rel_dir,
+                delete_original=body.delete_original,
+            )
+            imported += 1
+        except HTTPException as exc:
+            failed += 1
+            if len(errors) < 10:
+                errors.append(f"{Path(raw_path).name or raw_path}: {exc.detail}")
+        except Exception as exc:
+            failed += 1
+            if len(errors) < 10:
+                errors.append(f"{Path(raw_path).name or raw_path}: {exc}")
+    return {
+        "ok": failed == 0,
+        "imported": imported,
+        "failed": failed,
+        "moved": body.delete_original,
+        "mode": body.target_mode,
+        "errors": errors,
+    }
 
 
 @app.post("/api/vault/export-to-server")

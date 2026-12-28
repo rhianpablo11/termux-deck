@@ -29,6 +29,7 @@ import type {
   ServiceFormPayload,
   ServiceItem,
   TelemetryData,
+  VaultNavTarget,
   VaultStatus,
 } from './lib/types';
 import { DashboardView } from './views/DashboardView';
@@ -98,6 +99,7 @@ export default function App() {
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
   const [logDrawerId, setLogDrawerId] = useState<string | null>(null);
   const [filesInitialPath, setFilesInitialPath] = useState<string | null>(null);
+  const [vaultInitialTarget, setVaultInitialTarget] = useState<VaultNavTarget | null>(null);
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [appVersion, setAppVersion] = useState<string>('1.6.0');
   const [guideOpen, setGuideOpen] = useState(false);
@@ -585,6 +587,10 @@ export default function App() {
                 setFilesInitialPath(dir);
                 setTab('files');
               }}
+              onOpenVault={(target) => {
+                setVaultInitialTarget({ ...target, ts: Date.now() });
+                setTab('vault');
+              }}
               onOpenTab={(t) => setTab(t)}
               onVaultUnlocked={(st) => setVaultStatus(st)}
             />
@@ -615,6 +621,7 @@ export default function App() {
           {tab === 'vault' && can('vault') && (
             <VaultView
               canFiles={can('files')}
+              initialTarget={vaultInitialTarget}
               onOpenFolder={(dir) => {
                 setFilesInitialPath(dir);
                 setTab('files');

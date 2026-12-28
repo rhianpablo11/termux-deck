@@ -852,6 +852,8 @@ class DownloadManager:
 
     def create_job(self, payload: Dict[str, Any], vault_key: Optional[bytes] = None) -> Dict[str, Any]:
         clean_url = _validate_url(payload["url"])
+        raw_source_url = payload.get("source_url")
+        source_url = _validate_url(raw_source_url) if raw_source_url else clean_url
         vault_mode = (payload.get("vault_mode") or "none").strip().lower()
         vault_subpath = (payload.get("vault_subpath") or "").strip().strip("/")
         if vault_mode not in ("none", "open", "encrypted"):
@@ -861,10 +863,10 @@ class DownloadManager:
         if quality not in ("best", "1080", "720", "480", "mp3", "m4a", "direct"):
             raise HTTPException(status_code=400, detail="Formato/qualidade inválido.")
         engine = payload.get("engine") or ("direct" if quality == "direct" else "yt-dlp")
-        if engine not in ("yt-dlp", "direct", "scraper"):
+        if engine not in ("yt-dlp", "direct", "scraper", "scraper_all"):
             engine = "yt-dlp"
         low_url = clean_url.lower()
-        if ".m3u8" in low_url or ".mpd" in low_url:
+        if engine != "scraper_all" and (".m3u8" in low_url or ".mpd" in low_url):
             engine = "yt-dlp"
             if quality == "direct":
                 quality = "best"
@@ -899,6 +901,8 @@ class DownloadManager:
         job = {
             "id": job_id,
             "url": clean_url,
+            "source_url": source_url,
+            "auto_scrape_fallback": bool(payload.get("auto_scrape_fallback", True)),
             "title": (payload.get("title") or clean_url)[:200],
             "thumbnail": payload.get("thumbnail"),
             "extractor": payload.get("extractor") or engine,
@@ -906,6 +910,8 @@ class DownloadManager:
             "quality": quality,
             "destination": display_dest,
             "in_vault": in_vault,
+            "vault_subpath": vault_subpath if in_vault == "open" else "",
+            "vault_filename": None,
             "vault_auto_encrypt": auto_encrypt,
             "auto_encrypted": False,
             "allow_playlist": bool(payload.get("allow_playlist", False)),
@@ -917,6 +923,8 @@ class DownloadManager:
             "eta": None,
             "size": None,
             "filepath": None,
+            "downloaded_count": 0,
+            "total_items": 1,
             "error": None,
             "created_at": int(time.time()),
             "finished_at": None,
@@ -962,7 +970,9 @@ class DownloadManager:
                     job["progress"] = 0.0
                     self._save_locked()
 
-                if engine == "direct" and quality == "direct":
+                if engine == "scraper_all":
+                    self._run_scraper_fallback(job_id, "", force_all=True)
+                elif engine == "direct" and quality == "direct":
                     self._run_direct(job_id)
                 else:
                     self._run_yt_dlp(job_id)
@@ -1199,6 +1209,8 @@ class DownloadManager:
                                 self._save_locked()
                         return
 
+            should_fallback = False
+            orig_err = ""
             with self._lock:
                 self._procs.pop(job_id, None)
                 j = self._find_locked(job_id)
@@ -1207,13 +1219,19 @@ class DownloadManager:
                 if job_id in self._canceled:
                     j["status"] = "canceled"
                     j["error"] = "Cancelado pelo usuário"
+                    j["finished_at"] = int(time.time())
+                    self._save_locked()
+                    return
                 if rc == 0:
                     j["status"] = "done"
                     j["progress"] = 100.0
                     j["speed"] = None
                     j["eta"] = None
+                    j["downloaded_count"] = max(1, len(downloaded_files))
                     if in_vault:
                         j["filepath"] = None
+                        if downloaded_files:
+                            j["vault_filename"] = downloaded_files[0].name
                     if downloaded_files and in_vault != "encrypted":
                         try:
                             from .file_manager import THUMB_CACHE_DIR, enqueue_auto_cache_file
@@ -1228,67 +1246,23 @@ class DownloadManager:
                                 enqueue_auto_cache_file(dfp, cache_dir=cdir, file_mode=fmode)
                         except Exception:
                             pass
+                    j["finished_at"] = int(time.time())
+                    self._save_locked()
+                    return
+                orig_err = (" | ".join(last_err_lines) or f"yt-dlp saiu com código {rc}")[-300:]
+                if j.get("auto_scrape_fallback", True):
+                    j["auto_scrape_fallback"] = False
+                    should_fallback = True
                 else:
                     j["status"] = "error"
-                    j["error"] = (" | ".join(last_err_lines) or f"yt-dlp saiu com código {rc}")[-300:]
-                j["finished_at"] = int(time.time())
-                self._save_locked()
+                    j["error"] = orig_err
+                    j["finished_at"] = int(time.time())
+                    self._save_locked()
+                    return
+
+            if should_fallback:
+                self._run_scraper_fallback(job_id, orig_err, force_all=False)
         except Exception as exc:
-            if job_id not in self._canceled and rc == 0 and in_vault == "open":
-                with self._lock:
-                    j = self._find_locked(job_id)
-                    wants_auto_enc = bool(j and j.get("vault_auto_encrypt"))
-                if wants_auto_enc:
-                    from . import vault as vault_mod
-
-                    with self._lock:
-                        j = self._find_locked(job_id)
-                        if j:
-                            j["status"] = "processing"
-                            j["progress"] = 100.0
-                            j["speed"] = None
-                            j["eta"] = None
-                            self._save_locked()
-                    key_use = vault_key or vault_mod.get_active_key_passive()
-                    try:
-                        enc_names: List[str] = []
-                        if key_use is None:
-                            raise RuntimeError("Chave do Cofre indisponível em memória.")
-                        existing = [p for p in downloaded_files if p.is_file()]
-                        if not existing:
-                            raise RuntimeError("Arquivo baixado não encontrado para criptografar.")
-                        for fp_item in existing:
-                            enc_names.extend(vault_mod.encrypt_path_tree(fp_item, key_use, delete_original=True))
-                        with self._lock:
-                            self._procs.pop(job_id, None)
-                            j = self._find_locked(job_id)
-                            if j:
-                                j["status"] = "done"
-                                j["progress"] = 100.0
-                                j["filepath"] = None
-                                j["in_vault"] = "encrypted"
-                                j["auto_encrypted"] = True
-                                j["destination"] = "Cofre (AES-256) ← auto"
-                                if len(enc_names) == 1:
-                                    j["title"] = enc_names[0]
-                                elif len(enc_names) > 1:
-                                    j["title"] = f"{enc_names[0]} (+{len(enc_names) - 1} arquivos)"
-                                j["finished_at"] = int(time.time())
-                                self._save_locked()
-                        return
-                    except Exception as exc:
-                        with self._lock:
-                            self._procs.pop(job_id, None)
-                            j = self._find_locked(job_id)
-                            if j:
-                                j["status"] = "done"
-                                j["progress"] = 100.0
-                                j["filepath"] = None
-                                j["error"] = f"Baixado na Opção A, mas não foi possível mover para AES-256: {exc}"[:300]
-                                j["finished_at"] = int(time.time())
-                                self._save_locked()
-                        return
-
             with self._lock:
                 self._procs.pop(job_id, None)
                 j = self._find_locked(job_id)
@@ -1297,6 +1271,517 @@ class DownloadManager:
                     j["error"] = str(exc)[:300]
                     j["finished_at"] = int(time.time())
                     self._save_locked()
+
+    def _run_scraper_fallback(self, job_id: str, original_err: str, force_all: bool = False) -> None:
+        with self._lock:
+            job = self._find_locked(job_id)
+            if not job or job_id in self._canceled:
+                return
+            probe_target = job.get("source_url") or job["url"]
+            dest_dir = self._disk_dests.get(job_id) or Path(job["destination"])
+            in_vault = job.get("in_vault")
+            vault_key = self._vault_keys.get(job_id)
+            job["status"] = "downloading"
+            job["extractor"] = "Scraper (Auto)"
+            job["speed"] = None
+            job["eta"] = None
+            self._save_locked()
+
+        try:
+            scraped = _scraper_probe(probe_target)
+        except Exception as exc:
+            detail = getattr(exc, "detail", str(exc))
+            with self._lock:
+                j = self._find_locked(job_id)
+                if j:
+                    j["status"] = "canceled" if job_id in self._canceled else "error"
+                    msg = f"{original_err} | Scraper: {detail}" if original_err else f"Scraper: {detail}"
+                    j["error"] = msg[-300:]
+                    j["finished_at"] = int(time.time())
+                    self._save_locked()
+            return
+
+        if job_id in self._canceled:
+            with self._lock:
+                j = self._find_locked(job_id)
+                if j:
+                    j["status"] = "canceled"
+                    j["error"] = "Cancelado pelo usuário"
+                    j["finished_at"] = int(time.time())
+                    self._save_locked()
+            return
+
+        engine_found = scraped.get("engine")
+        items = scraped.get("media_items") or []
+
+        # Caso 1: arquivo direto
+        if engine_found == "direct":
+            with self._lock:
+                j = self._find_locked(job_id)
+                if not j:
+                    return
+                j["url"] = scraped["url"]
+                j["title"] = (scraped.get("title") or j["title"])[:200]
+                j["thumbnail"] = scraped.get("thumbnail") or j.get("thumbnail")
+                j["extractor"] = "Link Direto"
+                j["engine"] = "direct"
+                j["quality"] = "direct"
+                j["referer"] = scraped.get("url")
+                j["auto_scrape_fallback"] = False
+                self._save_locked()
+            self._run_direct(job_id)
+            return
+
+        if not items:
+            with self._lock:
+                j = self._find_locked(job_id)
+                if j:
+                    j["status"] = "error"
+                    j["error"] = (original_err or "Nenhuma mídia encontrada pelo scraper.")[-300:]
+                    j["finished_at"] = int(time.time())
+                    self._save_locked()
+            return
+
+        # Caso 2: 1 única mídia encontrada (e não forçou lote)
+        if len(items) == 1 and not force_all:
+            item = items[0]
+            item_url = item["url"]
+            low_u = item_url.lower()
+            use_ytdlp = item.get("engine") == "yt-dlp" or ".m3u8" in low_u or ".mpd" in low_u
+            with self._lock:
+                j = self._find_locked(job_id)
+                if not j:
+                    return
+                j["url"] = item_url
+                j["title"] = (scraped.get("title") or j["title"])[:200]
+                j["thumbnail"] = scraped.get("thumbnail") or j.get("thumbnail")
+                j["extractor"] = "Scraper + Iframe"
+                j["engine"] = "yt-dlp" if use_ytdlp else "direct"
+                if use_ytdlp and j.get("quality") == "direct":
+                    j["quality"] = "best"
+                elif not use_ytdlp:
+                    j["quality"] = "direct"
+                j["referer"] = item.get("referer") or scraped.get("url")
+                j["auto_scrape_fallback"] = False
+                self._save_locked()
+            if use_ytdlp:
+                self._run_yt_dlp(job_id)
+            else:
+                self._run_direct(job_id)
+            return
+
+        # Caso 3: múltiplas mídias (baixa todas numa pasta com o nome da página)
+        page_title = (scraped.get("title") or f"pagina_{job_id[:6]}").strip()
+        folder_name = _sanitize_filename(page_title, fallback=f"pagina_{job_id[:6]}")[:80]
+        batch_dir = dest_dir / folder_name
+        try:
+            batch_dir.mkdir(parents=True, exist_ok=True)
+            if in_vault:
+                os.chmod(batch_dir, 0o700)
+        except OSError as exc:
+            with self._lock:
+                j = self._find_locked(job_id)
+                if j:
+                    j["status"] = "error"
+                    j["error"] = f"Não foi possível criar pasta do lote: {exc}"[:300]
+                    j["finished_at"] = int(time.time())
+                    self._save_locked()
+            return
+
+        with self._lock:
+            self._disk_dests[job_id] = batch_dir
+            j = self._find_locked(job_id)
+            if not j:
+                return
+            if in_vault == "open":
+                old_sub = (j.get("vault_subpath") or "").strip("/")
+                new_sub = f"{old_sub}/{folder_name}" if old_sub else folder_name
+                j["vault_subpath"] = new_sub
+                j["destination"] = f"Cofre (Isolado)/{new_sub}"
+            elif not in_vault:
+                j["destination"] = str(batch_dir)
+            j["extractor"] = "Scraper (Lote)"
+            j["title"] = f"{page_title[:160]} (0/{len(items)})"
+            j["thumbnail"] = scraped.get("thumbnail") or j.get("thumbnail")
+            j["total_items"] = len(items)
+            j["progress"] = 0.0
+            j["auto_scrape_fallback"] = False
+            self._save_locked()
+
+        self._run_batch_scraped_items(job_id, batch_dir, items, page_title, in_vault, vault_key, scraped.get("url"))
+
+    def _download_single_direct_to_dir(
+        self,
+        job_id: str,
+        item_url: str,
+        batch_dir: Path,
+        prefix: str,
+        referer: Optional[str],
+        in_vault: Optional[str],
+        idx: int,
+        total: int,
+    ) -> Path:
+        dl_headers = {"User-Agent": _BROWSER_UA}
+        if referer:
+            dl_headers["Referer"] = referer
+            origin = _origin_from_url(referer)
+            if origin:
+                dl_headers["Origin"] = origin
+        req = urllib.request.Request(item_url, headers=dl_headers)
+        tmp_name = None
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                total_raw = resp.headers.get("Content-Length")
+                item_total = int(total_raw) if total_raw and total_raw.isdigit() else 0
+                raw_name = os.path.basename(urllib.parse.urlparse(resp.geturl() or item_url).path)
+                base_name = _sanitize_filename(raw_name, fallback=f"midia_{idx + 1}.mp4")
+                filename = f"{prefix}_{base_name}"
+                final_path = batch_dir / filename
+                if final_path.exists():
+                    final_path = batch_dir / f"{final_path.stem}_{uuid.uuid4().hex[:4]}{final_path.suffix}"
+
+                fd, tmp_name = tempfile.mkstemp(prefix=".s9dl.", dir=str(batch_dir))
+                downloaded = 0
+                t0 = time.monotonic()
+                with os.fdopen(fd, "wb") as fh:
+                    while True:
+                        if job_id in self._canceled:
+                            raise RuntimeError("Cancelado pelo usuário")
+                        chunk = resp.read(128 * 1024)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        downloaded += len(chunk)
+                        elapsed = max(0.1, time.monotonic() - t0)
+                        spd = downloaded / elapsed
+                        sub_pct = (downloaded / item_total) if item_total > 0 else 0.5
+                        overall = round(min(99.9, ((idx + sub_pct) / max(1, total)) * 100.0), 1)
+                        with self._lock:
+                            j = self._find_locked(job_id)
+                            if j:
+                                j["progress"] = overall
+                                j["speed"] = f"{_format_bytes(spd)}/s"
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.chmod(tmp_name, 0o600 if in_vault else 0o644)
+                os.replace(tmp_name, final_path)
+                tmp_name = None
+                return final_path
+        finally:
+            if tmp_name and os.path.exists(tmp_name):
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+
+    def _download_single_ytdlp_to_dir(
+        self,
+        job_id: str,
+        item_url: str,
+        batch_dir: Path,
+        prefix: str,
+        referer: Optional[str],
+        quality: str,
+        subtitles: bool,
+        idx: int,
+        total: int,
+    ) -> List[Path]:
+        q_use = "best" if quality == "direct" else quality
+        cmd = [
+            sys.executable,
+            "-m",
+            "yt_dlp",
+            "--newline",
+            "--no-color",
+            "--progress",
+            "--no-warnings",
+            "--restrict-filenames",
+            "--no-playlist",
+            *_js_runtime_args(),
+            "-P",
+            str(batch_dir),
+            "-o",
+            f"{prefix}_%(title).120s [%(id)s].%(ext)s",
+            "--progress-template",
+            "download:S9PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress._total_bytes_estimate_str)s",
+            "--print",
+            "after_move:S9FILE|%(filepath)s",
+        ]
+        if referer:
+            cmd += ["--referer", referer, "--user-agent", _BROWSER_UA]
+            origin = _origin_from_url(referer)
+            if origin:
+                cmd += ["--add-header", f"Origin:{origin}"]
+        if q_use == "mp3":
+            cmd += ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
+        elif q_use == "m4a":
+            cmd += ["-x", "--audio-format", "m4a", "--audio-quality", "0"]
+        elif q_use == "1080":
+            cmd += ["-f", "bv*[height<=1080]+ba/b[height<=1080]/best", "--merge-output-format", "mp4"]
+        elif q_use == "720":
+            cmd += ["-f", "bv*[height<=720]+ba/b[height<=720]/best", "--merge-output-format", "mp4"]
+        elif q_use == "480":
+            cmd += ["-f", "bv*[height<=480]+ba/b[height<=480]/best", "--merge-output-format", "mp4"]
+        else:
+            cmd += ["-f", "bv*+ba/b", "--merge-output-format", "mp4"]
+        if subtitles and q_use not in ("mp3", "m4a"):
+            cmd += ["--write-subs", "--write-auto-subs", "--sub-langs", "pt,pt-BR,en", "--convert-subs", "srt"]
+        cmd.append(item_url)
+
+        found_files: List[Path] = []
+        last_err: List[str] = []
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            env=_env_with_termux(),
+            start_new_session=True,
+        )
+        with self._lock:
+            self._procs[job_id] = proc
+        try:
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                if job_id in self._canceled:
+                    break
+                line = raw_line.strip()
+                if not line:
+                    continue
+                m_prog = _PROG_RE.match(line)
+                if m_prog:
+                    pct_raw, spd, eta, _sz = m_prog.groups()
+                    pct = 0.0
+                    try:
+                        pct = float(pct_raw.strip().rstrip("%"))
+                    except ValueError:
+                        pass
+                    overall = round(min(99.9, ((idx + max(0.0, min(100.0, pct)) / 100.0) / max(1, total)) * 100.0), 1)
+                    with self._lock:
+                        j = self._find_locked(job_id)
+                        if j and j["status"] == "downloading":
+                            j["progress"] = overall
+                            j["speed"] = _clean_metric(spd)
+                            j["eta"] = _clean_metric(eta)
+                    continue
+                m_file = _FILE_RE.match(line)
+                if m_file:
+                    fp = Path(m_file.group(1).strip())
+                    if fp not in found_files:
+                        found_files.append(fp)
+                    continue
+                if "ERROR:" in line or "error:" in line:
+                    last_err.append(line)
+            rc = proc.wait()
+        finally:
+            with self._lock:
+                self._procs.pop(job_id, None)
+
+        if rc != 0 and job_id not in self._canceled:
+            raise RuntimeError((" | ".join(last_err) or f"yt-dlp retornou código {rc}")[-220:])
+        return found_files
+
+    def _run_batch_scraped_items(
+        self,
+        job_id: str,
+        batch_dir: Path,
+        items: List[Dict[str, Any]],
+        page_title: str,
+        in_vault: Optional[str],
+        vault_key: Optional[bytes],
+        page_url: Optional[str],
+    ) -> None:
+        with self._lock:
+            j = self._find_locked(job_id)
+            if not j:
+                return
+            quality = j.get("quality") or "best"
+            subtitles = bool(j.get("subtitles", False))
+
+        downloaded_files: List[Path] = []
+        last_err = ""
+        total = len(items)
+        ok_count = 0
+
+        for idx, item in enumerate(items):
+            if job_id in self._canceled:
+                break
+            item_url = item["url"]
+            ref = item.get("referer") or page_url
+            low_u = item_url.lower()
+            use_ytdlp = item.get("engine") == "yt-dlp" or ".m3u8" in low_u or ".mpd" in low_u
+            prefix = f"{idx + 1:02d}"
+            try:
+                if use_ytdlp:
+                    fps = self._download_single_ytdlp_to_dir(
+                        job_id, item_url, batch_dir, prefix, ref, quality, subtitles, idx, total
+                    )
+                    downloaded_files.extend(fps)
+                    if fps:
+                        ok_count += 1
+                else:
+                    fp = self._download_single_direct_to_dir(
+                        job_id, item_url, batch_dir, prefix, ref, in_vault, idx, total
+                    )
+                    downloaded_files.append(fp)
+                    ok_count += 1
+            except Exception as exc:
+                last_err = str(exc)[:220]
+            with self._lock:
+                j = self._find_locked(job_id)
+                if j:
+                    j["title"] = f"{page_title[:160]} ({ok_count}/{total})"
+                    j["downloaded_count"] = ok_count
+                    j["progress"] = round(min(99.9, ((idx + 1) / max(1, total)) * 100.0), 1)
+                    self._save_locked()
+
+        if job_id in self._canceled:
+            with self._lock:
+                j = self._find_locked(job_id)
+                if j:
+                    j["status"] = "canceled"
+                    j["error"] = "Cancelado pelo usuário"
+                    j["finished_at"] = int(time.time())
+                    self._save_locked()
+            return
+
+        if not downloaded_files:
+            with self._lock:
+                j = self._find_locked(job_id)
+                if j:
+                    j["status"] = "error"
+                    j["error"] = (f"Nenhuma das {total} mídias pôde ser baixada. {last_err}")[:300]
+                    j["finished_at"] = int(time.time())
+                    self._save_locked()
+            return
+
+        total_bytes = sum(p.stat().st_size for p in downloaded_files if p.exists())
+        size_label = _format_bytes(total_bytes)
+
+        if in_vault == "encrypted":
+            try:
+                with self._lock:
+                    j = self._find_locked(job_id)
+                    if j:
+                        j["status"] = "processing"
+                        j["progress"] = 100.0
+                        j["speed"] = None
+                        j["eta"] = None
+                        self._save_locked()
+                if vault_key is None:
+                    raise RuntimeError("Chave do Cofre indisponível em memória.")
+                enc_names = self._encrypt_dir_into_vault(job_id, batch_dir, vault_key)
+                with self._lock:
+                    j = self._find_locked(job_id)
+                    if j:
+                        j["status"] = "done"
+                        j["progress"] = 100.0
+                        j["size"] = size_label
+                        j["filepath"] = None
+                        j["downloaded_count"] = len(enc_names)
+                        j["title"] = f"{page_title[:150]} ({len(enc_names)} criptografados)"
+                        j["finished_at"] = int(time.time())
+                        self._save_locked()
+                return
+            except Exception as exc:
+                with self._lock:
+                    j = self._find_locked(job_id)
+                    if j:
+                        j["status"] = "error"
+                        j["error"] = f"Erro ao criptografar lote: {exc}"[:300]
+                        j["finished_at"] = int(time.time())
+                        self._save_locked()
+                return
+
+        if in_vault == "open":
+            with self._lock:
+                j = self._find_locked(job_id)
+                wants_auto_enc = bool(j and j.get("vault_auto_encrypt"))
+            if wants_auto_enc:
+                from . import vault as vault_mod
+
+                with self._lock:
+                    j = self._find_locked(job_id)
+                    if j:
+                        j["status"] = "processing"
+                        j["progress"] = 100.0
+                        j["speed"] = None
+                        j["eta"] = None
+                        self._save_locked()
+                key_use = vault_key or vault_mod.get_active_key_passive()
+                try:
+                    if key_use is None:
+                        raise RuntimeError("Chave do Cofre indisponível em memória.")
+                    enc_names: List[str] = []
+                    for fp_item in [p for p in downloaded_files if p.is_file()]:
+                        enc_names.extend(vault_mod.encrypt_path_tree(fp_item, key_use, delete_original=True))
+                    try:
+                        if batch_dir.exists() and not any(batch_dir.iterdir()):
+                            batch_dir.rmdir()
+                    except OSError:
+                        pass
+                    with self._lock:
+                        j = self._find_locked(job_id)
+                        if j:
+                            j["status"] = "done"
+                            j["progress"] = 100.0
+                            j["size"] = size_label
+                            j["filepath"] = None
+                            j["in_vault"] = "encrypted"
+                            j["auto_encrypted"] = True
+                            j["destination"] = "Cofre (AES-256) ← auto"
+                            j["downloaded_count"] = len(enc_names)
+                            j["title"] = f"{page_title[:150]} ({len(enc_names)} criptografados)"
+                            j["finished_at"] = int(time.time())
+                            self._save_locked()
+                    return
+                except Exception as exc:
+                    with self._lock:
+                        j = self._find_locked(job_id)
+                        if j:
+                            j["status"] = "done"
+                            j["progress"] = 100.0
+                            j["size"] = size_label
+                            j["filepath"] = None
+                            j["error"] = f"Baixado na Opção A, mas erro ao mover para AES-256: {exc}"[:300]
+                            j["finished_at"] = int(time.time())
+                            self._save_locked()
+                    return
+
+        with self._lock:
+            j = self._find_locked(job_id)
+            if j:
+                j["status"] = "done"
+                j["progress"] = 100.0
+                j["speed"] = None
+                j["eta"] = None
+                j["size"] = size_label
+                j["downloaded_count"] = ok_count
+                j["title"] = f"{page_title[:160]} ({ok_count}/{total})"
+                if in_vault:
+                    j["filepath"] = None
+                    j["vault_filename"] = downloaded_files[0].name if len(downloaded_files) == 1 else None
+                else:
+                    j["filepath"] = str(batch_dir)
+                if ok_count < total:
+                    j["error"] = f"{total - ok_count} mídia(s) falharam. Último erro: {last_err}"[:300]
+                j["finished_at"] = int(time.time())
+                self._save_locked()
+
+        try:
+            from .file_manager import THUMB_CACHE_DIR, enqueue_auto_cache_file
+
+            if in_vault == "open":
+                from . import vault as vault_mod
+
+                cdir, fmode = vault_mod.VAULT_CACHE_DIR, 0o600
+            else:
+                cdir, fmode = THUMB_CACHE_DIR, 0o600
+            for dfp in downloaded_files:
+                enqueue_auto_cache_file(dfp, cache_dir=cdir, file_mode=fmode)
+        except Exception:
+            pass
 
     def _run_direct(self, job_id: str) -> None:
         with self._lock:
@@ -1429,6 +1914,9 @@ class DownloadManager:
                         j["eta"] = None
                         j["size"] = _format_bytes(downloaded)
                         j["filepath"] = None if in_vault else str(final_path)
+                        if in_vault == "open":
+                            j["vault_filename"] = final_path.name
+                        j["downloaded_count"] = 1
                         j["title"] = final_path.name
                         j["finished_at"] = int(time.time())
                         self._save_locked()

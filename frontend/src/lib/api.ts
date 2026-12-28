@@ -343,6 +343,8 @@ export const api = {
   listDownloadJobs: () => request<DownloadJob[]>('/api/downloader/jobs'),
   createDownloadJob: (body: {
     url: string;
+    source_url?: string | null;
+    auto_scrape_fallback?: boolean;
     quality: string;
     destination?: string;
     allow_playlist?: boolean;
@@ -553,6 +555,23 @@ export const api = {
       is_dir?: boolean;
       moved: boolean;
     }>('/api/vault/import-from-server', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  vaultImportBatch: (body: {
+    source_paths: string[];
+    target_mode: 'open' | 'encrypted';
+    dest_rel_dir?: string;
+    delete_original?: boolean;
+  }) =>
+    request<{
+      ok: boolean;
+      imported: number;
+      failed: number;
+      moved: boolean;
+      mode: 'open' | 'encrypted';
+      errors: string[];
+    }>('/api/vault/import-batch', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

@@ -1,7 +1,9 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  Copy,
   Download,
+  ExternalLink,
   FolderOpen,
   Globe,
   Link2,
@@ -10,6 +12,7 @@ import {
   Lock,
   Music,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldCheck,
   Sparkles,
@@ -32,6 +35,7 @@ interface Props {
   onAuthRequired: () => void;
   onNotify: (type: 'ok' | 'err', text: string) => void;
   onOpenFolder: (path: string) => void;
+  onOpenVault?: (target: { mode: 'open' | 'encrypted'; path?: string; highlight?: string }) => void;
   onOpenTab?: (tab: NavTab) => void;
   onVaultUnlocked?: (st: VaultStatus) => void;
 }
@@ -79,6 +83,7 @@ export function DownloaderView({
   onAuthRequired,
   onNotify,
   onOpenFolder,
+  onOpenVault,
   onOpenTab,
   onVaultUnlocked,
 }: Props) {
@@ -209,12 +214,17 @@ export function DownloaderView({
     [refreshJobs, onVaultUnlocked, onNotify]
   );
 
-  const handleStartDownload = async (directUrl?: string) => {
+  const handleStartDownload = async (directUrl?: string, downloadAllScraped = false) => {
     const selectedItem =
-      probe && probe.engine === 'scraper' && selectedScrapedUrl
+      !downloadAllScraped && probe && probe.engine === 'scraper' && selectedScrapedUrl
         ? probe.media_items.find((i) => i.url === selectedScrapedUrl)
         : undefined;
-    const targetUrl = (directUrl || selectedItem?.url || probe?.url || url).trim();
+    const sourceUrl = (probe?.url || directUrl || url).trim();
+    const targetUrl = (
+      downloadAllScraped
+        ? probe?.url || url
+        : directUrl || selectedItem?.url || probe?.url || url
+    ).trim();
     if (!targetUrl) {
       onNotify('err', 'Cole uma URL antes de baixar.');
       return;
@@ -222,17 +232,22 @@ export function DownloaderView({
     const isHlsOrDash =
       targetUrl.toLowerCase().includes('.m3u8') ||
       targetUrl.toLowerCase().includes('.mpd');
-    const chosenEngine =
-      selectedItem?.engine ||
-      (isHlsOrDash
-        ? 'yt-dlp'
-        : probe?.engine === 'direct'
-        ? 'direct'
-        : probe?.engine === 'scraper' && selectedItem
-        ? 'direct'
-        : 'yt-dlp');
+    const chosenEngine = downloadAllScraped
+      ? 'scraper_all'
+      : selectedItem?.engine ||
+        (isHlsOrDash
+          ? 'yt-dlp'
+          : probe?.engine === 'direct'
+          ? 'direct'
+          : probe?.engine === 'scraper' && selectedItem
+          ? 'direct'
+          : 'yt-dlp');
     const chosenQuality =
-      chosenEngine === 'direct' ? 'direct' : quality === 'direct' ? 'best' : quality;
+      chosenEngine === 'direct'
+        ? 'direct'
+        : quality === 'direct'
+        ? 'best'
+        : quality;
 
     if (vaultMode !== 'none' && !status?.vault_unlocked) {
       onNotify('err', 'Destranque o Cofre antes de baixar diretamente para ele.');
@@ -243,6 +258,8 @@ export function DownloaderView({
     try {
       await api.createDownloadJob({
         url: targetUrl,
+        source_url: sourceUrl || targetUrl,
+        auto_scrape_fallback: !selectedItem,
         quality: chosenQuality,
         destination: vaultMode === 'none' ? destination || undefined : undefined,
         allow_playlist: allowPlaylist,
@@ -250,7 +267,7 @@ export function DownloaderView({
         engine: chosenEngine,
         title: probe?.title || null,
         thumbnail: probe?.thumbnail || null,
-        extractor: probe?.extractor || null,
+        extractor: downloadAllScraped ? 'Scraper (Lote)' : probe?.extractor || null,
         referer: selectedItem?.referer || probe?.url || null,
         vault_mode: vaultMode,
         vault_subpath: vaultMode === 'open' ? vaultSubpath : '',
@@ -258,7 +275,9 @@ export function DownloaderView({
       });
       onNotify(
         'ok',
-        vaultMode === 'none'
+        downloadAllScraped
+          ? `Lote de ${probe?.media_items.length || 0} mídias adicionado à fila em subpasta!`
+          : vaultMode === 'none'
           ? 'Download adicionado à fila!'
           : vaultMode === 'open'
           ? vaultAutoEncrypt
@@ -274,6 +293,50 @@ export function DownloaderView({
       handleError(err);
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleRedownload = async (job: DownloadJob) => {
+    const link = (job.source_url || job.url || '').trim();
+    if (!link) return;
+    const isVaultJob = Boolean(job.in_vault);
+    if (isVaultJob && !status?.vault_unlocked) {
+      onNotify('err', 'Destranque o Cofre para baixar novamente direto nele (ou carregue a URL acima).');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await api.createDownloadJob({
+        url: link,
+        source_url: link,
+        auto_scrape_fallback: true,
+        quality: job.quality || 'best',
+        destination: !isVaultJob ? job.destination || destination || undefined : undefined,
+        allow_playlist: Boolean(job.allow_playlist),
+        subtitles: Boolean(job.subtitles),
+        engine: job.engine === 'scraper_all' ? 'scraper_all' : job.engine === 'direct' ? 'direct' : 'yt-dlp',
+        title: job.title || null,
+        thumbnail: job.thumbnail || null,
+        extractor: job.extractor || null,
+        vault_mode: job.in_vault || 'none',
+        vault_subpath: job.in_vault === 'open' ? job.vault_subpath || '' : '',
+        vault_auto_encrypt: Boolean(job.vault_auto_encrypt),
+      });
+      onNotify('ok', 'Download reenviado para a fila!');
+      await refreshJobs();
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCopyUrl = async (link: string) => {
+    try {
+      await navigator.clipboard.writeText(link);
+      onNotify('ok', 'Link copiado!');
+    } catch {
+      onNotify('err', 'Não foi possível copiar o link.');
     }
   };
 
@@ -458,8 +521,21 @@ export function DownloaderView({
 
             {probe.engine === 'scraper' && probe.media_items.length > 0 && (
               <div className="space-y-1.5 pt-2 border-t border-white/[0.07]">
-                <div className="text-[11px] font-medium text-zinc-400">
-                  Mídias encontradas pelo scraper ({probe.media_items.length}):
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] font-medium text-zinc-400">
+                    Mídias encontradas pelo scraper ({probe.media_items.length}):
+                  </div>
+                  {probe.media_items.length > 1 && (
+                    <button
+                      type="button"
+                      disabled={submitting || (vaultMode !== 'none' && !status?.vault_unlocked)}
+                      onClick={() => handleStartDownload(undefined, true)}
+                      className="btn-secondary py-1 px-2.5 text-[11px] border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/15"
+                    >
+                      <Download className="h-3 w-3" />
+                      Baixar todos ({probe.media_items.length}) em pasta
+                    </button>
+                  )}
                 </div>
                 <div className="max-h-40 overflow-y-auto space-y-1">
                   {probe.media_items.map((item) => (
@@ -797,9 +873,41 @@ export function DownloaderView({
                       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-zinc-400 font-mono">
                         <span>{job.extractor}</span>
                         {job.size && <span>{job.size}</span>}
-                        <span className="truncate max-w-[260px] text-zinc-500">
+                        <span className="truncate max-w-[300px] text-zinc-500" title={job.destination}>
                           {job.destination}
                         </span>
+                      </div>
+                    )}
+
+                    {(job.source_url || job.url) && (
+                      <div className="mt-1 flex items-center gap-1.5 text-[11px] text-zinc-500 min-w-0">
+                        <Link2 className="h-3 w-3 shrink-0 text-zinc-500" />
+                        <a
+                          href={job.source_url || job.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="truncate font-mono hover:text-sky-300 transition"
+                          title={job.source_url || job.url}
+                        >
+                          {job.source_url || job.url}
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyUrl(job.source_url || job.url)}
+                          className="shrink-0 rounded p-0.5 text-zinc-500 hover:bg-white/[0.07] hover:text-zinc-200"
+                          title="Copiar link original"
+                        >
+                          <Copy className="h-3 w-3" />
+                        </button>
+                        <a
+                          href={job.source_url || job.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="shrink-0 rounded p-0.5 text-zinc-500 hover:bg-white/[0.07] hover:text-sky-300"
+                          title="Abrir link no navegador"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
                       </div>
                     )}
 
@@ -810,16 +918,32 @@ export function DownloaderView({
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {job.status === 'done' && job.in_vault && onOpenTab && (
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {job.status === 'done' && job.in_vault && (onOpenVault || onOpenTab) && (
                       <button
                         type="button"
-                        onClick={() => onOpenTab('vault')}
-                        className="btn-secondary py-1.5 px-3 text-xs border-amber-500/30 text-amber-200 hover:bg-amber-500/15"
-                        title="Abrir no Cofre Seguro"
+                        onClick={() => {
+                          if (onOpenVault) {
+                            onOpenVault({
+                              mode: job.in_vault === 'encrypted' ? 'encrypted' : 'open',
+                              path: job.in_vault === 'open' ? job.vault_subpath || '' : '',
+                              highlight: job.in_vault === 'open' ? job.vault_filename || undefined : undefined,
+                            });
+                          } else if (onOpenTab) {
+                            onOpenTab('vault');
+                          }
+                        }}
+                        className="btn-secondary py-1.5 px-3 text-xs border-amber-500/35 text-amber-200 hover:bg-amber-500/15"
+                        title={
+                          job.in_vault === 'encrypted'
+                            ? 'Abrir na aba Criptografado (AES-256)'
+                            : job.vault_filename
+                            ? `Ir para ${job.vault_filename} no Cofre`
+                            : `Abrir ${job.destination} no Cofre`
+                        }
                       >
                         <Lock className="h-3.5 w-3.5" />
-                        <span className="hidden sm:inline">Abrir no Cofre</span>
+                        <span>Abrir no Cofre</span>
                       </button>
                     )}
                     {job.status === 'done' && !job.in_vault && (
@@ -830,8 +954,35 @@ export function DownloaderView({
                         title="Abrir pasta no Explorador de Arquivos"
                       >
                         <FolderOpen className="h-3.5 w-3.5" />
-                        <span className="hidden sm:inline">Abrir Pasta</span>
+                        <span>Abrir Pasta</span>
                       </button>
+                    )}
+                    {!active && (job.source_url || job.url) && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => handleRedownload(job)}
+                          className="btn-secondary py-1.5 px-2.5 text-xs"
+                          title="Baixar novamente com este link"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          <span className="hidden md:inline">Baixar de novo</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const link = job.source_url || job.url;
+                            setUrl(link);
+                            setProbe(null);
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                          }}
+                          className="rounded-lg p-2 text-zinc-400 hover:bg-white/[0.07] hover:text-zinc-100"
+                          title="Carregar link no formulário acima"
+                        >
+                          <Link2 className="h-3.5 w-3.5" />
+                        </button>
+                      </>
                     )}
                     {active && (
                       <button
