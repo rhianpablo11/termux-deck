@@ -54,6 +54,7 @@ import { VideoHoverThumb } from '../components/VideoHoverThumb';
 import type {
   FileBookmark,
   FileEntry,
+  FilesNavTarget,
   NavTab,
   SubtitleTrack,
   UpscalePreviewStatus,
@@ -64,6 +65,7 @@ import type {
 
 interface Props {
   initialPath?: string | null;
+  initialTarget?: FilesNavTarget | null;
   canVault?: boolean;
   onOpenTab?: (tab: NavTab) => void;
   onAuthRequired: () => void;
@@ -100,11 +102,14 @@ function formatDate(ts: number): string {
 
 export function FilesView({
   initialPath,
+  initialTarget = null,
   canVault = false,
   onOpenTab,
   onAuthRequired,
   onNotify,
 }: Props) {
+  const [highlightName, setHighlightName] = useState<string | null>(null);
+  const lastTargetTsRef = useRef<number>(0);
   const [bookmarks, setBookmarks] = useState<FileBookmark[]>([]);
   const [currentPath, setCurrentPath] = useState<string>('');
   const [parentPath, setParentPath] = useState<string | null>(null);
@@ -254,16 +259,40 @@ export function FilesView({
       .getBookmarks()
       .then((bms) => {
         setBookmarks(bms);
-        if (initialPath) {
-          loadDir(initialPath);
+        const targetDir = initialTarget?.path || initialPath;
+        if (targetDir) {
+          if (initialTarget?.ts) lastTargetTsRef.current = initialTarget.ts;
+          if (initialTarget?.highlight) {
+            setSearch('');
+            setTypeFilter('all');
+            setHighlightName(initialTarget.highlight);
+          }
+          loadDir(targetDir);
           return;
         }
         const homeBm = bms.find((b) => b.label === 'Home');
         loadDir(homeBm ? homeBm.path : bms[0]?.path);
       })
-      .catch(() => loadDir(initialPath || undefined));
+      .catch(() => loadDir(initialTarget?.path || initialPath || undefined));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialPath]);
+
+  useEffect(() => {
+    if (!initialTarget || initialTarget.ts === lastTargetTsRef.current) return;
+    lastTargetTsRef.current = initialTarget.ts;
+    if (initialTarget.highlight) {
+      setSearch('');
+      setTypeFilter('all');
+      setHighlightName(initialTarget.highlight);
+    }
+    loadDir(initialTarget.path);
+  }, [initialTarget, loadDir]);
+
+  useEffect(() => {
+    if (!highlightName) return;
+    const clearTimer = setTimeout(() => setHighlightName(null), 5000);
+    return () => clearTimeout(clearTimer);
+  }, [highlightName]);
 
   const filteredEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -303,6 +332,20 @@ export function FilesView({
       return diff !== 0 ? diff * mult : cmpName(a, b);
     });
   }, [entries, search, typeFilter, sortBy, sortDir]);
+
+  useEffect(() => {
+    if (!highlightName || loading) return;
+    const t = setTimeout(() => {
+      const nodes = document.querySelectorAll<HTMLElement>('[data-entry-name]');
+      for (const el of nodes) {
+        if (el.getAttribute('data-entry-name') === highlightName) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          break;
+        }
+      }
+    }, 120);
+    return () => clearTimeout(t);
+  }, [highlightName, loading, filteredEntries, viewMode]);
 
   const mediaEntries = useMemo(
     () =>
@@ -1491,11 +1534,15 @@ export function FilesView({
                     (entry.is_image || entry.is_video) &&
                     !failedThumbs[entry.path];
                   const isSel = selectedPaths.has(entry.path);
+                  const isHl = Boolean(highlightName && entry.name === highlightName);
                   return (
                     <div
                       key={entry.path}
+                      data-entry-name={entry.name}
                       className={`group relative flex flex-col overflow-hidden rounded-xl border transition ${
-                        isSel
+                        isHl
+                          ? 'border-emerald-400 bg-emerald-500/15 ring-2 ring-emerald-400/80 shadow-lg shadow-emerald-500/20'
+                          : isSel
                           ? 'border-emerald-400/70 bg-emerald-500/12 ring-1 ring-emerald-400/40'
                           : 'border-white/[0.07] bg-white/[0.03] hover:border-emerald-500/35 hover:bg-white/[0.06]'
                       }`}
@@ -1706,10 +1753,18 @@ export function FilesView({
             <tbody className="divide-y divide-white/[0.05]">
               {filteredEntries.map((entry) => {
                 const isSel = selectedPaths.has(entry.path);
+                const isHl = Boolean(highlightName && entry.name === highlightName);
                 return (
                 <tr
                   key={entry.path}
-                  className={`transition ${isSel ? 'bg-emerald-500/10' : 'hover:bg-white/[0.03]'}`}
+                  data-entry-name={entry.name}
+                  className={`transition ${
+                    isHl
+                      ? 'bg-emerald-500/15 ring-1 ring-inset ring-emerald-400/80'
+                      : isSel
+                      ? 'bg-emerald-500/10'
+                      : 'hover:bg-white/[0.03]'
+                  }`}
                 >
                   {selectMode && (
                     <td className="pl-4 pr-1 py-2.5">

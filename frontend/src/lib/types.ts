@@ -244,6 +244,8 @@ export interface DownloadProbeResult {
   extractor: string;
   thumbnail?: string | null;
   duration?: number | null;
+  resolution?: string | null;
+  available_resolutions?: string[];
   is_playlist: boolean;
   playlist_count?: number | null;
   content_type?: string | null;
@@ -261,6 +263,8 @@ export interface DownloadJob {
   extractor: string;
   engine: 'yt-dlp' | 'direct' | 'scraper' | 'scraper_all';
   quality: string;
+  resolution?: string | null;
+  filename?: string | null;
   destination: string;
   in_vault?: 'open' | 'encrypted' | null;
   vault_subpath?: string | null;
@@ -402,6 +406,7 @@ export interface MediaSettings {
   auto_cache_new_files?: boolean;
   auto_subtitles?: boolean;
   auto_subtitles_lang?: string;
+  vault_locked_storage_mode?: 'cache' | 'hidden';
 }
 
 export interface ArchiveExtractResult {
@@ -837,6 +842,12 @@ export interface DuplicatesReport {
   groups: DuplicateGroup[];
   vault_wasted_bytes: number;
   vault_groups: DuplicateGroup[];
+}
+
+export interface FilesNavTarget {
+  path: string;
+  highlight?: string;
+  ts: number;
 }
 
 export interface VaultNavTarget {

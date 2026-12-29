@@ -346,6 +346,7 @@ export const api = {
     source_url?: string | null;
     auto_scrape_fallback?: boolean;
     quality: string;
+    resolution?: string | null;
     destination?: string;
     allow_playlist?: boolean;
     subtitles?: boolean;

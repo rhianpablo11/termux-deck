@@ -910,14 +910,32 @@ export function VaultView({
     lastTargetTsRef.current = initialTarget.ts;
     setMode(initialTarget.mode);
     if (initialTarget.mode === 'open') {
+      if (initialTarget.highlight) {
+        setSearch('');
+        setTypeFilter('all');
+        setHighlightName(initialTarget.highlight);
+      }
       loadOpen(initialTarget.path || '');
       if (initialTarget.highlight) {
-        setHighlightName(initialTarget.highlight);
         const timer = setTimeout(() => setHighlightName(null), 5000);
         return () => clearTimeout(timer);
       }
     }
   }, [status?.unlocked, initialTarget, loadOpen]);
+
+  useEffect(() => {
+    if (!highlightName || mode !== 'open') return;
+    const t = setTimeout(() => {
+      const nodes = document.querySelectorAll<HTMLElement>('[data-vault-entry-name]');
+      for (const el of nodes) {
+        if (el.getAttribute('data-vault-entry-name') === highlightName) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          break;
+        }
+      }
+    }, 150);
+    return () => clearTimeout(t);
+  }, [highlightName, mode, openEntries, viewMode]);
 
   const filteredOpenEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -1758,11 +1776,15 @@ export function VaultView({
                       <FileIcon className="h-7 w-7 text-zinc-500" />
                     );
                     const isSel = selectedKeys.has(e.path);
+                    const isHl = Boolean(highlightName && e.name === highlightName);
                     return (
                       <div
                         key={e.path}
+                        data-vault-entry-name={e.name}
                         className={`group relative flex flex-col overflow-hidden rounded-xl border transition ${
-                          isSel
+                          isHl
+                            ? 'border-amber-400 bg-amber-500/15 ring-2 ring-amber-400/80 shadow-lg shadow-amber-500/20'
+                            : isSel
                             ? 'border-emerald-400/70 bg-emerald-500/12 ring-1 ring-emerald-400/40'
                             : 'border-white/[0.07] bg-white/[0.03] hover:border-emerald-500/35 hover:bg-white/[0.06]'
                         }`}
@@ -1969,6 +1991,7 @@ export function VaultView({
             {filteredOpenEntries.map((e) => (
               <div
                 key={e.path}
+                data-vault-entry-name={e.name}
                 className={`flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-white/[0.03] transition ${
                   highlightName && e.name === highlightName
                     ? 'bg-amber-500/15 ring-1 ring-inset ring-amber-400/60'

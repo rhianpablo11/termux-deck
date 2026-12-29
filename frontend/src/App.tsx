@@ -25,6 +25,7 @@ import { api, ApiError } from './lib/api';
 import { useTheme } from './lib/theme';
 import type {
   AuthStatus,
+  FilesNavTarget,
   NavTab,
   ServiceFormPayload,
   ServiceItem,
@@ -98,7 +99,7 @@ export default function App() {
   const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
   const [logDrawerId, setLogDrawerId] = useState<string | null>(null);
-  const [filesInitialPath, setFilesInitialPath] = useState<string | null>(null);
+  const [filesInitialTarget, setFilesInitialTarget] = useState<FilesNavTarget | null>(null);
   const [vaultInitialTarget, setVaultInitialTarget] = useState<VaultNavTarget | null>(null);
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [appVersion, setAppVersion] = useState<string>('1.6.0');
@@ -583,8 +584,8 @@ export default function App() {
             <DownloaderView
               onAuthRequired={forceRelogin}
               onNotify={notify}
-              onOpenFolder={(dir) => {
-                setFilesInitialPath(dir);
+              onOpenFolder={(dir, highlight) => {
+                setFilesInitialTarget({ path: dir, highlight, ts: Date.now() });
                 setTab('files');
               }}
               onOpenVault={(target) => {
@@ -602,7 +603,7 @@ export default function App() {
               onAuthRequired={forceRelogin}
               onNotify={notify}
               onOpenFolder={(dir) => {
-                setFilesInitialPath(dir);
+                setFilesInitialTarget({ path: dir, ts: Date.now() });
                 setTab('files');
               }}
               onOpenTab={(t) => setTab(t)}
@@ -611,7 +612,7 @@ export default function App() {
           )}
           {tab === 'files' && can('files') && (
             <FilesView
-              initialPath={filesInitialPath}
+              initialTarget={filesInitialTarget}
               canVault={can('vault')}
               onOpenTab={(t) => setTab(t)}
               onAuthRequired={forceRelogin}
@@ -623,7 +624,7 @@ export default function App() {
               canFiles={can('files')}
               initialTarget={vaultInitialTarget}
               onOpenFolder={(dir) => {
-                setFilesInitialPath(dir);
+                setFilesInitialTarget({ path: dir, ts: Date.now() });
                 setTab('files');
               }}
               onAuthRequired={forceRelogin}

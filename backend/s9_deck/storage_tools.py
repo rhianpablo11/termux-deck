@@ -404,6 +404,7 @@ def analyze_storage(
     scope: str = "full",
     vault_unlocked: bool = False,
     vault_key: Optional[bytes] = None,
+    locked_vault_mode: str = "cache",
 ) -> Dict[str, Any]:
     root = scan_root.resolve()
     try:
@@ -501,10 +502,12 @@ def analyze_storage(
         cache_system_count += deck_c
 
         if not vault_unlocked:
-            # STEALTH MODE: fold Vault size silently into "Cache & Sistema" with ZERO mention of Vault
-            vb, vc = _dir_size_fast(VAULT_DIR)
-            cache_system_bytes += vb
-            cache_system_count += vc
+            if locked_vault_mode != "hidden":
+                # STEALTH MODE ("cache"): fold Vault size silently into "Cache & Sistema" with ZERO mention of Vault
+                vb, vc = _dir_size_fast(VAULT_DIR)
+                cache_system_bytes += vb
+                cache_system_count += vc
+            # When locked_vault_mode == "hidden", omit Vault completely (not even summed into cache)
         else:
             v_cats = _empty_categories()
             v_top: List[Dict[str, Any]] = []

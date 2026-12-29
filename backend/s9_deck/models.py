@@ -206,6 +206,7 @@ class DownloadJobCreate(BaseModel):
     source_url: Optional[str] = Field(default=None, max_length=2048)
     auto_scrape_fallback: bool = Field(default=True)
     quality: str = Field(default="best")
+    resolution: Optional[str] = Field(default=None, max_length=64)
     destination: Optional[str] = Field(default=None, max_length=500)
     allow_playlist: bool = Field(default=False)
     subtitles: bool = Field(default=False)
@@ -357,6 +358,7 @@ class MediaSettingsUpdate(BaseModel):
     auto_cache_new_files: Optional[bool] = None
     auto_subtitles: Optional[bool] = None
     auto_subtitles_lang: Optional[str] = None
+    vault_locked_storage_mode: Optional[str] = None
 
 
 class ArchiveExtractRequest(BaseModel):

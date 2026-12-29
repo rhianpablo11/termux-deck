@@ -34,7 +34,7 @@ import type {
 interface Props {
   onAuthRequired: () => void;
   onNotify: (type: 'ok' | 'err', text: string) => void;
-  onOpenFolder: (path: string) => void;
+  onOpenFolder: (path: string, highlight?: string) => void;
   onOpenVault?: (target: { mode: 'open' | 'encrypted'; path?: string; highlight?: string }) => void;
   onOpenTab?: (tab: NavTab) => void;
   onVaultUnlocked?: (st: VaultStatus) => void;
@@ -261,6 +261,7 @@ export function DownloaderView({
         source_url: sourceUrl || targetUrl,
         auto_scrape_fallback: !selectedItem,
         quality: chosenQuality,
+        resolution: probe?.resolution || null,
         destination: vaultMode === 'none' ? destination || undefined : undefined,
         allow_playlist: allowPlaylist,
         subtitles,
@@ -509,7 +510,25 @@ export function DownloaderView({
                       {formatDuration(Math.round(probe.duration))}
                     </span>
                   )}
+                  {probe.resolution && (
+                    <span className="rounded-md bg-violet-500/15 border border-violet-500/30 px-2 py-0.5 text-[10px] font-mono font-medium text-violet-200">
+                      {probe.resolution}
+                    </span>
+                  )}
                 </div>
+                {probe.available_resolutions && probe.available_resolutions.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1 text-[10px] font-mono text-zinc-400">
+                    <span>Disponível:</span>
+                    {probe.available_resolutions.map((r) => (
+                      <span
+                        key={r}
+                        className="rounded bg-white/[0.05] px-1.5 py-0.5 text-zinc-300"
+                      >
+                        {r}
+                      </span>
+                    ))}
+                  </div>
+                )}
                 <h3 className="text-sm font-semibold text-zinc-100 line-clamp-2">
                   {probe.title}
                 </h3>
@@ -848,6 +867,11 @@ export function DownloaderView({
                       <span className="rounded-md bg-white/[0.05] px-1.5 py-0.5 text-[10px] font-mono text-zinc-400">
                         {job.quality}
                       </span>
+                      {job.resolution && (
+                        <span className="rounded-md border border-violet-500/30 bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-mono font-medium text-violet-200">
+                          {job.resolution}
+                        </span>
+                      )}
                     </div>
 
                     {active && (
@@ -949,9 +973,14 @@ export function DownloaderView({
                     {job.status === 'done' && !job.in_vault && (
                       <button
                         type="button"
-                        onClick={() => onOpenFolder(job.destination)}
+                        onClick={() => {
+                          const fname =
+                            job.filename ||
+                            (job.filepath ? job.filepath.split('/').pop() : undefined);
+                          onOpenFolder(job.destination, fname);
+                        }}
                         className="btn-secondary py-1.5 px-3 text-xs"
-                        title="Abrir pasta no Explorador de Arquivos"
+                        title="Abrir pasta e destacar o arquivo baixado"
                       >
                         <FolderOpen className="h-3.5 w-3.5" />
                         <span>Abrir Pasta</span>

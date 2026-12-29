@@ -1944,6 +1944,66 @@ export function SystemView({
             </div>
           </div>
 
+          {/* Cofre trancado na Análise de Armazenamento */}
+          <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 p-4 space-y-2.5">
+            <div>
+              <div className="text-xs font-medium text-zinc-200">
+                Cofre trancado na Análise de Armazenamento
+              </div>
+              <p className="text-[11px] text-zinc-500 mt-0.5">
+                Define como o espaço ocupado pelo Cofre é tratado quando ele está <strong>trancado</strong>. Com o Cofre <strong>destrancado</strong> na sessão atual, o detalhamento continua aparecendo normalmente.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+              <label
+                className={`flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer transition ${
+                  (mediaCfg.vault_locked_storage_mode || 'cache') === 'cache'
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-zinc-100'
+                    : 'border-white/[0.07] bg-white/[0.02] text-zinc-400 hover:bg-white/[0.04]'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="vaultLockedStorageMode"
+                  checked={(mediaCfg.vault_locked_storage_mode || 'cache') === 'cache'}
+                  onChange={() =>
+                    setMediaCfg({ ...mediaCfg, vault_locked_storage_mode: 'cache' })
+                  }
+                  className="mt-0.5 accent-emerald-500 shrink-0"
+                />
+                <span>
+                  <strong className="block text-zinc-100">Somar em &quot;Cache &amp; Sistema&quot;</strong>
+                  <span className="text-[11px] text-zinc-400">
+                    Disfarça o tamanho do Cofre dentro da categoria de cache.
+                  </span>
+                </span>
+              </label>
+              <label
+                className={`flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer transition ${
+                  mediaCfg.vault_locked_storage_mode === 'hidden'
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-zinc-100'
+                    : 'border-white/[0.07] bg-white/[0.02] text-zinc-400 hover:bg-white/[0.04]'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="vaultLockedStorageMode"
+                  checked={mediaCfg.vault_locked_storage_mode === 'hidden'}
+                  onChange={() =>
+                    setMediaCfg({ ...mediaCfg, vault_locked_storage_mode: 'hidden' })
+                  }
+                  className="mt-0.5 accent-emerald-500 shrink-0"
+                />
+                <span>
+                  <strong className="block text-zinc-100">Ocultar completamente</strong>
+                  <span className="text-[11px] text-zinc-400">
+                    Não soma nem menciona o Cofre nem no cache (ideal p/ arquivos grandes).
+                  </span>
+                </span>
+              </label>
+            </div>
+          </div>
+
           {mediaCfgMsg && (
             <p className={`text-xs ${mediaCfgMsg.type === 'ok' ? 'text-emerald-400' : 'text-red-400'}`}>
               {mediaCfgMsg.text}

@@ -766,11 +766,13 @@ def files_storage(
         scan_root = eff_root if eff_root is not None else Path.home().resolve()
         eff_scope = "full" if scope == "full" else "scoped"
     v_unlocked, v_key = _passive_vault_context(request, user) if eff_scope == "full" else (False, None)
+    locked_mode = str(load_media_settings().get("vault_locked_storage_mode") or "cache")
     return storage_tools.analyze_storage(
         scan_root,
         scope=eff_scope,
         vault_unlocked=v_unlocked,
         vault_key=v_key,
+        locked_vault_mode=locked_mode,
     )
 
 

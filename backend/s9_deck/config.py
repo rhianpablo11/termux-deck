@@ -27,6 +27,7 @@ DEFAULT_MEDIA_SETTINGS: Dict[str, Any] = {
     "auto_cache_new_files": False,
     "auto_subtitles": False,
     "auto_subtitles_lang": "pob",
+    "vault_locked_storage_mode": "cache", # "cache" | "hidden"
 }
 
 _MEDIA_SETTINGS_LOCK = threading.Lock()
@@ -133,6 +134,9 @@ def normalize_media_settings(raw: Any) -> Dict[str, Any]:
     sub_lang = str(src.get("auto_subtitles_lang", DEFAULT_MEDIA_SETTINGS["auto_subtitles_lang"])).lower()
     if sub_lang not in ("pob", "por", "eng", "spa"):
         sub_lang = "pob"
+    v_mode = str(src.get("vault_locked_storage_mode", DEFAULT_MEDIA_SETTINGS["vault_locked_storage_mode"])).lower()
+    if v_mode not in ("cache", "hidden"):
+        v_mode = "cache"
     return {
         "frames_mode": mode,
         "min_frames": min_f,
@@ -146,6 +150,7 @@ def normalize_media_settings(raw: Any) -> Dict[str, Any]:
         "auto_cache_new_files": auto_new,
         "auto_subtitles": auto_subs,
         "auto_subtitles_lang": sub_lang,
+        "vault_locked_storage_mode": v_mode,
     }
 
 

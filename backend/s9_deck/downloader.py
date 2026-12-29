@@ -102,8 +102,125 @@ _META_REV_RE = re.compile(
     re.IGNORECASE,
 )
 _TITLE_RE = re.compile(r"""<title[^>]*>(.*?)</title>""", re.IGNORECASE | re.DOTALL)
-_PROG_RE = re.compile(r"^S9PROG\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$")
+_PROG_RE = re.compile(
+    r"^S9PROG\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)(?:\|([^|]*)\|([^|]*)\|(.*))?$"
+)
 _FILE_RE = re.compile(r"^S9FILE\|(.+)$")
+_RES_HINT_RE = re.compile(r"\b(4320p|2160p|4k|1440p|2k|1080p|720p|540p|480p|360p|240p)\b", re.IGNORECASE)
+
+
+def _format_resolution(width: Any, height: Any, raw_res: str = "") -> Optional[str]:
+    def _to_int(v: Any) -> int:
+        if v is None:
+            return 0
+        s = str(v).strip()
+        if not s or s.upper() in ("NA", "N/A", "NONE"):
+            return 0
+        try:
+            return int(round(float(s)))
+        except (TypeError, ValueError):
+            return 0
+
+    w = _to_int(width)
+    h = _to_int(height)
+    raw = str(raw_res or "").strip()
+    if raw.lower() in ("audio only", "na", "n/a", "none"):
+        raw = ""
+    if (w <= 0 or h <= 0) and raw:
+        m = re.search(r"(\d{2,5})\s*[x×]\s*(\d{2,5})", raw, re.IGNORECASE)
+        if m:
+            w, h = int(m.group(1)), int(m.group(2))
+    if w > 0 and h > 0:
+        short_side = min(w, h)
+        if short_side >= 4000:
+            tier = "8K"
+        elif short_side >= 2000:
+            tier = "4K"
+        elif short_side >= 1350:
+            tier = "1440p"
+        elif short_side >= 1000:
+            tier = "1080p"
+        elif short_side >= 680:
+            tier = "720p"
+        elif short_side >= 460:
+            tier = "480p"
+        elif short_side >= 340:
+            tier = "360p"
+        else:
+            tier = f"{short_side}p"
+        return f"{tier} ({w}×{h})"
+    return None
+
+
+def _extract_available_resolutions(info: Dict[str, Any]) -> List[str]:
+    formats = info.get("formats") or []
+    tiers = set()
+    for fmt in formats:
+        if not isinstance(fmt, dict):
+            continue
+        vc = str(fmt.get("vcodec") or "").lower()
+        if vc == "none":
+            continue
+        w = fmt.get("width") or 0
+        h = fmt.get("height") or 0
+        try:
+            wi, hi = int(w), int(h)
+        except (TypeError, ValueError):
+            continue
+        if wi <= 0 and hi <= 0:
+            continue
+        short_side = min(wi, hi) if (wi > 0 and hi > 0) else max(wi, hi)
+        if short_side < 200:
+            continue
+        if short_side >= 4000:
+            tiers.add((4320, "8K"))
+        elif short_side >= 2000:
+            tiers.add((2160, "4K"))
+        elif short_side >= 1350:
+            tiers.add((1440, "1440p"))
+        elif short_side >= 1000:
+            tiers.add((1080, "1080p"))
+        elif short_side >= 680:
+            tiers.add((720, "720p"))
+        elif short_side >= 460:
+            tiers.add((480, "480p"))
+        elif short_side >= 340:
+            tiers.add((360, "360p"))
+        else:
+            tiers.add((short_side, f"{short_side}p"))
+    return [label for _val, label in sorted(tiers, key=lambda x: x[0], reverse=True)][:6]
+
+
+def _probe_file_resolution(path: Path) -> Optional[str]:
+    if path.suffix.lower() not in _VIDEO_EXTS:
+        return None
+    if not shutil.which("ffprobe") or not path.is_file():
+        return None
+    try:
+        res = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "csv=p=0:s=x",
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            first = res.stdout.strip().splitlines()[0].strip()
+            return _format_resolution(None, None, first)
+    except Exception:
+        pass
+    return None
 
 
 def _validate_url(url: str) -> str:
@@ -686,6 +803,11 @@ def _scraper_probe(url: str) -> Dict[str, Any]:
             detail="Nenhuma mídia encontrada nesta página (nem em iframes). Alguns players usam DRM ou tokens dinâmicos.",
         )
 
+    hints = set()
+    for it in items:
+        m = _RES_HINT_RE.search(f"{it.get('label', '')} {it.get('url', '')}")
+        if m:
+            hints.add(m.group(1).upper() if m.group(1).lower() in ("4k", "2k") else m.group(1).lower())
     return {
         "engine": "scraper",
         "url": final_url,
@@ -694,6 +816,8 @@ def _scraper_probe(url: str) -> Dict[str, Any]:
         "extractor": "Scraper + Iframe",
         "thumbnail": thumb,
         "duration": None,
+        "resolution": None,
+        "available_resolutions": sorted(hints, reverse=True)[:6],
         "is_playlist": False,
         "playlist_count": len(items),
         "content_type": ctype,
@@ -737,6 +861,12 @@ def probe_url(url: str, allow_playlist: bool = False) -> Dict[str, Any]:
             thumb = info.get("thumbnail")
             if not thumb and info.get("thumbnails"):
                 thumb = info["thumbnails"][-1].get("url")
+            res_label = _format_resolution(
+                info.get("width"), info.get("height"), str(info.get("resolution") or "")
+            )
+            avail_res = _extract_available_resolutions(info)
+            if not res_label and avail_res:
+                res_label = avail_res[0]
             return {
                 "engine": "yt-dlp",
                 "url": info.get("webpage_url") or clean_url,
@@ -745,6 +875,8 @@ def probe_url(url: str, allow_playlist: bool = False) -> Dict[str, Any]:
                 "extractor": info.get("extractor_key") or info.get("extractor") or "yt-dlp",
                 "thumbnail": thumb,
                 "duration": info.get("duration"),
+                "resolution": res_label,
+                "available_resolutions": avail_res,
                 "is_playlist": is_playlist,
                 "playlist_count": info.get("playlist_count") or (len(entries) if is_playlist else None),
                 "content_type": None,
@@ -908,6 +1040,8 @@ class DownloadManager:
             "extractor": payload.get("extractor") or engine,
             "engine": engine,
             "quality": quality,
+            "resolution": (str(payload.get("resolution")).strip()[:64] if payload.get("resolution") else None),
+            "filename": None,
             "destination": display_dest,
             "in_vault": in_vault,
             "vault_subpath": vault_subpath if in_vault == "open" else "",
@@ -1001,7 +1135,7 @@ class DownloadManager:
             "-o",
             "%(title).150s [%(id)s].%(ext)s",
             "--progress-template",
-            "download:S9PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress._total_bytes_estimate_str)s",
+            "download:S9PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress._total_bytes_estimate_str)s|%(info.width)s|%(info.height)s|%(info.resolution)s",
             "--print",
             "after_move:S9FILE|%(filepath)s",
         ]
@@ -1075,12 +1209,13 @@ class DownloadManager:
 
                 m_prog = _PROG_RE.match(line)
                 if m_prog:
-                    pct_raw, spd, eta, sz = m_prog.groups()
+                    pct_raw, spd, eta, sz, pw, ph, pres = m_prog.groups()
                     pct = 0.0
                     try:
                         pct = float(pct_raw.strip().rstrip("%"))
                     except ValueError:
                         pass
+                    live_res = _format_resolution(pw, ph, pres or "")
                     with self._lock:
                         j = self._find_locked(job_id)
                         if j and j["status"] == "downloading":
@@ -1088,6 +1223,8 @@ class DownloadManager:
                             j["speed"] = _clean_metric(spd)
                             j["eta"] = _clean_metric(eta)
                             j["size"] = _clean_metric(sz) or j["size"]
+                            if live_res and j.get("quality") not in ("mp3", "m4a"):
+                                j["resolution"] = live_res
                     continue
 
                 m_file = _FILE_RE.match(line)
@@ -1223,15 +1360,22 @@ class DownloadManager:
                     self._save_locked()
                     return
                 if rc == 0:
+                    probed_res = None
+                    if downloaded_files:
+                        probed_res = _probe_file_resolution(downloaded_files[0])
                     j["status"] = "done"
                     j["progress"] = 100.0
                     j["speed"] = None
                     j["eta"] = None
                     j["downloaded_count"] = max(1, len(downloaded_files))
+                    if probed_res and j.get("quality") not in ("mp3", "m4a"):
+                        j["resolution"] = probed_res
                     if in_vault:
                         j["filepath"] = None
                         if downloaded_files:
                             j["vault_filename"] = downloaded_files[0].name
+                    elif downloaded_files:
+                        j["filename"] = downloaded_files[0].name
                     if downloaded_files and in_vault != "encrypted":
                         try:
                             from .file_manager import THUMB_CACHE_DIR, enqueue_auto_cache_file
@@ -1503,7 +1647,7 @@ class DownloadManager:
             "-o",
             f"{prefix}_%(title).120s [%(id)s].%(ext)s",
             "--progress-template",
-            "download:S9PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress._total_bytes_estimate_str)s",
+            "download:S9PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress._total_bytes_estimate_str)s|%(info.width)s|%(info.height)s|%(info.resolution)s",
             "--print",
             "after_move:S9FILE|%(filepath)s",
         ]
@@ -1551,12 +1695,13 @@ class DownloadManager:
                     continue
                 m_prog = _PROG_RE.match(line)
                 if m_prog:
-                    pct_raw, spd, eta, _sz = m_prog.groups()
+                    pct_raw, spd, eta, _sz, pw, ph, pres = m_prog.groups()
                     pct = 0.0
                     try:
                         pct = float(pct_raw.strip().rstrip("%"))
                     except ValueError:
                         pass
+                    live_res = _format_resolution(pw, ph, pres or "")
                     overall = round(min(99.9, ((idx + max(0.0, min(100.0, pct)) / 100.0) / max(1, total)) * 100.0), 1)
                     with self._lock:
                         j = self._find_locked(job_id)
@@ -1564,6 +1709,8 @@ class DownloadManager:
                             j["progress"] = overall
                             j["speed"] = _clean_metric(spd)
                             j["eta"] = _clean_metric(eta)
+                            if live_res and j.get("quality") not in ("mp3", "m4a"):
+                                j["resolution"] = live_res
                     continue
                 m_file = _FILE_RE.match(line)
                 if m_file:
@@ -1749,6 +1896,11 @@ class DownloadManager:
                             self._save_locked()
                     return
 
+        probed_batch_res = _probe_file_resolution(downloaded_files[0]) if downloaded_files else None
+        with self._lock:
+            j = self._find_locked(job_id)
+            if j and probed_batch_res and not j.get("resolution") and j.get("quality") not in ("mp3", "m4a"):
+                j["resolution"] = probed_batch_res
         with self._lock:
             j = self._find_locked(job_id)
             if j:
@@ -1905,6 +2057,7 @@ class DownloadManager:
                                     self._save_locked()
                             return
 
+                probed_direct_res = _probe_file_resolution(final_path)
                 with self._lock:
                     j = self._find_locked(job_id)
                     if j:
@@ -1913,9 +2066,13 @@ class DownloadManager:
                         j["speed"] = None
                         j["eta"] = None
                         j["size"] = _format_bytes(downloaded)
+                        if probed_direct_res:
+                            j["resolution"] = probed_direct_res
                         j["filepath"] = None if in_vault else str(final_path)
                         if in_vault == "open":
                             j["vault_filename"] = final_path.name
+                        elif not in_vault:
+                            j["filename"] = final_path.name
                         j["downloaded_count"] = 1
                         j["title"] = final_path.name
                         j["finished_at"] = int(time.time())
