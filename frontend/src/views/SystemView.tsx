@@ -40,6 +40,8 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatBytes } from '../lib/format';
+import { saveGridPrefs } from '../lib/gridPrefs';
+import type { GridColsDesktop, GridColsMobile } from '../lib/gridPrefs';
 import { applyMediaPlaybackSettings, clearAllPreviewCache } from '../components/VideoHoverThumb';
 import { ACCENT_THEMES } from '../lib/theme';
 import type { AccentTheme, ResolvedTheme, ThemePreference } from '../lib/theme';
@@ -160,6 +162,12 @@ export function SystemView({
   const canAdvanced = isAdmin || Boolean(auth.permissions?.advanced_settings);
   const canVaultPerm = isAdmin || Boolean(auth.permissions?.vault);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [openAdvSection, setOpenAdvSection] = useState<
+    null | 'cache' | 'media' | 'upscaler' | 'ftp' | 'users'
+  >(null);
+  const toggleAdvSection = (sec: 'cache' | 'media' | 'upscaler' | 'ftp' | 'users') => {
+    setOpenAdvSection((prev) => (prev === sec ? null : sec));
+  };
   const [copiedIp, setCopiedIp] = useState<string | null>(null);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newUsername, setNewUsername] = useState(auth.username || 'admin');
@@ -544,10 +552,39 @@ export function SystemView({
       const cfg = await api.getMediaSettings();
       setMediaCfg(cfg);
       applyMediaPlaybackSettings(cfg);
+      if (cfg.grid_cols_mobile || cfg.grid_cols_desktop) {
+        saveGridPrefs({
+          mobile: cfg.grid_cols_mobile,
+          desktop: cfg.grid_cols_desktop,
+        });
+      }
     } catch {
       // ignore
     }
   }, [canAdvanced]);
+
+  const quickSaveMediaPatch = async (patch: Partial<MediaSettings>, okLabel: string) => {
+    setMediaCfg((prev) => (prev ? { ...prev, ...patch } : prev));
+    setMediaCfgSaving(true);
+    setMediaCfgMsg(null);
+    try {
+      const saved = await api.updateMediaSettings(patch);
+      setMediaCfg(saved);
+      applyMediaPlaybackSettings(saved);
+      saveGridPrefs({
+        mobile: saved.grid_cols_mobile,
+        desktop: saved.grid_cols_desktop,
+      });
+      setMediaCfgMsg({ type: 'ok', text: okLabel });
+    } catch (err) {
+      setMediaCfgMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao salvar configuração.',
+      });
+    } finally {
+      setMediaCfgSaving(false);
+    }
+  };
 
   const handleSaveMediaCfg = async (e: FormEvent) => {
     e.preventDefault();
@@ -558,6 +595,10 @@ export function SystemView({
       const saved = await api.updateMediaSettings(mediaCfg);
       setMediaCfg(saved);
       applyMediaPlaybackSettings(saved);
+      saveGridPrefs({
+        mobile: saved.grid_cols_mobile,
+        desktop: saved.grid_cols_desktop,
+      });
       loadCacheStats();
       setMediaCfgMsg({
         type: 'ok',
@@ -1272,21 +1313,43 @@ export function SystemView({
         </button>
 
         {showAdvanced && (
-          <div className="border-t border-white/[0.07] bg-[#090B10]/35 p-4 sm:p-5 space-y-5">
+          <div className="border-t border-white/[0.07] bg-[#090B10]/35 p-4 sm:p-5 space-y-3">
             <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
-              Atenção: estas opções alteram o uso de memória/disco, qualidade das prévias e permissões de acesso. Só modifique se souber o efeito.
+              Toque em uma seção abaixo para expandir apenas o que deseja ajustar.
             </div>
 
-      {/* Cache de Miniaturas & Prévias */}
-      <div className="glass-card p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-start gap-2.5">
+      {/* Accordion 1: Cache de Miniaturas & Prévias */}
+      <div className="glass-card overflow-hidden">
+        <button
+          type="button"
+          onClick={() => toggleAdvSection('cache')}
+          className="flex w-full items-center justify-between gap-3 p-4 sm:p-5 text-left transition hover:bg-white/[0.03]"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-500/10 border border-violet-500/20">
               <HardDrive className="h-4 w-4 text-violet-400" />
             </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-semibold text-zinc-100">Cache de Miniaturas &amp; Prévias</h3>
+              <p className="text-xs text-zinc-400 truncate">
+                {cacheStats
+                  ? `${formatBytes(cacheStats.total_bytes)} / ${formatBytes(cacheStats.max_bytes)} · limpeza e pré-geração`
+                  : 'Limpeza e pré-geração em segundo plano'}
+              </p>
+            </div>
+          </div>
+          <ChevronDown
+            className={`h-4 w-4 text-zinc-400 shrink-0 transition-transform ${
+              openAdvSection === 'cache' ? 'rotate-180' : ''
+            }`}
+          />
+        </button>
+        {openAdvSection === 'cache' && (
+        <div className="border-t border-white/[0.07] p-4 sm:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-2.5">
             <div>
-              <h3 className="text-sm font-semibold text-zinc-100">Cache de Miniaturas & Prévias</h3>
-              <p className="text-xs text-zinc-400 mt-0.5">
+              <p className="text-xs text-zinc-400">
                 {cacheStats ? (
                   <>
                     <span className="font-mono text-zinc-200">{formatBytes(cacheStats.total_bytes)}</span>
@@ -1680,23 +1743,43 @@ export function SystemView({
             )}
           </div>
         )}
+        </div>
+        )}
       </div>
 
-      {/* Configuração de Prévias & Mídia (admin ou advanced_settings) */}
+      {/* Accordion 2: Configuração de Prévias, Grade & Privacidade */}
       {canAdvanced && mediaCfg && (
-        <form onSubmit={handleSaveMediaCfg} className="glass-card p-6 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5">
+        <div className="glass-card overflow-hidden">
+          <button
+            type="button"
+            onClick={() => toggleAdvSection('media')}
+            className="flex w-full items-center justify-between gap-3 p-4 sm:p-5 text-left transition hover:bg-white/[0.03]"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 border border-emerald-500/20">
                 <SlidersHorizontal className="h-4 w-4 text-emerald-400" />
               </div>
-              <div>
-                <h3 className="text-sm font-semibold text-zinc-100">Configuração de Prévias & Mídia</h3>
-                <p className="text-xs text-zinc-400 mt-0.5">
-                  Controle a quantidade de quadros, velocidade, qualidade e limite do cache (somente Admin).
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-zinc-100">
+                  Prévias, Grade &amp; Privacidade
+                </h3>
+                <p className="text-xs text-zinc-400 truncate">
+                  Quadros, cache LRU, colunas da grade (Celular/PC), legendas e Cofre trancado
                 </p>
               </div>
             </div>
+            <ChevronDown
+              className={`h-4 w-4 text-zinc-400 shrink-0 transition-transform ${
+                openAdvSection === 'media' ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+          {openAdvSection === 'media' && (
+        <form onSubmit={handleSaveMediaCfg} className="border-t border-white/[0.07] p-4 sm:p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs text-zinc-400">
+              Ajustes globais de reprodução, densidade da grade e privacidade do Cofre (salva automaticamente nos toggles rápidos).
+            </p>
 
             <button
               type="submit"
@@ -1944,6 +2027,64 @@ export function SystemView({
             </div>
           </div>
 
+          {/* Densidade da Grade (Arquivos & Cofre) */}
+          <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 p-4 space-y-3">
+            <div>
+              <div className="text-xs font-medium text-zinc-200">
+                Colunas na visualização em Grade (Arquivos &amp; Cofre)
+              </div>
+              <p className="text-[11px] text-zinc-500 mt-0.5">
+                Escolha quantos itens aparecem lado a lado no celular (vertical) e no computador. Aplicado imediatamente.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <label className="space-y-1">
+                <span className="text-zinc-400">Celular (vertical)</span>
+                <select
+                  value={mediaCfg.grid_cols_mobile || 'auto'}
+                  onChange={(e) => {
+                    const val = e.target.value as GridColsMobile;
+                    quickSaveMediaPatch(
+                      { grid_cols_mobile: val },
+                      val === 'auto'
+                        ? 'Grade mobile definida para Automático.'
+                        : `Grade mobile definida para ${val} coluna(s).`
+                    );
+                  }}
+                  className="input-dark py-1.5 text-xs"
+                >
+                  <option value="auto">Automático (padrão: 2)</option>
+                  <option value="1">1 por linha (maior)</option>
+                  <option value="2">2 por linha</option>
+                  <option value="3">3 por linha (compacto)</option>
+                  <option value="4">4 por linha (bem compacto)</option>
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-zinc-400">Desktop / Tablet</span>
+                <select
+                  value={mediaCfg.grid_cols_desktop || 'auto'}
+                  onChange={(e) => {
+                    const val = e.target.value as GridColsDesktop;
+                    quickSaveMediaPatch(
+                      { grid_cols_desktop: val },
+                      val === 'auto'
+                        ? 'Grade desktop definida para Automático.'
+                        : `Grade desktop definida para ${val} colunas.`
+                    );
+                  }}
+                  className="input-dark py-1.5 text-xs"
+                >
+                  <option value="auto">Automático (padrão: 3–5)</option>
+                  <option value="3">3 colunas (miniaturas grandes)</option>
+                  <option value="4">4 colunas</option>
+                  <option value="5">5 colunas</option>
+                  <option value="6">6 colunas (compacto)</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
           {/* Cofre trancado na Análise de Armazenamento */}
           <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 p-4 space-y-2.5">
             <div>
@@ -1951,7 +2092,7 @@ export function SystemView({
                 Cofre trancado na Análise de Armazenamento
               </div>
               <p className="text-[11px] text-zinc-500 mt-0.5">
-                Define como o espaço ocupado pelo Cofre é tratado quando ele está <strong>trancado</strong>. Com o Cofre <strong>destrancado</strong> na sessão atual, o detalhamento continua aparecendo normalmente.
+                Define como o espaço ocupado pelo Cofre é tratado quando ele está <strong>trancado</strong>. Salva automaticamente ao selecionar.
               </p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
@@ -1967,7 +2108,10 @@ export function SystemView({
                   name="vaultLockedStorageMode"
                   checked={(mediaCfg.vault_locked_storage_mode || 'cache') === 'cache'}
                   onChange={() =>
-                    setMediaCfg({ ...mediaCfg, vault_locked_storage_mode: 'cache' })
+                    quickSaveMediaPatch(
+                      { vault_locked_storage_mode: 'cache' },
+                      'Salvo: Cofre trancado será somado em "Cache & Sistema".'
+                    )
                   }
                   className="mt-0.5 accent-emerald-500 shrink-0"
                 />
@@ -1990,7 +2134,10 @@ export function SystemView({
                   name="vaultLockedStorageMode"
                   checked={mediaCfg.vault_locked_storage_mode === 'hidden'}
                   onChange={() =>
-                    setMediaCfg({ ...mediaCfg, vault_locked_storage_mode: 'hidden' })
+                    quickSaveMediaPatch(
+                      { vault_locked_storage_mode: 'hidden' },
+                      'Salvo: Cofre trancado oculto completamente da análise.'
+                    )
                   }
                   className="mt-0.5 accent-emerald-500 shrink-0"
                 />
@@ -2004,31 +2151,65 @@ export function SystemView({
             </div>
           </div>
 
-          {mediaCfgMsg && (
-            <p className={`text-xs ${mediaCfgMsg.type === 'ok' ? 'text-emerald-400' : 'text-red-400'}`}>
-              {mediaCfgMsg.text}
-            </p>
-          )}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            {mediaCfgMsg ? (
+              <p className={`text-xs ${mediaCfgMsg.type === 'ok' ? 'text-emerald-400' : 'text-red-400'}`}>
+                {mediaCfgMsg.text}
+              </p>
+            ) : (
+              <span />
+            )}
+            <button
+              type="submit"
+              disabled={mediaCfgSaving}
+              className="btn-primary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs shrink-0 disabled:opacity-50"
+            >
+              {mediaCfgSaving ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
+              <span>{mediaCfgSaving ? 'Salvando...' : 'Salvar ajustes'}</span>
+            </button>
+          </div>
         </form>
+          )}
+        </div>
       )}
 
-      {/* Upscaling Automático em Segundo Plano (HD → Full HD / 4K) */}
+      {/* Accordion 3: Upscaling Automático & Workers Externos */}
       {canAdvanced && upscaleCfg && (
-        <div className="glass-card p-6 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-500/15 border border-violet-500/25">
+        <div className="glass-card overflow-hidden">
+          <button
+            type="button"
+            onClick={() => toggleAdvSection('upscaler')}
+            className="flex w-full items-center justify-between gap-3 p-4 sm:p-5 text-left transition hover:bg-white/[0.03]"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-500/15 border border-violet-500/25">
                 <Wand2 className="h-4 w-4 text-violet-300" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <h3 className="text-sm font-semibold text-zinc-100">
-                  Upscaling Automático em Segundo Plano (HD → Full HD / 4K)
+                  Upscaling Automático &amp; Workers PC
                 </h3>
-                <p className="text-xs text-zinc-400">
-                  Gera cópias <code className="font-mono text-zinc-300">.mp4</code> em qualidade superior usando Lanczos/Spline + denoise + FidelityFX CAS, sem sobrescrever os originais.
+                <p className="text-xs text-zinc-400 truncate">
+                  Watch folders, proteção térmica, fila e tokens de PC/GPU auxiliar
                 </p>
               </div>
             </div>
+            <ChevronDown
+              className={`h-4 w-4 text-zinc-400 shrink-0 transition-transform ${
+                openAdvSection === 'upscaler' ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+          {openAdvSection === 'upscaler' && (
+          <div className="border-t border-white/[0.07] p-4 sm:p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs text-zinc-400">
+              Gera cópias <code className="font-mono text-zinc-300">.mp4</code> em qualidade superior usando Lanczos/Spline + denoise + FidelityFX CAS ou IA Neural, sem sobrescrever originais.
+            </p>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
@@ -2680,22 +2861,50 @@ export function SystemView({
               </div>
             )}
           </div>
+          </div>
+          )}
         </div>
       )}
 
-      {/* Servidor FTP (pyftpdlib) */}
+      {/* Accordion 4: Servidor FTP (pyftpdlib) */}
       {canAdvanced && (
-        <form onSubmit={handleSaveFtp} className="glass-card p-6 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="glass-card overflow-hidden">
+          <button
+            type="button"
+            onClick={() => toggleAdvSection('ftp')}
+            className="flex w-full items-center justify-between gap-3 p-4 sm:p-5 text-left transition hover:bg-white/[0.03]"
+          >
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-500/15 border border-sky-500/25">
                 <Server className="h-4 w-4 text-sky-400" />
               </div>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm font-semibold text-zinc-100">
-                    Servidor FTP (pyftpdlib)
-                  </h3>
+                  <h3 className="text-sm font-semibold text-zinc-100">Servidor FTP (pyftpdlib)</h3>
+                  {ftpCfg?.running && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      :{ftpCfg.port}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-zinc-400 truncate">
+                  Porta, usuário, senha (chmod 600) e diretório raiz do servidor FTP
+                </p>
+              </div>
+            </div>
+            <ChevronDown
+              className={`h-4 w-4 text-zinc-400 shrink-0 transition-transform ${
+                openAdvSection === 'ftp' ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+          {openAdvSection === 'ftp' && (
+        <form onSubmit={handleSaveFtp} className="border-t border-white/[0.07] p-4 sm:p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
                   {!ftpCfg ? (
                     <span className="rounded-full bg-zinc-500/20 px-2 py-0.5 text-[10px] text-zinc-400">
                       Carregando...
@@ -2928,25 +3137,43 @@ export function SystemView({
             </button>
           </div>
         </form>
+          )}
+        </div>
       )}
 
-      {/* Usuários & Permissões (somente Admin) */}
+      {/* Accordion 5: Usuários & Permissões (somente Admin) */}
       {isAdmin && (
-        <div className="glass-card p-6 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/10 border border-amber-500/20">
+        <div className="glass-card overflow-hidden">
+          <button
+            type="button"
+            onClick={() => toggleAdvSection('users')}
+            className="flex w-full items-center justify-between gap-3 p-4 sm:p-5 text-left transition hover:bg-white/[0.03]"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/10 border border-amber-500/20">
                 <Users className="h-4 w-4 text-amber-300" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <h3 className="text-sm font-semibold text-zinc-100">
-                  Usuários & Permissões
+                  Usuários &amp; Permissões ({users.length})
                 </h3>
-                <p className="text-xs text-zinc-400">
-                  Controle exatamente quais abas e se o Cofre aparecem para cada usuário.
+                <p className="text-xs text-zinc-400 truncate">
+                  Gerencie contas, escopos de pasta e acesso ao Cofre Seguro
                 </p>
               </div>
             </div>
+            <ChevronDown
+              className={`h-4 w-4 text-zinc-400 shrink-0 transition-transform ${
+                openAdvSection === 'users' ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+          {openAdvSection === 'users' && (
+          <div className="border-t border-white/[0.07] p-4 sm:p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs text-zinc-400">
+              Controle exatamente quais abas e se o Cofre aparecem para cada usuário.
+            </p>
             <button type="button" onClick={openNewUser} className="btn-primary py-2 text-xs self-start sm:self-auto">
               <Plus className="h-4 w-4" />
               Novo Usuário
@@ -3031,6 +3258,8 @@ export function SystemView({
               </div>
             ))}
           </div>
+          </div>
+          )}
         </div>
       )}
 

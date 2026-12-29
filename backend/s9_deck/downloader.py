@@ -327,8 +327,16 @@ def _env_with_termux() -> Dict[str, str]:
 
 def _js_runtime_args() -> List[str]:
     if shutil.which("node"):
-        return ["--js-runtimes", "node"]
+        return ["--js-runtimes", "node", "--remote-components", "ejs:github"]
     return []
+
+
+def _is_youtube_url(url: str) -> bool:
+    try:
+        host = (urllib.parse.urlparse(url).netloc or "").lower()
+    except Exception:
+        return False
+    return any(d in host for d in ("youtube.com", "youtu.be", "youtube-nocookie.com"))
 
 
 def _is_blocked_iframe(u: str) -> bool:
@@ -958,6 +966,69 @@ class DownloadManager:
             j = self._find_locked(job_id)
             return bool(j and j.get("in_vault"))
 
+    def mark_path_moved_to_vault(
+        self,
+        source_path: Path,
+        target_mode: str,
+        dest_rel_dir: str,
+        new_name: str,
+    ) -> int:
+        try:
+            src_resolved = source_path.resolve()
+        except OSError:
+            return 0
+        rel_base = (dest_rel_dir or "").strip().strip("/")
+        updated = 0
+        with self._lock:
+            for j in self._jobs:
+                if j.get("in_vault"):
+                    continue
+                fp_raw = j.get("filepath")
+                if not fp_raw:
+                    continue
+                try:
+                    fp_res = Path(str(fp_raw)).resolve()
+                except OSError:
+                    continue
+                matched = False
+                is_exact = False
+                rel_inside = ""
+                if fp_res == src_resolved:
+                    matched = True
+                    is_exact = True
+                elif src_resolved in fp_res.parents:
+                    matched = True
+                    try:
+                        rel_inside = str(fp_res.relative_to(src_resolved)).replace("\\", "/")
+                    except ValueError:
+                        rel_inside = fp_res.name
+                if not matched:
+                    continue
+
+                j["in_vault"] = target_mode
+                j["filepath"] = None
+                j["filename"] = None
+                if target_mode == "open":
+                    if is_exact:
+                        sub = rel_base
+                        v_fname = new_name
+                    else:
+                        parent_rel = str(Path(rel_inside).parent).replace("\\", "/")
+                        parts = [p for p in (rel_base, new_name, "" if parent_rel == "." else parent_rel) if p]
+                        sub = "/".join(parts)
+                        v_fname = Path(rel_inside).name
+                    j["vault_subpath"] = sub
+                    j["vault_filename"] = v_fname
+                    j["destination"] = f"Cofre (Isolado)/{sub}" if sub else "Cofre (Isolado)"
+                else:
+                    j["vault_subpath"] = ""
+                    j["vault_filename"] = None
+                    j["destination"] = "Cofre (AES-256)"
+                updated += 1
+            if updated > 0:
+                self._save_locked()
+        return updated
+
     @staticmethod
     def _file_chunks(path: Path, chunk_size: int = 256 * 1024):
         with path.open("rb") as fh:
@@ -1142,16 +1213,17 @@ class DownloadManager:
 
         if not job.get("allow_playlist"):
             cmd.append("--no-playlist")
-        if job.get("referer"):
-            cmd += ["--referer", job["referer"], "--user-agent", _BROWSER_UA]
-            origin = _origin_from_url(job["referer"])
+        ref = job.get("referer")
+        if ref and ref != job["url"] and not _is_youtube_url(job["url"]):
+            cmd += ["--referer", ref, "--user-agent", _BROWSER_UA]
+            origin = _origin_from_url(ref)
             if origin:
                 cmd += ["--add-header", f"Origin:{origin}"]
 
         if quality == "mp3":
-            cmd += ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
+            cmd += ["-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "0"]
         elif quality == "m4a":
-            cmd += ["-x", "--audio-format", "m4a", "--audio-quality", "0"]
+            cmd += ["-f", "bestaudio/best", "-x", "--audio-format", "m4a", "--audio-quality", "0"]
         elif quality == "1080":
             cmd += ["-f", "bv*[height<=1080]+ba/b[height<=1080]/best", "--merge-output-format", "mp4"]
         elif quality == "720":
@@ -1394,7 +1466,7 @@ class DownloadManager:
                     self._save_locked()
                     return
                 orig_err = (" | ".join(last_err_lines) or f"yt-dlp saiu com código {rc}")[-300:]
-                if j.get("auto_scrape_fallback", True):
+                if j.get("auto_scrape_fallback", True) and not _is_youtube_url(j.get("url", "")):
                     j["auto_scrape_fallback"] = False
                     should_fallback = True
                 else:

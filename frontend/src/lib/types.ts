@@ -407,6 +407,8 @@ export interface MediaSettings {
   auto_subtitles?: boolean;
   auto_subtitles_lang?: string;
   vault_locked_storage_mode?: 'cache' | 'hidden';
+  grid_cols_mobile?: 'auto' | '1' | '2' | '3' | '4';
+  grid_cols_desktop?: 'auto' | '3' | '4' | '5' | '6';
 }
 
 export interface ArchiveExtractResult {

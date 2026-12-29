@@ -43,6 +43,13 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { formatBytes, formatVideoDuration } from '../lib/format';
+import {
+  getGridClasses,
+  GridPrefs,
+  loadGridPrefs,
+  saveGridPrefs,
+  subscribeGridPrefs,
+} from '../lib/gridPrefs';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
 import { ImageUpscaleModal } from '../components/ImageUpscaleModal';
 import { MediaMetadataModal } from '../components/MediaMetadataModal';
@@ -54,6 +61,7 @@ import type { FileBookmark, FileEntry, SubtitleTrack, UpscalePreviewStatus, Upsc
 interface Props {
   canFiles?: boolean;
   initialTarget?: VaultNavTarget | null;
+  onTargetConsumed?: () => void;
   onOpenFolder?: (path: string) => void;
   onAuthRequired: () => void;
   onNotify: (type: 'ok' | 'err', text: string) => void;
@@ -76,10 +84,30 @@ interface LightboxItem {
 export function VaultView({
   canFiles = false,
   initialTarget = null,
+  onTargetConsumed,
   onOpenFolder,
   onAuthRequired,
   onNotify,
 }: Props) {
+  const [gridPrefs, setGridPrefs] = useState<GridPrefs>(() => loadGridPrefs());
+
+  useEffect(() => {
+    const unsub = subscribeGridPrefs(setGridPrefs);
+    api
+      .getMediaSettings()
+      .then((cfg) => {
+        if (cfg.grid_cols_mobile || cfg.grid_cols_desktop) {
+          setGridPrefs(
+            saveGridPrefs({
+              mobile: cfg.grid_cols_mobile,
+              desktop: cfg.grid_cols_desktop,
+            })
+          );
+        }
+      })
+      .catch(() => {});
+    return unsub;
+  }, []);
   const [status, setStatus] = useState<VaultStatus | null>(null);
   const [mode, setMode] = useState<VaultMode>('open');
   const [pw, setPw] = useState('');
@@ -909,6 +937,7 @@ export function VaultView({
     if (!status?.unlocked || !initialTarget || initialTarget.ts === lastTargetTsRef.current) return;
     lastTargetTsRef.current = initialTarget.ts;
     setMode(initialTarget.mode);
+    onTargetConsumed?.();
     if (initialTarget.mode === 'open') {
       if (initialTarget.highlight) {
         setSearch('');
@@ -921,7 +950,7 @@ export function VaultView({
         return () => clearTimeout(timer);
       }
     }
-  }, [status?.unlocked, initialTarget, loadOpen]);
+  }, [status?.unlocked, initialTarget, loadOpen, onTargetConsumed]);
 
   useEffect(() => {
     if (!highlightName || mode !== 'open') return;
@@ -1742,7 +1771,7 @@ export function VaultView({
                     : 'Nenhum item corresponde ao filtro atual.'}
                 </div>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+                <div className={getGridClasses(gridPrefs)}>
                   {filteredOpenEntries.map((e) => {
                     const thumbKey = `open:${e.path}`;
                     const openItem = async () => {
@@ -2316,7 +2345,7 @@ export function VaultView({
                     : 'Nenhum item corresponde ao filtro atual.'}
                 </div>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+                <div className={getGridClasses(gridPrefs)}>
                   {filteredEncEntries.map((e) => {
                     const thumbKey = `enc:${e.id}`;
                     const openEncItem = async () => {

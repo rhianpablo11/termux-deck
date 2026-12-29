@@ -613,6 +613,7 @@ export default function App() {
           {tab === 'files' && can('files') && (
             <FilesView
               initialTarget={filesInitialTarget}
+              onTargetConsumed={() => setFilesInitialTarget(null)}
               canVault={can('vault')}
               onOpenTab={(t) => setTab(t)}
               onAuthRequired={forceRelogin}
@@ -623,6 +624,7 @@ export default function App() {
             <VaultView
               canFiles={can('files')}
               initialTarget={vaultInitialTarget}
+              onTargetConsumed={() => setVaultInitialTarget(null)}
               onOpenFolder={(dir) => {
                 setFilesInitialTarget({ path: dir, ts: Date.now() });
                 setTab('files');

@@ -45,6 +45,13 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { copyToClipboard, formatBytes, formatVideoDuration } from '../lib/format';
+import {
+  getGridClasses,
+  GridPrefs,
+  loadGridPrefs,
+  saveGridPrefs,
+  subscribeGridPrefs,
+} from '../lib/gridPrefs';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
 import { ImageUpscaleModal } from '../components/ImageUpscaleModal';
 import { MediaMetadataModal } from '../components/MediaMetadataModal';
@@ -66,6 +73,7 @@ import type {
 interface Props {
   initialPath?: string | null;
   initialTarget?: FilesNavTarget | null;
+  onTargetConsumed?: () => void;
   canVault?: boolean;
   onOpenTab?: (tab: NavTab) => void;
   onAuthRequired: () => void;
@@ -103,6 +111,7 @@ function formatDate(ts: number): string {
 export function FilesView({
   initialPath,
   initialTarget = null,
+  onTargetConsumed,
   canVault = false,
   onOpenTab,
   onAuthRequired,
@@ -110,6 +119,25 @@ export function FilesView({
 }: Props) {
   const [highlightName, setHighlightName] = useState<string | null>(null);
   const lastTargetTsRef = useRef<number>(0);
+  const [gridPrefs, setGridPrefs] = useState<GridPrefs>(() => loadGridPrefs());
+
+  useEffect(() => {
+    const unsub = subscribeGridPrefs(setGridPrefs);
+    api
+      .getMediaSettings()
+      .then((cfg) => {
+        if (cfg.grid_cols_mobile || cfg.grid_cols_desktop) {
+          setGridPrefs(
+            saveGridPrefs({
+              mobile: cfg.grid_cols_mobile,
+              desktop: cfg.grid_cols_desktop,
+            })
+          );
+        }
+      })
+      .catch(() => {});
+    return unsub;
+  }, []);
   const [bookmarks, setBookmarks] = useState<FileBookmark[]>([]);
   const [currentPath, setCurrentPath] = useState<string>('');
   const [parentPath, setParentPath] = useState<string | null>(null);
@@ -267,6 +295,7 @@ export function FilesView({
             setTypeFilter('all');
             setHighlightName(initialTarget.highlight);
           }
+          if (initialTarget) onTargetConsumed?.();
           loadDir(targetDir);
           return;
         }
@@ -285,8 +314,9 @@ export function FilesView({
       setTypeFilter('all');
       setHighlightName(initialTarget.highlight);
     }
+    onTargetConsumed?.();
     loadDir(initialTarget.path);
-  }, [initialTarget, loadDir]);
+  }, [initialTarget, loadDir, onTargetConsumed]);
 
   useEffect(() => {
     if (!highlightName) return;
@@ -1527,7 +1557,7 @@ export function FilesView({
                   : 'Pasta vazia.'}
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+              <div className={getGridClasses(gridPrefs)}>
                 {filteredEntries.map((entry) => {
                   const hasThumb =
                     !entry.is_dir &&

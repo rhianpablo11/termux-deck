@@ -1544,13 +1544,24 @@ def api_vault_import_from_server(
             status_code=403,
             detail="Não é permitido mover esta pasta raiz protegida; use Copiar.",
         )
-    return vault.import_from_server(
+    res = vault.import_from_server(
         src,
         body.target_mode,
         key,
         dest_rel_dir=body.dest_rel_dir,
         delete_original=body.delete_original,
     )
+    if body.delete_original and res.get("ok"):
+        try:
+            download_manager.mark_path_moved_to_vault(
+                src,
+                body.target_mode,
+                body.dest_rel_dir,
+                str(res.get("name") or src.name),
+            )
+        except Exception:
+            pass
+    return res
 
 
 @app.post("/api/vault/import-batch")
@@ -1579,13 +1590,23 @@ def api_vault_import_batch(
                     status_code=403,
                     detail="Não é permitido mover pasta raiz protegida; use Copiar.",
                 )
-            vault.import_from_server(
+            res = vault.import_from_server(
                 src,
                 body.target_mode,
                 key,
                 dest_rel_dir=body.dest_rel_dir,
                 delete_original=body.delete_original,
             )
+            if body.delete_original and res.get("ok"):
+                try:
+                    download_manager.mark_path_moved_to_vault(
+                        src,
+                        body.target_mode,
+                        body.dest_rel_dir,
+                        str(res.get("name") or src.name),
+                    )
+                except Exception:
+                    pass
             imported += 1
         except HTTPException as exc:
             failed += 1

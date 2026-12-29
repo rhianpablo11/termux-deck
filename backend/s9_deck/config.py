@@ -28,6 +28,8 @@ DEFAULT_MEDIA_SETTINGS: Dict[str, Any] = {
     "auto_subtitles": False,
     "auto_subtitles_lang": "pob",
     "vault_locked_storage_mode": "cache", # "cache" | "hidden"
+    "grid_cols_mobile": "auto",           # "auto" | "1" | "2" | "3" | "4"
+    "grid_cols_desktop": "auto",          # "auto" | "3" | "4" | "5" | "6"
 }
 
 _MEDIA_SETTINGS_LOCK = threading.Lock()
@@ -137,6 +139,12 @@ def normalize_media_settings(raw: Any) -> Dict[str, Any]:
     v_mode = str(src.get("vault_locked_storage_mode", DEFAULT_MEDIA_SETTINGS["vault_locked_storage_mode"])).lower()
     if v_mode not in ("cache", "hidden"):
         v_mode = "cache"
+    g_mob = str(src.get("grid_cols_mobile", DEFAULT_MEDIA_SETTINGS["grid_cols_mobile"])).lower()
+    if g_mob not in ("auto", "1", "2", "3", "4"):
+        g_mob = "auto"
+    g_desk = str(src.get("grid_cols_desktop", DEFAULT_MEDIA_SETTINGS["grid_cols_desktop"])).lower()
+    if g_desk not in ("auto", "3", "4", "5", "6"):
+        g_desk = "auto"
     return {
         "frames_mode": mode,
         "min_frames": min_f,
@@ -151,6 +159,8 @@ def normalize_media_settings(raw: Any) -> Dict[str, Any]:
         "auto_subtitles": auto_subs,
         "auto_subtitles_lang": sub_lang,
         "vault_locked_storage_mode": v_mode,
+        "grid_cols_mobile": g_mob,
+        "grid_cols_desktop": g_desk,
     }
 
 

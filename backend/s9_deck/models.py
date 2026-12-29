@@ -359,6 +359,8 @@ class MediaSettingsUpdate(BaseModel):
     auto_subtitles: Optional[bool] = None
     auto_subtitles_lang: Optional[str] = None
     vault_locked_storage_mode: Optional[str] = None
+    grid_cols_mobile: Optional[str] = None
+    grid_cols_desktop: Optional[str] = None
 
 
 class ArchiveExtractRequest(BaseModel):

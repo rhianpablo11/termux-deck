@@ -1,6 +1,8 @@
 import {
+  lazy,
   MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
+  Suspense,
   TouchEvent as ReactTouchEvent,
   useCallback,
   useEffect,
@@ -9,6 +11,8 @@ import {
 } from 'react';
 import {
   Check,
+  Compass,
+  Glasses,
   Loader2,
   Maximize,
   Minimize,
@@ -27,12 +31,46 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import type { OnlineSubtitleCandidate, SubtitleTrack } from '../lib/types';
+import type { VrGyroStatus, VrProjection } from './VrVideoCanvas';
 import {
   fetchVideoPreviewAsset,
   getCachedPreviewAsset,
   PreviewAsset,
   spriteFrameStyle,
 } from './VideoHoverThumb';
+
+const VrVideoCanvas = lazy(() =>
+  import('./VrVideoCanvas').then((m) => ({ default: m.VrVideoCanvas }))
+);
+
+const VR_PROJECTIONS: { id: VrProjection; label: string }[] = [
+  { id: '180-sbs', label: '180° SBS' },
+  { id: '360-mono', label: '360°' },
+  { id: '360-tb', label: '360° TB' },
+  { id: '360-sbs', label: '360° SBS' },
+];
+
+async function requestGyroPermissionInline(): Promise<
+  'granted' | 'denied' | 'insecure' | 'unsupported'
+> {
+  if (typeof window === 'undefined') return 'unsupported';
+  if (!window.isSecureContext) return 'insecure';
+  if (typeof DeviceOrientationEvent === 'undefined') return 'unsupported';
+  const reqFn = (
+    DeviceOrientationEvent as unknown as {
+      requestPermission?: () => Promise<'granted' | 'denied'>;
+    }
+  ).requestPermission;
+  if (typeof reqFn === 'function') {
+    try {
+      const res = await reqFn();
+      return res === 'granted' ? 'granted' : 'denied';
+    } catch {
+      return 'denied';
+    }
+  }
+  return 'granted';
+}
 
 interface Props {
   src: string;
@@ -200,6 +238,44 @@ export function DeckVideoPlayer({
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [zoomFlash, setZoomFlash] = useState<string | null>(null);
   const [enhance, setEnhance] = useState<EnhancePreset>(() => loadSavedEnhance());
+
+  // Modo VR (180° / 360° / Óculos Cardboard)
+  const [vrMode, setVrMode] = useState(false);
+  const [vrProjection, setVrProjection] = useState<VrProjection>('360-mono');
+  const [vrStereoSplit, setVrStereoSplit] = useState(false);
+  const [vrGyroEnabled, setVrGyroEnabled] = useState(false);
+  const [vrGyroStatus, setVrGyroStatus] = useState<VrGyroStatus>({ state: 'off' });
+  const [vrRecenterNonce, setVrRecenterNonce] = useState(0);
+
+  const handleToggleVrGyro = useCallback(async () => {
+    if (vrGyroEnabled) {
+      setVrGyroEnabled(false);
+      setVrGyroStatus({ state: 'off' });
+      return;
+    }
+    const perm = await requestGyroPermissionInline();
+    if (perm === 'granted') {
+      setVrGyroEnabled(true);
+    } else if (perm === 'insecure') {
+      setVrGyroEnabled(false);
+      setVrGyroStatus({
+        state: 'insecure',
+        message: 'Giroscópio requer HTTPS (arraste para girar).',
+      });
+    } else if (perm === 'denied') {
+      setVrGyroEnabled(false);
+      setVrGyroStatus({
+        state: 'denied',
+        message: 'Permissão de giroscópio negada.',
+      });
+    } else {
+      setVrGyroEnabled(false);
+      setVrGyroStatus({
+        state: 'unsupported',
+        message: 'Giroscópio indisponível (use arraste).',
+      });
+    }
+  }, [vrGyroEnabled]);
 
   // Legendas
   const [activeSubId, setActiveSubId] = useState<string | null>(null);
@@ -1016,16 +1092,18 @@ export function DeckVideoPlayer({
         onTouchEnd={handleVideoTouchEnd}
         style={{
           transform:
-            zoom > 1.005
+            !vrMode && zoom > 1.005
               ? `translate3d(${pan.x.toFixed(1)}px, ${pan.y.toFixed(1)}px, 0) scale(${zoom.toFixed(3)})`
               : undefined,
           transformOrigin: 'center center',
-          willChange: zoom > 1.005 ? 'transform' : undefined,
-          filter: ENHANCE_PRESETS.find((p) => p.id === enhance)?.filter,
+          willChange: !vrMode && zoom > 1.005 ? 'transform' : undefined,
+          filter: vrMode ? undefined : ENHANCE_PRESETS.find((p) => p.id === enhance)?.filter,
         }}
         className={`w-full bg-black outline-none sub-size-${subSize} ${
           fitMode === 'cover' ? 'object-cover' : 'object-contain'
-        } ${isFullscreen ? 'h-full' : 'max-h-[72vh]'}`}
+        } ${isFullscreen ? 'h-full' : vrMode ? 'h-[58vh] min-h-[300px]' : 'max-h-[72vh]'} ${
+          vrMode ? 'opacity-0 pointer-events-none' : ''
+        }`}
         onPlay={() => setPlaying(true)}
         onPause={() => {
           setPlaying(false);
@@ -1082,8 +1160,127 @@ export function DeckVideoPlayer({
         )}
       </video>
 
+      {/* Visualizador VR (180° / 360° / Óculos) — carregado sob demanda (lazy) */}
+      {vrMode && (
+        <Suspense
+          fallback={
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black text-xs text-zinc-300">
+              <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
+              <span>Carregando modo VR...</span>
+            </div>
+          }
+        >
+          <VrVideoCanvas
+            videoRef={videoRef}
+            projection={vrProjection}
+            stereoSplit={vrStereoSplit}
+            gyroEnabled={vrGyroEnabled}
+            recenterNonce={vrRecenterNonce}
+            onGyroStatus={setVrGyroStatus}
+            onTap={() => {
+              if (!playingRef.current) {
+                setHudVisible(true);
+              } else if (hudVisible) {
+                setHudVisible(false);
+              } else {
+                revealHud(true);
+              }
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* Barra flutuante VR (auto-hide junto com o HUD) */}
+      {vrMode && (
+        <div
+          data-hud="true"
+          onClick={(e) => {
+            e.stopPropagation();
+            revealHud(true);
+          }}
+          onTouchStart={(e) => {
+            lastTouchTimeRef.current = Date.now();
+            e.stopPropagation();
+            revealHud(true);
+          }}
+          className={`absolute inset-x-0 top-0 z-30 flex flex-col items-center gap-1.5 px-2.5 pt-2.5 pb-6 bg-gradient-to-b from-black/85 via-black/45 to-transparent transition-opacity duration-200 ${
+            hudVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-center gap-1 rounded-2xl border border-white/15 bg-black/75 px-2 py-1.5 backdrop-blur-md shadow-xl text-[11px]">
+            {VR_PROJECTIONS.map((proj) => (
+              <button
+                key={proj.id}
+                type="button"
+                onClick={() => setVrProjection(proj.id)}
+                className={`rounded-lg px-2 py-1 font-mono font-medium transition ${
+                  vrProjection === proj.id
+                    ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40'
+                    : 'text-zinc-300 border border-transparent hover:bg-white/10'
+                }`}
+              >
+                {proj.label}
+              </button>
+            ))}
+            <span className="mx-0.5 h-4 w-px bg-white/15" />
+            <button
+              type="button"
+              onClick={handleToggleVrGyro}
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 font-medium transition ${
+                vrGyroEnabled
+                  ? 'bg-sky-500/25 text-sky-200 border border-sky-400/40'
+                  : 'text-zinc-300 border border-transparent hover:bg-white/10'
+              }`}
+              title="Alternar controle por giroscópio"
+            >
+              <Compass className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Giro</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setVrStereoSplit((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 font-medium transition ${
+                vrStereoSplit
+                  ? 'bg-violet-500/25 text-violet-200 border border-violet-400/40'
+                  : 'text-zinc-300 border border-transparent hover:bg-white/10'
+              }`}
+              title="Modo Óculos VR (lado a lado)"
+            >
+              <Glasses className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Óculos</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setVrRecenterNonce((n) => n + 1)}
+              className="rounded-lg p-1 text-zinc-300 hover:bg-white/10"
+              title="Recentralizar visão"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setVrMode(false);
+                setVrStereoSplit(false);
+                setVrGyroEnabled(false);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-red-500/20 border border-red-400/30 px-2 py-1 font-medium text-red-200 hover:bg-red-500/30"
+              title="Sair do modo VR"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Sair VR</span>
+            </button>
+          </div>
+          {vrGyroStatus.message && (
+            <div className="rounded-full border border-amber-400/30 bg-black/80 px-2.5 py-0.5 text-[10px] text-amber-200 backdrop-blur-sm">
+              {vrGyroStatus.message}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Barra superior (título em tela cheia / modo compatível) */}
-      {(title || compatMode) && (
+      {!vrMode && (title || compatMode) && (
         <div
           data-hud="true"
           className={`pointer-events-none absolute inset-x-0 top-0 bg-gradient-to-b from-black/80 via-black/35 to-transparent px-4 pt-3 pb-8 transition-opacity duration-200 ${
@@ -1136,14 +1333,14 @@ export function DeckVideoPlayer({
 
       {/* Spinner central / Play / Flash ±10s */}
       {buffering && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
           <div className="flex h-12 w-12 items-center justify-center rounded-full bg-black/55 backdrop-blur-sm">
             <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
           </div>
         </div>
       )}
 
-      {!buffering && (!playing || (isTouchDeviceRef.current && hudVisible)) && (
+      {!buffering && (!vrMode || !playing) && (!playing || (isTouchDeviceRef.current && hudVisible)) && (
         <button
           type="button"
           data-hud="true"
@@ -1161,7 +1358,7 @@ export function DeckVideoPlayer({
             revealHud(true);
           }}
           aria-label={playing ? 'Pausar' : 'Reproduzir'}
-          className={`absolute inset-0 m-auto flex h-16 w-16 items-center justify-center rounded-full border border-white/25 text-white backdrop-blur-sm transition hover:scale-105 hover:bg-emerald-500/80 active:scale-95 ${
+          className={`absolute inset-0 z-20 m-auto flex h-16 w-16 items-center justify-center rounded-full border border-white/25 text-white backdrop-blur-sm transition hover:scale-105 hover:bg-emerald-500/80 active:scale-95 ${
             playing ? 'bg-black/45' : 'bg-black/60'
           }`}
         >
@@ -1199,7 +1396,7 @@ export function DeckVideoPlayer({
           lastTouchTimeRef.current = Date.now();
           e.stopPropagation();
         }}
-        className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/65 to-transparent px-3 pt-10 pb-2.5 sm:px-4 sm:pb-3 transition-opacity duration-200 ${
+        className={`absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/95 via-black/65 to-transparent px-3 pt-10 pb-2.5 sm:px-4 sm:pb-3 transition-opacity duration-200 ${
           hudVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
       >
@@ -1301,10 +1498,19 @@ export function DeckVideoPlayer({
                     style={{ width: `${tipW}px`, height: `${tipH}px` }}
                   >
                     {asset ? (
-                      <div
-                        className="h-full w-full bg-no-repeat"
-                        style={spriteFrameStyle(asset.objectUrl, frameIdx, asset.cols, asset.rows)}
-                      />
+                      vrMode && (vrProjection === '180-sbs' || vrProjection === '360-sbs') ? (
+                        <div className="relative h-full w-full overflow-hidden">
+                          <div
+                            className="absolute inset-y-0 left-0 w-[200%] bg-no-repeat"
+                            style={spriteFrameStyle(asset.objectUrl, frameIdx, asset.cols, asset.rows)}
+                          />
+                        </div>
+                      ) : (
+                        <div
+                          className="h-full w-full bg-no-repeat"
+                          style={spriteFrameStyle(asset.objectUrl, frameIdx, asset.cols, asset.rows)}
+                        />
+                      )
                     ) : loadingAsset ? (
                       <Loader2 className="h-5 w-5 animate-spin text-emerald-300" />
                     ) : null}
@@ -1782,6 +1988,32 @@ export function DeckVideoPlayer({
                 </div>
               )}
             </div>
+
+            {/* Botão VR (180° / 360° / Óculos) */}
+            <button
+              type="button"
+              onClick={() => {
+                setVrMode((v) => {
+                  const next = !v;
+                  if (!next) {
+                    setVrStereoSplit(false);
+                    setVrGyroEnabled(false);
+                  }
+                  return next;
+                });
+                setOpenMenu(null);
+              }}
+              aria-label="Modo VR 180°/360°"
+              title="Modo VR (180° / 360° / Óculos)"
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition active:scale-95 ${
+                vrMode
+                  ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40'
+                  : 'hover:bg-white/15 text-white'
+              }`}
+            >
+              <Glasses className="h-4 w-4" />
+              <span className="hidden sm:inline">VR</span>
+            </button>
 
             {pipSupported && (
               <button

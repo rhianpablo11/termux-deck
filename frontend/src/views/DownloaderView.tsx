@@ -254,6 +254,7 @@ export function DownloaderView({
       return;
     }
 
+    const isAudioOnly = chosenQuality === 'mp3' || chosenQuality === 'm4a';
     setSubmitting(true);
     try {
       await api.createDownloadJob({
@@ -261,7 +262,7 @@ export function DownloaderView({
         source_url: sourceUrl || targetUrl,
         auto_scrape_fallback: !selectedItem,
         quality: chosenQuality,
-        resolution: probe?.resolution || null,
+        resolution: isAudioOnly ? null : probe?.resolution || null,
         destination: vaultMode === 'none' ? destination || undefined : undefined,
         allow_playlist: allowPlaylist,
         subtitles,
@@ -269,7 +270,7 @@ export function DownloaderView({
         title: probe?.title || null,
         thumbnail: probe?.thumbnail || null,
         extractor: downloadAllScraped ? 'Scraper (Lote)' : probe?.extractor || null,
-        referer: selectedItem?.referer || probe?.url || null,
+        referer: selectedItem?.referer || null,
         vault_mode: vaultMode,
         vault_subpath: vaultMode === 'open' ? vaultSubpath : '',
         vault_auto_encrypt: vaultMode === 'open' ? vaultAutoEncrypt : false,
@@ -867,7 +868,7 @@ export function DownloaderView({
                       <span className="rounded-md bg-white/[0.05] px-1.5 py-0.5 text-[10px] font-mono text-zinc-400">
                         {job.quality}
                       </span>
-                      {job.resolution && (
+                      {job.resolution && job.quality !== 'mp3' && job.quality !== 'm4a' && (
                         <span className="rounded-md border border-violet-500/30 bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-mono font-medium text-violet-200">
                           {job.resolution}
                         </span>
