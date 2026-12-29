@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
@@ -554,12 +554,23 @@ def files_bookmarks(
 
 @app.get("/api/files/list")
 def files_list(
+    request: Request,
     path: Optional[str] = Query(default=None),
     hidden: bool = Query(default=False),
     user: Dict[str, Any] = Depends(require_permission("files")),
-) -> Dict[str, Any]:
+):
     scope, root = _user_files_access(user)
-    return list_directory(path, show_hidden=hidden, scope=scope, custom_root=root)
+    res = list_directory(path, show_hidden=hidden, scope=scope, custom_root=root)
+    sig_parts = [res.get("path", ""), "1" if hidden else "0"]
+    for ent in res.get("entries", []):
+        sig_parts.append(
+            f"{ent.get('name','')}|{1 if ent.get('is_dir') else 0}|{ent.get('size',0)}|{ent.get('modified',0)}|{ent.get('duration') or 0}"
+        )
+    etag = f'W/"{hashlib.sha1(";".join(sig_parts).encode("utf-8", errors="ignore")).hexdigest()[:16]}"'
+    inm = request.headers.get("if-none-match")
+    if inm and inm == etag:
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-cache"})
+    return JSONResponse(content=res, headers={"ETag": etag, "Cache-Control": "private, no-cache"})
 
 
 @app.get("/api/files/download")
@@ -567,6 +578,7 @@ def files_download(
     request: Request,
     path: str = Query(...),
     inline: bool = Query(default=False),
+    m: Optional[str] = Query(default=None),
     user: Dict[str, Any] = Depends(require_permission("files")),
 ):
     scope, root = _user_files_access(user)
@@ -574,15 +586,22 @@ def files_download(
     media_type = guess_media_type(target)
     if inline:
         etag = build_etag(target)
+        st = target.stat()
+        real_m = f"{int(st.st_mtime)}_{st.st_size}"
+        cache_hdr = (
+            "private, max-age=604800, immutable"
+            if (m and m == real_m)
+            else "private, max-age=300"
+        )
         inm = request.headers.get("if-none-match")
         if inm and inm == etag:
-            return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, max-age=300"})
+            return Response(status_code=304, headers={"ETag": etag, "Cache-Control": cache_hdr})
         return FastFileResponse(
             str(target),
             media_type=media_type,
             headers={
                 "ETag": etag,
-                "Cache-Control": "private, max-age=300",
+                "Cache-Control": cache_hdr,
                 "Accept-Ranges": "bytes",
             },
         )
@@ -603,18 +622,27 @@ def files_thumb(
     request: Request,
     path: str = Query(...),
     w: int = Query(default=480, ge=120, le=960),
+    m: Optional[str] = Query(default=None),
     user: Dict[str, Any] = Depends(require_permission("files")),
 ):
     scope, root = _user_files_access(user)
+    target = resolve_download_path(path, scope=scope, custom_root=root)
+    st = target.stat()
+    real_m = f"{int(st.st_mtime)}_{st.st_size}"
+    cache_hdr = (
+        "private, max-age=604800, immutable"
+        if (m and m == real_m)
+        else "private, no-cache"
+    )
     thumb_path = generate_thumbnail(path, width=w, scope=scope, custom_root=root)
     etag = f'"{thumb_path.stem}"'
     inm = request.headers.get("if-none-match")
     if inm and inm == etag:
-        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-cache"})
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": cache_hdr})
     return FileResponse(
         str(thumb_path),
         media_type="image/jpeg",
-        headers={"ETag": etag, "Cache-Control": "private, no-cache"},
+        headers={"ETag": etag, "Cache-Control": cache_hdr},
     )
 
 
@@ -622,17 +650,27 @@ def files_thumb(
 def files_video_preview(
     request: Request,
     path: str = Query(...),
+    m: Optional[str] = Query(default=None),
     user: Dict[str, Any] = Depends(require_permission("files")),
 ):
     scope, root = _user_files_access(user)
+    target = resolve_download_path(path, scope=scope, custom_root=root)
+    st = target.stat()
+    real_m = f"{int(st.st_mtime)}_{st.st_size}"
+    cache_hdr = (
+        "private, max-age=604800, immutable"
+        if (m and m == real_m)
+        else "private, no-cache"
+    )
     sprite = generate_video_preview(path, scope=scope, custom_root=root)
     etag = f'"{sprite.path.stem}"'
     headers = {
         "ETag": etag,
-        "Cache-Control": "private, no-cache",
+        "Cache-Control": cache_hdr,
         "X-Preview-Frames": str(sprite.frames),
         "X-Preview-Cols": str(sprite.cols),
         "X-Preview-Rows": str(sprite.rows),
+        "X-Preview-Vr-Cropped": "1" if sprite.vr_cropped else "0",
     }
     inm = request.headers.get("if-none-match")
     if inm and inm == etag:
@@ -1247,6 +1285,7 @@ def api_vault_open_video_preview(
             "X-Preview-Frames": str(sprite.frames),
             "X-Preview-Cols": str(sprite.cols),
             "X-Preview-Rows": str(sprite.rows),
+            "X-Preview-Vr-Cropped": "1" if sprite.vr_cropped else "0",
         },
     )
 

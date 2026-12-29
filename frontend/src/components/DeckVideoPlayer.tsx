@@ -31,6 +31,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import type { OnlineSubtitleCandidate, SubtitleTrack } from '../lib/types';
+import { detectVrFromTitle } from '../lib/vr';
 import type { VrGyroStatus, VrProjection } from './VrVideoCanvas';
 import {
   fetchVideoPreviewAsset,
@@ -88,24 +89,6 @@ interface Props {
   onDownloadOnlineSubtitle?: (candidate: OnlineSubtitleCandidate) => Promise<void>;
   onUpscaleSegment?: (startSec: number, endSec: number) => void;
   detectedVrProjection?: VrProjection | null;
-}
-
-function detectVrFromTitle(raw?: string): VrProjection | null {
-  const name = (raw || '').trim();
-  if (!name) return null;
-  if (/(?:^|[\s._\-([[])(vr180|180x180|180_?sbs|180_?lr|lr_?180|mkx200|fisheye190)(?:$|[\s._\-)\]])/i.test(name)) {
-    return '180-sbs';
-  }
-  if (/(?:^|[\s._\-([[])(360_?tb|360_?ou|360_?3dv|tb_?360|360x360)(?:$|[\s._\-)\]])/i.test(name)) {
-    return '360-tb';
-  }
-  if (/(?:^|[\s._\-([[])(360_?sbs|360_?lr|lr_?360)(?:$|[\s._\-)\]])/i.test(name)) {
-    return '360-sbs';
-  }
-  if (/(?:^|[\s._\-([[])(vr360|360vr|360deg|360°|equirect|spherical|360_?mono)(?:$|[\s._\-)\]])/i.test(name)) {
-    return '360-mono';
-  }
-  return null;
 }
 
 type MenuKind = null | 'speed' | 'zoom' | 'subtitles' | 'enhance';
@@ -1525,10 +1508,19 @@ export function DeckVideoPlayer({
                     style={{ width: `${tipW}px`, height: `${tipH}px` }}
                   >
                     {asset ? (
-                      vrMode && (vrProjection === '180-sbs' || vrProjection === '360-sbs') ? (
+                      !asset.vrCropped &&
+                      vrMode &&
+                      (vrProjection === '180-sbs' || vrProjection === '360-sbs') ? (
                         <div className="relative h-full w-full overflow-hidden">
                           <div
                             className="absolute inset-y-0 left-0 w-[200%] bg-no-repeat"
+                            style={spriteFrameStyle(asset.objectUrl, frameIdx, asset.cols, asset.rows)}
+                          />
+                        </div>
+                      ) : !asset.vrCropped && vrMode && vrProjection === '360-tb' ? (
+                        <div className="relative h-full w-full overflow-hidden">
+                          <div
+                            className="absolute inset-x-0 top-0 h-[200%] bg-no-repeat"
                             style={spriteFrameStyle(asset.objectUrl, frameIdx, asset.cols, asset.rows)}
                           />
                         </div>

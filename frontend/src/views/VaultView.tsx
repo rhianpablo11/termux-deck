@@ -43,6 +43,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { formatBytes, formatVideoDuration } from '../lib/format';
+import { detectVrFromTitle, vrBadgeLabel } from '../lib/vr';
 import {
   getGridClasses,
   GridPrefs,
@@ -1810,7 +1811,7 @@ export function VaultView({
                       <div
                         key={e.path}
                         data-vault-entry-name={e.name}
-                        className={`group relative flex flex-col overflow-hidden rounded-xl border transition ${
+                        className={`cv-card group relative flex flex-col overflow-hidden rounded-xl border transition ${
                           isHl
                             ? 'border-amber-400 bg-amber-500/15 ring-2 ring-amber-400/80 shadow-lg shadow-amber-500/20'
                             : isSel
@@ -1847,6 +1848,7 @@ export function VaultView({
                               fallback={iconEl}
                               sizeLabel={formatBytes(e.size)}
                               durationLabel={formatVideoDuration(e.duration)}
+                              vrBadge={vrBadgeLabel(detectVrFromTitle(e.name))}
                             />
                           ) : !e.is_dir && e.is_image && !failedThumbs[thumbKey] ? (
                             <>

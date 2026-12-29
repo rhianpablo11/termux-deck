@@ -668,6 +668,15 @@ html[data-motion='reduced'] * {
   .no-scrollbar::-webkit-scrollbar {
     display: none;
   }
+
+  .cv-card {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 220px;
+  }
+  .cv-row {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 48px;
+  }
 }
 
 /* Estilos de legenda WebVTT no player de vídeo */

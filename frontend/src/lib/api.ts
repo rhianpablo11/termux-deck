@@ -239,6 +239,40 @@ export const api = {
     const q = qs.toString();
     return request<FileListResponse>(`/api/files/list${q ? `?${q}` : ''}`);
   },
+  listFilesConditional: async (
+    path?: string,
+    hidden = false,
+    etag?: string | null
+  ): Promise<
+    | { notModified: true }
+    | { notModified: false; data: FileListResponse; etag: string | null }
+  > => {
+    const qs = new URLSearchParams();
+    if (path) qs.set('path', path);
+    if (hidden) qs.set('hidden', 'true');
+    const q = qs.toString();
+    const headers: Record<string, string> = {};
+    if (etag) headers['If-None-Match'] = etag;
+    const res = await fetch(`/api/files/list${q ? `?${q}` : ''}`, {
+      credentials: 'same-origin',
+      headers,
+    });
+    if (res.status === 304) {
+      return { notModified: true };
+    }
+    if (!res.ok) {
+      let msg = `Erro ${res.status}`;
+      try {
+        const body = await res.json();
+        if (body?.detail) msg = body.detail;
+      } catch {
+        // ignore
+      }
+      throw new ApiError(res.status, msg);
+    }
+    const data = (await res.json()) as FileListResponse;
+    return { notModified: false, data, etag: res.headers.get('ETag') };
+  },
   readFileContent: (path: string) =>
     request<FileContentResponse>(
       `/api/files/content?path=${encodeURIComponent(path)}`
@@ -283,12 +317,18 @@ export const api = {
     request<DuplicatesReport>(
       `/api/files/duplicates${path ? `?path=${encodeURIComponent(path)}` : ''}`
     ),
-  downloadUrl: (path: string, inline = false) =>
-    `/api/files/download?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
-  thumbUrl: (path: string, w = 480) =>
-    `/api/files/thumb?path=${encodeURIComponent(path)}&w=${w}&v=4`,
-  videoPreviewUrl: (path: string) =>
-    `/api/files/video-preview?path=${encodeURIComponent(path)}&v=4`,
+  downloadUrl: (path: string, inline = false, sig?: string) =>
+    `/api/files/download?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}${
+      inline && sig ? `&m=${encodeURIComponent(sig)}` : ''
+    }`,
+  thumbUrl: (path: string, w = 480, sig?: string) =>
+    `/api/files/thumb?path=${encodeURIComponent(path)}&w=${w}&v=5${
+      sig ? `&m=${encodeURIComponent(sig)}` : ''
+    }`,
+  videoPreviewUrl: (path: string, sig?: string) =>
+    `/api/files/video-preview?path=${encodeURIComponent(path)}&v=5${
+      sig ? `&m=${encodeURIComponent(sig)}` : ''
+    }`,
   compatVideoUrl: (path: string, start = 0) =>
     `/api/files/stream-compat?path=${encodeURIComponent(path)}${start > 0 ? `&start=${start}` : ''}`,
   getVideoInfo: (path: string) =>
@@ -427,9 +467,9 @@ export const api = {
   vaultOpenDownloadUrl: (path: string, inline = false) =>
     `/api/vault/open/download?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
   vaultOpenThumbUrl: (path: string, w = 480) =>
-    `/api/vault/open/thumb?path=${encodeURIComponent(path)}&w=${w}&v=4`,
+    `/api/vault/open/thumb?path=${encodeURIComponent(path)}&w=${w}&v=5`,
   vaultOpenVideoPreviewUrl: (path: string) =>
-    `/api/vault/open/video-preview?path=${encodeURIComponent(path)}&v=4`,
+    `/api/vault/open/video-preview?path=${encodeURIComponent(path)}&v=5`,
   vaultOpenReadContent: (path: string) =>
     request<FileContentResponse>(
       `/api/vault/open/content?path=${encodeURIComponent(path)}`

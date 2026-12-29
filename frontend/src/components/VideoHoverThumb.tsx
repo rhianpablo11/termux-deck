@@ -10,6 +10,7 @@ interface Props {
   fallback: ReactNode;
   sizeLabel?: string;
   durationLabel?: string;
+  vrBadge?: string | null;
 }
 
 export interface PreviewAsset {
@@ -17,11 +18,12 @@ export interface PreviewAsset {
   frames: number;
   cols: number;
   rows: number;
+  vrCropped?: boolean;
 }
 
 const _TILE_WIDTH = 200;
 const _TILE_HEIGHT = 150;
-const _MAX_LRU_ENTRIES = 24;
+const _MAX_LRU_ENTRIES = 48;
 const _HOVER_INTENT_MS = 100;
 
 const _previewCache = new Map<string, PreviewAsset>();
@@ -198,6 +200,7 @@ export async function fetchVideoPreviewAsset(
     const hdrFrames = _parseHeaderInt(resp.headers, 'X-Preview-Frames');
     const hdrCols = _parseHeaderInt(resp.headers, 'X-Preview-Cols');
     const hdrRows = _parseHeaderInt(resp.headers, 'X-Preview-Rows');
+    const vrCropped = resp.headers.get('X-Preview-Vr-Cropped') === '1';
 
     const blob = await resp.blob();
     if (signal?.aborted) {
@@ -216,7 +219,7 @@ export async function fetchVideoPreviewAsset(
     const rows = hdrRows > 0 ? hdrRows : Math.max(1, Math.round(dims.height / _TILE_HEIGHT));
     const count = hdrFrames > 0 ? Math.min(hdrFrames, cols * rows) : Math.max(1, cols * rows);
 
-    const nextAsset: PreviewAsset = { objectUrl, frames: count, cols, rows };
+    const nextAsset: PreviewAsset = { objectUrl, frames: count, cols, rows, vrCropped };
     _setCachedPreview(url, nextAsset);
     objectUrl = null;
     return nextAsset;
@@ -252,6 +255,7 @@ export function VideoHoverThumb({
   fallback,
   sizeLabel,
   durationLabel,
+  vrBadge,
 }: Props) {
   const instanceId = useId();
   const [isTouch, setIsTouch] = useState<boolean>(() => _isTouchDevice());
@@ -389,6 +393,7 @@ export function VideoHoverThumb({
         const hdrFrames = _parseHeaderInt(resp.headers, 'X-Preview-Frames');
         const hdrCols = _parseHeaderInt(resp.headers, 'X-Preview-Cols');
         const hdrRows = _parseHeaderInt(resp.headers, 'X-Preview-Rows');
+        const vrCropped = resp.headers.get('X-Preview-Vr-Cropped') === '1';
 
         const blob = await resp.blob();
         if (controller.signal.aborted) return;
@@ -405,7 +410,7 @@ export function VideoHoverThumb({
         const rows = hdrRows > 0 ? hdrRows : Math.max(1, Math.round(dims.height / _TILE_HEIGHT));
         const count = hdrFrames > 0 ? Math.min(hdrFrames, cols * rows) : Math.max(1, cols * rows);
 
-        const nextAsset: PreviewAsset = { objectUrl, frames: count, cols, rows };
+        const nextAsset: PreviewAsset = { objectUrl, frames: count, cols, rows, vrCropped };
         _setCachedPreview(previewUrl, nextAsset);
         objectUrl = null; // Propriedade transferida para _previewCache
 
@@ -654,6 +659,12 @@ export function VideoHoverThumb({
             style={{ width: `${((frame + 1) / effectiveFrames) * 100}%` }}
           />
         </div>
+      )}
+
+      {vrBadge && (
+        <span className="pointer-events-none absolute top-1.5 right-1.5 rounded-md border border-violet-400/35 bg-violet-950/75 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wide text-violet-200 backdrop-blur-sm">
+          {vrBadge}
+        </span>
       )}
 
       {durationLabel && (

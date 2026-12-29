@@ -44,7 +44,16 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
+import {
+  getCachedBookmarks,
+  getCachedDir,
+  invalidateAllDirs,
+  invalidateDir,
+  setCachedBookmarks,
+  setCachedDir,
+} from '../lib/clientCache';
 import { copyToClipboard, formatBytes, formatVideoDuration } from '../lib/format';
+import { detectVrFromTitle, vrBadgeLabel } from '../lib/vr';
 import {
   getGridClasses,
   GridPrefs,
@@ -188,6 +197,7 @@ export function FilesView({
   const [moveDest, setMoveDest] = useState('');
   const [editing, setEditing] = useState<{ path: string; name: string; content: string } | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [revalidating, setRevalidating] = useState(false);
   const [activeMediaPath, setActiveMediaPath] = useState<string | null>(null);
   const [videoError, setVideoError] = useState(false);
   const [autoCompatTried, setAutoCompatTried] = useState(false);
@@ -262,31 +272,77 @@ export function FilesView({
   );
 
   const loadDir = useCallback(
-    async (targetPath?: string, hiddenOverride?: boolean) => {
-      setLoading(true);
-      try {
-        const res = await api.listFiles(
-          targetPath,
-          hiddenOverride !== undefined ? hiddenOverride : showHidden
-        );
-        setCurrentPath(res.path);
-        setParentPath(res.parent);
-        setEntries(res.entries);
+    async (
+      targetPath?: string,
+      hiddenOverride?: boolean,
+      opts?: { force?: boolean }
+    ) => {
+      const useHidden = hiddenOverride !== undefined ? hiddenOverride : showHidden;
+      const force = Boolean(opts?.force);
+      const cached = !force ? getCachedDir(targetPath, useHidden) : null;
+      if (cached) {
+        setCurrentPath(cached.data.path);
+        setParentPath(cached.data.parent);
+        setEntries(cached.data.entries);
         setSelectedPaths(new Set());
+        setLoading(false);
+        setRevalidating(true);
+      } else {
+        setLoading(true);
+        setRevalidating(false);
+      }
+      try {
+        const res = await api.listFilesConditional(
+          targetPath,
+          useHidden,
+          cached?.etag ?? null
+        );
+        if (!res.notModified) {
+          setCachedDir(targetPath, useHidden, res.data, res.etag);
+          setCurrentPath(res.data.path);
+          setParentPath(res.data.parent);
+          setEntries(res.data.entries);
+          setSelectedPaths(new Set());
+        }
       } catch (err) {
-        handleError(err);
+        if (!cached) {
+          handleError(err);
+        } else if (err instanceof ApiError && err.status === 401) {
+          handleError(err);
+        }
       } finally {
         setLoading(false);
+        setRevalidating(false);
       }
     },
     [showHidden, handleError]
   );
 
   useEffect(() => {
+    const cachedBms = getCachedBookmarks();
+    const initialTargetDir = initialTarget?.path || initialPath;
+    if (cachedBms && cachedBms.length > 0) {
+      setBookmarks(cachedBms);
+      if (initialTargetDir) {
+        if (initialTarget?.ts) lastTargetTsRef.current = initialTarget.ts;
+        if (initialTarget?.highlight) {
+          setSearch('');
+          setTypeFilter('all');
+          setHighlightName(initialTarget.highlight);
+        }
+        if (initialTarget) onTargetConsumed?.();
+        loadDir(initialTargetDir);
+      } else {
+        const homeBm = cachedBms.find((b) => b.label === 'Home');
+        loadDir(homeBm ? homeBm.path : cachedBms[0]?.path);
+      }
+    }
     api
       .getBookmarks()
       .then((bms) => {
+        setCachedBookmarks(bms);
         setBookmarks(bms);
+        if (cachedBms && cachedBms.length > 0) return;
         const targetDir = initialTarget?.path || initialPath;
         if (targetDir) {
           if (initialTarget?.ts) lastTargetTsRef.current = initialTarget.ts;
@@ -302,7 +358,11 @@ export function FilesView({
         const homeBm = bms.find((b) => b.label === 'Home');
         loadDir(homeBm ? homeBm.path : bms[0]?.path);
       })
-      .catch(() => loadDir(initialTarget?.path || initialPath || undefined));
+      .catch(() => {
+        if (!cachedBms || cachedBms.length === 0) {
+          loadDir(initialTarget?.path || initialPath || undefined);
+        }
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialPath]);
 
@@ -391,6 +451,22 @@ export function FilesView({
   }, [activeMediaPath, mediaEntries]);
 
   const activeMedia = activeMediaIndex >= 0 ? mediaEntries[activeMediaIndex] : null;
+
+  // Pré-carrega imagem anterior/próxima para swipe instantâneo no S23
+  useEffect(() => {
+    if (!activeMedia || !activeMedia.is_image || mediaEntries.length < 2) return;
+    const neighbors = [
+      mediaEntries[(activeMediaIndex - 1 + mediaEntries.length) % mediaEntries.length],
+      mediaEntries[(activeMediaIndex + 1) % mediaEntries.length],
+    ];
+    for (const n of neighbors) {
+      if (n && n.path !== activeMedia.path && n.is_image) {
+        const img = new Image();
+        img.decoding = 'async';
+        img.src = api.downloadUrl(n.path, true, `${n.modified}_${n.size}`);
+      }
+    }
+  }, [activeMedia, activeMediaIndex, mediaEntries]);
 
   useEffect(() => {
     setVideoError(false);
@@ -663,7 +739,8 @@ export function FilesView({
       setMkdirName('');
       setMkdirOpen(false);
       onNotify('ok', 'Pasta criada.');
-      loadDir(currentPath);
+      invalidateDir(currentPath);
+      loadDir(currentPath, undefined, { force: true });
     } catch (err) {
       handleError(err);
     }
@@ -679,7 +756,8 @@ export function FilesView({
       setNewFileName('');
       setNewFileOpen(false);
       onNotify('ok', 'Arquivo criado.');
-      loadDir(currentPath);
+      invalidateDir(currentPath);
+      loadDir(currentPath, undefined, { force: true });
       setEditing({ path: full, name, content: '' });
     } catch (err) {
       handleError(err);
@@ -693,7 +771,8 @@ export function FilesView({
       await api.moveFile(moving.path, moveDest.trim());
       setMoving(null);
       onNotify('ok', 'Item movido/renomeado.');
-      loadDir(currentPath);
+      invalidateAllDirs();
+      loadDir(currentPath, undefined, { force: true });
     } catch (err) {
       handleError(err);
     }
@@ -790,7 +869,8 @@ export function FilesView({
       setBatchMoveOpen(false);
       setSelectMode(false);
       setSelectedPaths(new Set());
-      await loadDir(currentPath);
+      invalidateAllDirs();
+      await loadDir(currentPath, undefined, { force: true });
     } catch (err) {
       handleError(err);
     } finally {
@@ -816,7 +896,8 @@ export function FilesView({
       );
       setSelectMode(false);
       setSelectedPaths(new Set());
-      await loadDir(currentPath);
+      invalidateAllDirs();
+      await loadDir(currentPath, undefined, { force: true });
     } catch (err) {
       handleError(err);
     } finally {
@@ -850,7 +931,8 @@ export function FilesView({
       );
       setExtractTarget(null);
       setExtractPass('');
-      loadDir(currentPath);
+      invalidateAllDirs();
+      loadDir(currentPath, undefined, { force: true });
     } catch (err) {
       handleError(err);
     } finally {
@@ -864,7 +946,8 @@ export function FilesView({
     try {
       await api.deleteFile(entry.path);
       onNotify('ok', `Excluído: ${entry.name}`);
-      loadDir(currentPath);
+      invalidateDir(currentPath);
+      loadDir(currentPath, undefined, { force: true });
     } catch (err) {
       handleError(err);
     }
@@ -877,7 +960,8 @@ export function FilesView({
       await api.saveFileContent(editing.path, editing.content);
       onNotify('ok', `Salvo: ${editing.name}`);
       setEditing(null);
-      loadDir(currentPath);
+      invalidateDir(currentPath);
+      loadDir(currentPath, undefined, { force: true });
     } catch (err) {
       handleError(err);
     } finally {
@@ -976,7 +1060,8 @@ export function FilesView({
         setSelectedPaths(new Set());
       }
       setVaultTargets([]);
-      loadDir(currentPath);
+      invalidateAllDirs();
+      loadDir(currentPath, undefined, { force: true });
     } catch (err) {
       if (err instanceof ApiError && err.status === 423) {
         setVaultStatus((prev) => (prev ? { ...prev, unlocked: false } : prev));
@@ -1345,11 +1430,11 @@ export function FilesView({
 
           <button
             type="button"
-            onClick={() => loadDir(currentPath)}
+            onClick={() => loadDir(currentPath, undefined, { force: true })}
             className="btn-secondary py-2 px-2.5 text-xs"
             title="Atualizar"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${loading || revalidating ? 'animate-spin' : ''}`} />
           </button>
         </div>
 
@@ -1565,11 +1650,15 @@ export function FilesView({
                     !failedThumbs[entry.path];
                   const isSel = selectedPaths.has(entry.path);
                   const isHl = Boolean(highlightName && entry.name === highlightName);
+                  const entrySig = `${entry.modified}_${entry.size}`;
+                  const entryVrBadge = entry.is_video
+                    ? vrBadgeLabel(detectVrFromTitle(entry.name))
+                    : null;
                   return (
                     <div
                       key={entry.path}
                       data-entry-name={entry.name}
-                      className={`group relative flex flex-col overflow-hidden rounded-xl border transition ${
+                      className={`cv-card group relative flex flex-col overflow-hidden rounded-xl border transition ${
                         isHl
                           ? 'border-emerald-400 bg-emerald-500/15 ring-2 ring-emerald-400/80 shadow-lg shadow-emerald-500/20'
                           : isSel
@@ -1605,17 +1694,18 @@ export function FilesView({
                       >
                         {!entry.is_dir && entry.is_video ? (
                           <VideoHoverThumb
-                            posterUrl={api.thumbUrl(entry.path, 480)}
-                            previewUrl={api.videoPreviewUrl(entry.path)}
+                            posterUrl={api.thumbUrl(entry.path, 480, entrySig)}
+                            previewUrl={api.videoPreviewUrl(entry.path, entrySig)}
                             alt={entry.name}
                             fallback={<EntryIcon entry={entry} />}
                             sizeLabel={formatBytes(entry.size)}
                             durationLabel={formatVideoDuration(entry.duration)}
+                            vrBadge={entryVrBadge}
                           />
                         ) : hasThumb ? (
                           <>
                             <img
-                              src={api.thumbUrl(entry.path, 480)}
+                              src={api.thumbUrl(entry.path, 480, entrySig)}
                               alt={entry.name}
                               loading="lazy"
                               decoding="async"
@@ -1788,7 +1878,7 @@ export function FilesView({
                 <tr
                   key={entry.path}
                   data-entry-name={entry.name}
-                  className={`transition ${
+                  className={`cv-row transition ${
                     isHl
                       ? 'bg-emerald-500/15 ring-1 ring-inset ring-emerald-400/80'
                       : isSel
@@ -1820,7 +1910,7 @@ export function FilesView({
                     >
                       {!entry.is_dir && (entry.is_image || entry.is_video) && !failedThumbs[entry.path] ? (
                         <img
-                          src={api.thumbUrl(entry.path, 240)}
+                          src={api.thumbUrl(entry.path, 240, `${entry.modified}_${entry.size}`)}
                           alt=""
                           loading="lazy"
                           decoding="async"
@@ -2796,7 +2886,7 @@ export function FilesView({
                   )}
                   <img
                     key={activeMedia.path}
-                    src={api.downloadUrl(activeMedia.path, true)}
+                    src={api.downloadUrl(activeMedia.path, true, `${activeMedia.modified}_${activeMedia.size}`)}
                     alt={activeMedia.name}
                     onLoad={() => setImgLoaded(true)}
                     onClick={() => setImgZoom((z) => !z)}
@@ -2813,10 +2903,10 @@ export function FilesView({
                   src={
                     compatMode
                       ? api.compatVideoUrl(activeMedia.path, compatStart)
-                      : api.downloadUrl(activeMedia.path, true)
+                      : api.downloadUrl(activeMedia.path, true, `${activeMedia.modified}_${activeMedia.size}`)
                   }
                   title={activeMedia.name}
-                  previewUrl={api.videoPreviewUrl(activeMedia.path)}
+                  previewUrl={api.videoPreviewUrl(activeMedia.path, `${activeMedia.modified}_${activeMedia.size}`)}
                   compatMode={compatMode}
                   compatStart={compatStart}
                   externalDuration={videoInfo?.duration || 0}

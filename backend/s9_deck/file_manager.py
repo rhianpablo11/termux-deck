@@ -168,10 +168,14 @@ class PreviewSprite:
     cols: int
     rows: int
     media_type: str
+    vr_cropped: bool = False
 
 
 _PREVIEW_INDEX_LOCK = threading.Lock()
 _PREVIEW_CACHE_INDEX: Dict[str, PreviewSprite] = {}
+_VR_PROJ_CACHE_LOCK = threading.Lock()
+_VR_PROJ_CACHE: Dict[str, Optional[str]] = {}
+_VR_PROJ_CACHE_MAX = 1024
 _HAS_LIBWEBP: Optional[bool] = None
 
 
@@ -587,10 +591,43 @@ def _probe_video_duration(target: Path) -> float:
     return 0.0
 
 
-def _probe_video_meta(target: Path) -> Tuple[float, int]:
-    """Retorna (duration_seconds, max_dimension_px) em uma única chamada ffprobe."""
+def _vr_cache_put(key: str, val: Optional[str]) -> None:
+    with _VR_PROJ_CACHE_LOCK:
+        if key in _VR_PROJ_CACHE:
+            _VR_PROJ_CACHE.pop(key, None)
+        _VR_PROJ_CACHE[key] = val
+        while len(_VR_PROJ_CACHE) > _VR_PROJ_CACHE_MAX:
+            oldest = next(iter(_VR_PROJ_CACHE), None)
+            if oldest is None:
+                break
+            _VR_PROJ_CACHE.pop(oldest, None)
+
+
+def _vr_crop_filter(vr_proj: Optional[str]) -> Optional[str]:
+    if vr_proj == "180-sbs":
+        return "crop=trunc(iw*0.44/2)*2:trunc(ih*0.84/2)*2:trunc(iw*0.03/2)*2:trunc(ih*0.08/2)*2"
+    if vr_proj == "360-sbs":
+        return "crop=trunc(iw*0.32/2)*2:trunc(ih*0.68/2)*2:trunc(iw*0.09/2)*2:trunc(ih*0.16/2)*2"
+    if vr_proj == "360-tb":
+        return "crop=trunc(iw*0.56/2)*2:trunc(ih*0.34/2)*2:trunc(iw*0.22/2)*2:trunc(ih*0.08/2)*2"
+    if vr_proj == "360-mono":
+        return "crop=trunc(iw*0.56/2)*2:trunc(ih*0.68/2)*2:trunc(iw*0.22/2)*2:trunc(ih*0.16/2)*2"
+    return None
+
+
+def _probe_video_meta(target: Path) -> Tuple[float, int, Optional[str]]:
+    """Retorna (duration_seconds, max_dimension_px, vr_projection) em uma única chamada ffprobe."""
+    fn_vr = _detect_vr_projection(target.name, [])
+    st: Optional[os.stat_result] = None
+    try:
+        st = target.stat()
+    except OSError:
+        pass
+    cache_key = f"{target}|{st.st_mtime_ns}|{st.st_size}" if st is not None else ""
     if not shutil.which("ffprobe"):
-        return (0.0, 0)
+        if cache_key:
+            _vr_cache_put(cache_key, fn_vr)
+        return (0.0, 0, fn_vr)
     try:
         res = subprocess.run(
             [
@@ -604,14 +641,14 @@ def _probe_video_meta(target: Path) -> Tuple[float, int]:
                 "-select_streams",
                 "v:0",
                 "-show_entries",
-                "stream=width,height:format=duration",
+                "stream=width,height:stream_side_data:format=duration",
                 "-of",
                 "json",
                 str(target),
             ],
             capture_output=True,
             text=True,
-            timeout=3.0,
+            timeout=3.5,
             check=False,
         )
         if res.returncode == 0 and res.stdout.strip():
@@ -626,16 +663,40 @@ def _probe_video_meta(target: Path) -> Tuple[float, int]:
                 except (TypeError, ValueError):
                     pass
             max_dim = 0
+            side_data_list: List[Dict[str, Any]] = []
             streams = data.get("streams") or []
             if streams:
                 st0 = streams[0]
                 w = int(st0.get("width") or 0)
                 h = int(st0.get("height") or 0)
                 max_dim = max(w, h)
-            return (dur, max_dim)
+                sd_raw = st0.get("side_data_list")
+                if isinstance(sd_raw, list):
+                    side_data_list = sd_raw
+            vr_proj = _detect_vr_projection(target.name, side_data_list)
+            if cache_key:
+                _vr_cache_put(cache_key, vr_proj)
+            return (dur, max_dim, vr_proj)
     except Exception:
         pass
-    return (0.0, 0)
+    if cache_key:
+        _vr_cache_put(cache_key, fn_vr)
+    return (0.0, 0, fn_vr)
+
+
+def _detect_vr_for_video(target: Path, st: os.stat_result, allow_probe: bool = True) -> Optional[str]:
+    fn_vr = _detect_vr_projection(target.name, [])
+    cache_key = f"{target}|{st.st_mtime_ns}|{st.st_size}"
+    if fn_vr:
+        _vr_cache_put(cache_key, fn_vr)
+        return fn_vr
+    with _VR_PROJ_CACHE_LOCK:
+        if cache_key in _VR_PROJ_CACHE:
+            return _VR_PROJ_CACHE[cache_key]
+    if not allow_probe:
+        return None
+    _dur, _max_dim, vr_proj = _probe_video_meta(target)
+    return vr_proj
 
 
 _FAST_VIDEO_IN_FLAGS = [
@@ -746,8 +807,11 @@ def _run_ffmpeg_thumb(
     is_video: bool,
     duration: float = 0.0,
     file_size: int = 0,
+    vr_projection: Optional[str] = None,
 ) -> bool:
-    vf = f"scale='min({width},iw)':-2:flags=fast_bilinear"
+    crop_f = _vr_crop_filter(vr_projection) if is_video else None
+    scale_f = f"scale='min({width},iw)':-2:flags=fast_bilinear"
+    vf = f"{crop_f},{scale_f}" if crop_f else scale_f
     if is_video:
         if duration >= 120.0:
             seeks = [min(45.0, duration * 0.08), duration * 0.15, 1.0, 0.0]
@@ -805,7 +869,9 @@ def generate_thumbnail_for_path(
         bucket = 720
 
     st = target.stat()
-    key = hashlib.sha256(f"thumb2|{target}|{st.st_mtime_ns}|{st.st_size}|{bucket}".encode("utf-8")).hexdigest()[:24]
+    vr_proj = _detect_vr_for_video(target, st, allow_probe=True) if is_vid else None
+    vr_sig = f"|vr:{vr_proj}" if vr_proj else ""
+    key = hashlib.sha256(f"thumb2|{target}|{st.st_mtime_ns}|{st.st_size}|{bucket}{vr_sig}".encode("utf-8")).hexdigest()[:24]
     cache_dir.mkdir(parents=True, exist_ok=True)
     cache_path = cache_dir / f"{key}.jpg"
     if cache_path.is_file() and cache_path.stat().st_size > 0:
@@ -835,7 +901,7 @@ def generate_thumbnail_for_path(
         if not ok:
             if not shutil.which("ffmpeg"):
                 raise HTTPException(status_code=404, detail="ffmpeg indisponível para gerar miniaturas.")
-            ok = _run_ffmpeg_thumb(target, tmp_path, bucket, is_video=is_vid, file_size=st.st_size)
+            ok = _run_ffmpeg_thumb(target, tmp_path, bucket, is_video=is_vid, file_size=st.st_size, vr_projection=vr_proj)
         if not ok:
             raise HTTPException(status_code=404, detail="Não foi possível gerar miniatura.")
         os.chmod(tmp_path, file_mode)
@@ -907,7 +973,12 @@ def _parse_sprite_file(fp: Path) -> Optional[PreviewSprite]:
     ext = fp.suffix.lower()
     if ext not in (".webp", ".jpg"):
         return None
-    parts = fp.stem.rsplit(".", 1)
+    stem = fp.stem
+    vr_cropped = False
+    if stem.endswith(".vr"):
+        vr_cropped = True
+        stem = stem[:-3]
+    parts = stem.rsplit(".", 1)
     if len(parts) != 2:
         return None
     dims = parts[1].split("x")
@@ -920,7 +991,14 @@ def _parse_sprite_file(fp: Path) -> Optional[PreviewSprite]:
     if frames < 1 or cols < 1 or rows < 1:
         return None
     media_type = "image/webp" if ext == ".webp" else "image/jpeg"
-    return PreviewSprite(path=fp, frames=frames, cols=cols, rows=rows, media_type=media_type)
+    return PreviewSprite(
+        path=fp,
+        frames=frames,
+        cols=cols,
+        rows=rows,
+        media_type=media_type,
+        vr_cropped=vr_cropped,
+    )
 
 
 def _lookup_preview_cache(cache_dir: Path, key: str) -> Optional[PreviewSprite]:
@@ -972,8 +1050,11 @@ def _run_ffmpeg_video_grid(
     chunk_size: int = 2,
     webp_quality: int = 65,
     webp_level: int = 1,
+    vr_projection: Optional[str] = None,
 ) -> bool:
     frame_count = max(1, int(frames))
+    crop_f = _vr_crop_filter(vr_projection)
+    tile_prefix = f"{crop_f}," if crop_f else ""
     if duration >= 3.0:
         if frame_count == 1:
             timestamps = [duration * 0.5]
@@ -1002,7 +1083,7 @@ def _run_ffmpeg_video_grid(
         for idx, ts in enumerate(timestamps):
             cmd += [*_FAST_VIDEO_IN_FLAGS, "-noaccurate_seek", "-ss", f"{ts:.2f}", "-i", str(src)]
             filter_parts.append(
-                f"[{idx}:v]scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,"
+                f"[{idx}:v]{tile_prefix}scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,"
                 f"pad={tile_w}:{tile_h}:trunc((ow-iw)/2):trunc((oh-ih)/2):black,setsar=1[v{idx}]"
             )
             inputs_labels.append(f"[v{idx}]")
@@ -1047,7 +1128,7 @@ def _run_ffmpeg_video_grid(
                 for idx, ts in enumerate(ch):
                     cmd_c += [*_FAST_VIDEO_IN_FLAGS, "-noaccurate_seek", "-ss", f"{ts:.2f}", "-i", str(src)]
                     fp_list.append(
-                        f"[{idx}:v]scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,"
+                        f"[{idx}:v]{tile_prefix}scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,"
                         f"pad={tile_w}:{tile_h}:trunc((ow-iw)/2):trunc((oh-ih)/2):black,setsar=1[v{idx}]"
                     )
                     lbs.append(f"[v{idx}]")
@@ -1144,8 +1225,10 @@ def generate_video_preview_for_path(
     cfg_sig = str(frames) if frames is not None else _preview_cfg_sig(cfg)
 
     st = target.stat()
+    vr_proj = _detect_vr_for_video(target, st, allow_probe=True)
+    vr_sig = f"|vr:{vr_proj}" if vr_proj else ""
     key = hashlib.sha256(
-        f"grid3|{target}|{st.st_mtime_ns}|{st.st_size}|{cfg_sig}|{tw}x{th}".encode("utf-8")
+        f"grid3|{target}|{st.st_mtime_ns}|{st.st_size}|{cfg_sig}|{tw}x{th}{vr_sig}".encode("utf-8")
     ).hexdigest()[:20]
 
     # Cache hit sem adquirir semáforo nem executar ffprobe
@@ -1167,7 +1250,8 @@ def generate_video_preview_for_path(
             return cached
 
         cache_dir.mkdir(parents=True, exist_ok=True)
-        duration, max_dim = _probe_video_meta(target)
+        duration, max_dim, probed_vr = _probe_video_meta(target)
+        vr_proj = vr_proj or probed_vr
         frame_count = frames if frames is not None else _choose_preview_frames(duration, settings=cfg)
         # Micro-chunks de 2 frames: 1080p → 6 workers (12 decoders), 4K → 3 workers (6 decoders)
         if max_dim > 2000:
@@ -1197,13 +1281,22 @@ def generate_video_preview_for_path(
             chunk_size=c_size,
             webp_quality=webp_q,
             webp_level=webp_l,
+            vr_projection=vr_proj,
         )
         if ok:
-            final_path = cache_dir / f"{key}.{frame_count}x{cols}x{rows}.{ext}"
+            vr_suffix = ".vr" if vr_proj else ""
+            final_path = cache_dir / f"{key}.{frame_count}x{cols}x{rows}{vr_suffix}.{ext}"
             os.chmod(tmp_path, 0o600)
             os.replace(tmp_path, final_path)
             tmp_name = None
-            sprite = PreviewSprite(path=final_path, frames=frame_count, cols=cols, rows=rows, media_type=media_type)
+            sprite = PreviewSprite(
+                path=final_path,
+                frames=frame_count,
+                cols=cols,
+                rows=rows,
+                media_type=media_type,
+                vr_cropped=bool(vr_proj),
+            )
             with _PREVIEW_INDEX_LOCK:
                 _PREVIEW_CACHE_INDEX[f"{cache_dir}:{key}"] = sprite
         else:
@@ -1211,13 +1304,20 @@ def generate_video_preview_for_path(
             fd_j, tmp_jpg_name = tempfile.mkstemp(prefix=".stripfb.", suffix=".jpg", dir=str(cache_dir))
             os.close(fd_j)
             tmp_jpg_path = Path(tmp_jpg_name)
-            if not _run_ffmpeg_thumb(target, tmp_jpg_path, tw, is_video=True, duration=duration, file_size=st.st_size):
+            if not _run_ffmpeg_thumb(target, tmp_jpg_path, tw, is_video=True, duration=duration, file_size=st.st_size, vr_projection=vr_proj):
                 raise HTTPException(status_code=404, detail="Não foi possível gerar prévia do vídeo.")
             final_path = cache_dir / f".fb_{key}.jpg"
             os.chmod(tmp_jpg_path, 0o600)
             os.replace(tmp_jpg_path, final_path)
             tmp_jpg_name = None
-            sprite = PreviewSprite(path=final_path, frames=1, cols=1, rows=1, media_type="image/jpeg")
+            sprite = PreviewSprite(
+                path=final_path,
+                frames=1,
+                cols=1,
+                rows=1,
+                media_type="image/jpeg",
+                vr_cropped=bool(vr_proj),
+            )
 
         _prune_thumb_cache(cache_dir=cache_dir)
         return sprite
@@ -1594,19 +1694,19 @@ def _probe_video_codec(target: Path) -> str:
 
 
 _VR_180_SBS_RE = re.compile(
-    r"(?:^|[\s._\-\[\(])(vr180|180x180|180_?sbs|180_?lr|lr_?180|mkx200|fisheye190)(?:$|[\s._\-\]\)])",
+    r"(?:^|[\s._\-\[\(])(vr[\s._-]?180|180[\s._-]?vr|180x180|180[\s._-]?sbs|sbs[\s._-]?180|180[\s._-]?lr|lr[\s._-]?180|180[\s._-]?3d|3d[\s._-]?180|hsbs|half[\s._-]?sbs|side[\s._-]?by[\s._-]?side|mkx200|fisheye190)(?:$|[\s._\-\]\)])",
     re.IGNORECASE,
 )
 _VR_360_TB_RE = re.compile(
-    r"(?:^|[\s._\-\[\(])(360_?tb|360_?ou|360_?3dv|tb_?360|360x360)(?:$|[\s._\-\]\)])",
+    r"(?:^|[\s._\-\[\(])(360[\s._-]?tb|tb[\s._-]?360|360[\s._-]?ou|ou[\s._-]?360|360[\s._-]?3dv|360x360|top[\s._-]?bottom|over[\s._-]?under)(?:$|[\s._\-\]\)])",
     re.IGNORECASE,
 )
 _VR_360_SBS_RE = re.compile(
-    r"(?:^|[\s._\-\[\(])(360_?sbs|360_?lr|lr_?360)(?:$|[\s._\-\]\)])",
+    r"(?:^|[\s._\-\[\(])(360[\s._-]?sbs|sbs[\s._-]?360|360[\s._-]?lr|lr[\s._-]?360)(?:$|[\s._\-\]\)])",
     re.IGNORECASE,
 )
 _VR_360_MONO_RE = re.compile(
-    r"(?:^|[\s._\-\[\(])(vr360|360vr|360deg|360°|equirect|spherical|360_?mono)(?:$|[\s._\-\]\)])",
+    r"(?:^|[\s._\-\[\(])(vr[\s._-]?360|360[\s._-]?vr|360deg|360°|equirect|equirectangular|spherical|360[\s._-]?mono)(?:$|[\s._\-\]\)])",
     re.IGNORECASE,
 )
 

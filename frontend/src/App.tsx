@@ -22,8 +22,10 @@ import {
 } from 'lucide-react';
 import { LogDrawer } from './components/LogDrawer';
 import { LoginScreen } from './components/LoginScreen';
+import { clearAllPreviewCache } from './components/VideoHoverThumb';
 import { WelcomeGuideModal } from './components/WelcomeGuideModal';
 import { api, ApiError } from './lib/api';
+import { clearClientCache } from './lib/clientCache';
 import { useTheme } from './lib/theme';
 import type {
   AuthStatus,
@@ -141,6 +143,8 @@ export default function App() {
   }, []);
 
   const forceRelogin = useCallback(() => {
+    clearClientCache();
+    clearAllPreviewCache();
     setAuth((prev) => ({
       configured: prev?.configured ?? true,
       authenticated: false,
