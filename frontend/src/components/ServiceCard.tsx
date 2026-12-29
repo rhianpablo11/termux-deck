@@ -71,40 +71,53 @@ export function ServiceCard({
                 {service.protected && (
                   <span
                     title="Serviço protegido contra parada acidental"
-                    className="inline-flex items-center gap-1 rounded-md bg-sky-500/10 border border-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-sky-500/10 border border-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300"
                   >
                     <ShieldCheck className="h-3 w-3" />
                     Protegido
                   </span>
                 )}
               </div>
-              <p className="mt-0.5 text-xs text-zinc-400 truncate">
+              <p className="mt-0.5 text-[11px] text-zinc-400 truncate">
                 {categoryLabel(service.category)}
                 {service.port ? ` · Porta ${service.port}` : ''}
-                {service.autostart ? ' · Auto-start' : ''}
-                {service.internal_tab ? ' · Via Deck' : ''}
               </p>
             </div>
           </div>
           <StatusBadge status={service.status} />
         </div>
 
-        <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-[#0A0C12]/70 border border-white/[0.05] p-3 text-xs">
+        {(service.autostart || service.internal_tab) && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            {service.autostart && (
+              <span className="rounded-md bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                Auto-start
+              </span>
+            )}
+            {service.internal_tab && (
+              <span className="rounded-md bg-sky-500/10 border border-sky-500/20 px-2 py-0.5 text-[10px] font-medium text-sky-300">
+                Via Deck
+              </span>
+            )}
+          </div>
+        )}
+
+        <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl bg-white/[0.035] border border-white/[0.06] p-3 text-xs">
           <div>
-            <div className="text-zinc-500">PID</div>
-            <div className="mt-0.5 font-mono text-zinc-200">
+            <div className="label-micro text-zinc-500">PID</div>
+            <div className="mt-1 font-mono text-zinc-200">
               {service.pid ?? '—'}
             </div>
           </div>
           <div>
-            <div className="text-zinc-500">RAM</div>
-            <div className="mt-0.5 font-mono text-zinc-200">
+            <div className="label-micro text-zinc-500">RAM</div>
+            <div className="mt-1 font-mono text-zinc-200">
               {isRunning ? formatMb(service.memory_mb) : '—'}
             </div>
           </div>
           <div>
-            <div className="text-zinc-500">Ativo</div>
-            <div className="mt-0.5 font-mono text-zinc-200">
+            <div className="label-micro text-zinc-500">Ativo</div>
+            <div className="mt-1 font-mono text-zinc-200">
               {isRunning ? formatDuration(service.uptime_seconds) : '—'}
             </div>
           </div>

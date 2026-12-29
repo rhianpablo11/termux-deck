@@ -25,7 +25,7 @@
 
 Painel pessoal estilo **Portainer** com design **Apple Liquid Glass**, player de vídeo próprio com **VR 180°/360°**, **Cofre criptografado AES-256-GCM**, **upscaling por IA multimodelo**, gerenciador de armazenamento e acesso seguro via **LAN** ou **Tailscale**.
 
-Leve (~50–60 MB de RAM em repouso), resiliente (auto-recuperação via `runsv`), com tema **Sistema / Claro / Escuro**, **8 cores de destaque**, **4 estilos de superfície** (*Liquid Glass*, *Clássico*, *OLED Puro* e *Minimalista*), **cantos e animações personalizáveis**, **controle multi-usuário** e instalador automático de 1 comando.
+Leve (~50–60 MB de RAM em repouso), resiliente (auto-recuperação via `runsv`), com **tela de entrada/login estilo Apple** (showcase integrado no primeiro acesso), tema **Sistema / Claro / Escuro**, **8 cores de destaque**, **4 estilos de superfície** (*Liquid Glass* otimizado em camadas para 60 FPS no mobile, *Clássico*, *OLED Puro* e *Minimalista*), **cantos e animações personalizáveis**, **controle multi-usuário** e instalador automático de 1 comando.
 
 ---
 
@@ -34,30 +34,35 @@ Leve (~50–60 MB de RAM em repouso), resiliente (auto-recuperação via `runsv`
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/dashboard-dark.png" alt="Dashboard — Modo Escuro Liquid Glass" /><br/>
-      <sub><b>Dashboard · Dark Liquid Glass</b> (Azul Apple)</sub>
+      <img src="docs/screenshots/login-dark.png" alt="Tela de Entrada e Login Apple Liquid Glass" /><br/>
+      <sub><b>Entrada & Primeiro Acesso</b> (showcase integrado direto no sistema)</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshots/dashboard-light.png" alt="Dashboard — Modo Claro Liquid Glass" /><br/>
-      <sub><b>Dashboard · Light Liquid Glass</b> (Azul Apple)</sub>
+      <img src="docs/screenshots/dashboard-dark.png" alt="Dashboard — Modo Escuro Liquid Glass" /><br/>
+      <sub><b>Dashboard · Dark Liquid Glass</b> (sidebar agrupada · Azul Apple)</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
+      <img src="docs/screenshots/dashboard-light.png" alt="Dashboard — Modo Claro Liquid Glass" /><br/>
+      <sub><b>Dashboard · Light Liquid Glass</b> (Azul Apple)</sub>
+    </td>
+    <td align="center" width="50%">
       <img src="docs/screenshots/files-grid.png" alt="Explorador de Arquivos em Grade" /><br/>
       <sub><b>Arquivos em Grade</b> (Esmeralda · duração, filtros e ações em lote)</sub>
     </td>
+  </tr>
+  <tr>
     <td align="center" width="50%">
       <img src="docs/screenshots/system-themes.png" alt="Sistema e Personalização Liquid Glass" /><br/>
       <sub><b>Aparência & Temas</b> (Índigo · 8 cores, 4 superfícies, cantos e animações)</sub>
     </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/mobile-dashboard.png" alt="Termux Deck — Layout Mobile Bento 2x2 (390px)" width="250" /><br/>
+      <sub><b>Mobile 390px · Bento 2×2</b> (60 FPS sem blur pesado nos cards roláveis)</sub>
+    </td>
   </tr>
 </table>
-
-<p align="center">
-  <img src="docs/screenshots/mobile-dashboard.png" alt="Termux Deck — Layout Mobile Responsivo (390px)" width="280" /><br/>
-  <sub><b>100% Responsivo no Celular</b> (layout mobile 390px com safe-areas e alvos de toque otimizados)</sub>
-</p>
 
 > *Todas as capturas acima usam dados fictícios de demonstração (zero dados pessoais).*
 

@@ -2621,7 +2621,7 @@ export function VaultView({
       {/* Lightbox do Cofre (suporta stream AES-256 com seek!) */}
       {activeMedia && (
         <div
-          className="preserve-dark fixed inset-0 z-50 flex items-center justify-center bg-black/92 backdrop-blur-md p-3 sm:p-6"
+          className="preserve-dark fixed inset-0 z-[60] flex items-center justify-center bg-black/92 backdrop-blur-md p-2.5 sm:p-6"
           onClick={() => setActiveMediaKey(null)}
         >
           {mediaItems.length > 1 && (
@@ -2632,9 +2632,10 @@ export function VaultView({
                   e.stopPropagation();
                   goPrev();
                 }}
-                className="fixed left-2 sm:left-5 top-1/2 -translate-y-1/2 z-50 flex h-11 w-11 items-center justify-center rounded-full border border-white/[0.15] bg-black/60 text-zinc-100 hover:bg-white/15"
+                aria-label="Anterior"
+                className="fixed left-2 sm:left-5 top-1/2 -translate-y-1/2 z-[65] flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-full border border-white/[0.15] bg-black/65 text-zinc-100 backdrop-blur-md transition hover:bg-white/15 active:scale-95"
               >
-                <ChevronLeft className="h-6 w-6" />
+                <ChevronLeft className="h-5 w-5 sm:h-6 sm:w-6" />
               </button>
               <button
                 type="button"
@@ -2642,30 +2643,51 @@ export function VaultView({
                   e.stopPropagation();
                   goNext();
                 }}
-                className="fixed right-2 sm:right-5 top-1/2 -translate-y-1/2 z-50 flex h-11 w-11 items-center justify-center rounded-full border border-white/[0.15] bg-black/60 text-zinc-100 hover:bg-white/15"
+                aria-label="Próximo"
+                className="fixed right-2 sm:right-5 top-1/2 -translate-y-1/2 z-[65] flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-full border border-white/[0.15] bg-black/65 text-zinc-100 backdrop-blur-md transition hover:bg-white/15 active:scale-95"
               >
-                <ChevronRight className="h-6 w-6" />
+                <ChevronRight className="h-5 w-5 sm:h-6 sm:w-6" />
               </button>
             </>
           )}
           <div
-            className="glass-card w-full max-w-5xl max-h-[92vh] overflow-hidden p-4 flex flex-col gap-3"
+            className="glass-card w-full max-w-5xl max-h-[92dvh] overflow-hidden p-3.5 sm:p-4 flex flex-col gap-3"
             onClick={(e) => e.stopPropagation()}
             onTouchStart={onTouchStart}
             onTouchEnd={onTouchEnd}
           >
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="truncate text-sm font-medium text-zinc-100">{activeMedia.name}</div>
-                <div className="text-[11px] font-mono text-zinc-400">
-                  {activeIdx + 1} / {mediaItems.length} · {formatBytes(activeMedia.size)}
-                  {activeMedia.is_video && activeMedia.duration
-                    ? ` · ${formatVideoDuration(activeMedia.duration)}`
-                    : ''}
-                  {mode === 'encrypted' ? ' · AES-256-GCM' : ''}
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+              <div className="flex items-center justify-between gap-2.5 min-w-0 sm:flex-1">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-semibold text-zinc-100">{activeMedia.name}</div>
+                  <div className="flex items-center gap-1.5 text-[11px] font-mono text-zinc-400 whitespace-nowrap overflow-hidden text-ellipsis">
+                    <span>{activeIdx + 1} / {mediaItems.length}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{formatBytes(activeMedia.size)}</span>
+                    {activeMedia.is_video && activeMedia.duration ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{formatVideoDuration(activeMedia.duration)}</span>
+                      </>
+                    ) : null}
+                    {mode === 'encrypted' ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>AES-256-GCM</span>
+                      </>
+                    ) : null}
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveMediaKey(null)}
+                  className="sm:hidden flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/[0.06] border border-white/[0.08] text-zinc-300 active:scale-95"
+                  aria-label="Fechar"
+                >
+                  <X className="h-4.5 w-4.5" />
+                </button>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0 sm:shrink-0">
                 {mode === 'open' &&
                   activeMedia.key.startsWith('open:') &&
                   (activeMedia.is_video || activeMedia.is_image || activeMedia.is_audio) && (
@@ -2677,7 +2699,7 @@ export function VaultView({
                           name: activeMedia.name,
                         })
                       }
-                      className="btn-secondary py-1.5 px-2.5 text-xs text-sky-300 hover:bg-sky-500/15"
+                      className="btn-secondary shrink-0 py-1.5 px-2.5 text-xs text-sky-300 hover:bg-sky-500/15"
                       title="Ver metadados da mídia"
                     >
                       <Info className="h-3.5 w-3.5" />
@@ -2699,7 +2721,7 @@ export function VaultView({
                             });
                           }
                         }}
-                        className="btn-secondary py-1.5 px-2.5 text-xs text-sky-300 hover:bg-sky-500/15"
+                        className="btn-secondary shrink-0 py-1.5 px-2.5 text-xs text-sky-300 hover:bg-sky-500/15"
                         title="Ampliar imagem com IA / HD+ dentro do Cofre"
                       >
                         <Wand2 className="h-3.5 w-3.5" />
@@ -2709,7 +2731,7 @@ export function VaultView({
                     <button
                       type="button"
                       onClick={() => setImgZoom((z) => !z)}
-                      className="btn-secondary py-1.5 px-2.5 text-xs"
+                      className="btn-secondary shrink-0 py-1.5 px-2.5 text-xs"
                       title={imgZoom ? 'Reduzir zoom' : 'Ampliar (2x)'}
                     >
                       {imgZoom ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}
@@ -2724,27 +2746,32 @@ export function VaultView({
                       const found = openEntries.find((x) => x.path === rel);
                       if (found) setUpscaleTarget(found);
                     }}
-                    className="btn-secondary py-1.5 px-2.5 text-xs text-violet-300 hover:bg-violet-500/15"
+                    className="btn-secondary shrink-0 py-1.5 px-2.5 text-xs text-violet-300 hover:bg-violet-500/15"
                     title="Upscale HD+ / 4K dentro do Cofre"
                   >
                     <Wand2 className="h-3.5 w-3.5" />
                     <span className="hidden sm:inline">Upscale</span>
                   </button>
                 )}
-                <a href={activeMedia.downloadUrl} className="btn-secondary py-1.5 px-3 text-xs">
+                <a
+                  href={activeMedia.downloadUrl}
+                  className="btn-secondary shrink-0 py-1.5 px-2.5 sm:px-3 text-xs"
+                  title="Baixar arquivo"
+                >
                   <Download className="h-3.5 w-3.5" />
-                  Baixar
+                  <span className="hidden sm:inline">Baixar</span>
                 </a>
                 <button
                   type="button"
                   onClick={() => setActiveMediaKey(null)}
-                  className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                  className="hidden sm:inline-flex items-center justify-center rounded-xl p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                  aria-label="Fechar"
                 >
                   <X className="h-5 w-5" />
                 </button>
               </div>
             </div>
-            <div className="relative flex items-center justify-center min-h-[220px] overflow-auto">
+            <div className="relative flex items-center justify-center min-h-[200px] overflow-auto">
               {activeMedia.is_image && (
                 <>
                   {!imgLoaded && (
@@ -2756,7 +2783,7 @@ export function VaultView({
                     alt={activeMedia.name}
                     onLoad={() => setImgLoaded(true)}
                     onClick={() => setImgZoom((z) => !z)}
-                    className={`max-h-[75vh] max-w-full rounded-xl object-contain transition duration-200 ${
+                    className={`max-h-[72vh] max-w-full rounded-xl object-contain transition duration-200 ${
                       imgLoaded ? 'opacity-100' : 'opacity-0'
                     } ${imgZoom ? 'scale-150 cursor-zoom-out' : 'cursor-zoom-in'}`}
                   />

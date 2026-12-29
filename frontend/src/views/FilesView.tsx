@@ -2626,7 +2626,7 @@ export function FilesView({
       {/* Modal Lightbox de Mídia (Imagem, Vídeo, Áudio) */}
       {activeMedia && (
         <div
-          className="preserve-dark fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-md p-3 sm:p-6"
+          className="preserve-dark fixed inset-0 z-[60] flex items-center justify-center bg-black/92 backdrop-blur-md p-2.5 sm:p-6"
           onClick={() => setActiveMediaPath(null)}
         >
           {mediaEntries.length > 1 && (
@@ -2638,9 +2638,9 @@ export function FilesView({
                   goPrev();
                 }}
                 aria-label="Anterior"
-                className="fixed left-2 sm:left-5 top-1/2 -translate-y-1/2 z-50 flex h-11 w-11 items-center justify-center rounded-full border border-white/[0.15] bg-black/60 text-zinc-100 backdrop-blur-md transition hover:bg-white/15 active:scale-95"
+                className="fixed left-2 sm:left-5 top-1/2 -translate-y-1/2 z-[65] flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-full border border-white/[0.15] bg-black/65 text-zinc-100 backdrop-blur-md transition hover:bg-white/15 active:scale-95"
               >
-                <ChevronLeft className="h-6 w-6" />
+                <ChevronLeft className="h-5 w-5 sm:h-6 sm:w-6" />
               </button>
               <button
                 type="button"
@@ -2649,42 +2649,58 @@ export function FilesView({
                   goNext();
                 }}
                 aria-label="Próximo"
-                className="fixed right-2 sm:right-5 top-1/2 -translate-y-1/2 z-50 flex h-11 w-11 items-center justify-center rounded-full border border-white/[0.15] bg-black/60 text-zinc-100 backdrop-blur-md transition hover:bg-white/15 active:scale-95"
+                className="fixed right-2 sm:right-5 top-1/2 -translate-y-1/2 z-[65] flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-full border border-white/[0.15] bg-black/65 text-zinc-100 backdrop-blur-md transition hover:bg-white/15 active:scale-95"
               >
-                <ChevronRight className="h-6 w-6" />
+                <ChevronRight className="h-5 w-5 sm:h-6 sm:w-6" />
               </button>
             </>
           )}
 
           <div
-            className="glass-card relative w-full max-w-5xl max-h-[92vh] overflow-hidden p-4 flex flex-col gap-3"
+            className="glass-card relative w-full max-w-5xl max-h-[92dvh] overflow-hidden p-3.5 sm:p-4 flex flex-col gap-3"
             onClick={(e) => e.stopPropagation()}
             onTouchStart={handleTouchStart}
             onTouchEnd={handleTouchEnd}
           >
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0 flex items-center gap-2.5">
-                <EntryIcon entry={activeMedia} />
-                <div className="min-w-0">
-                  <div className="truncate text-sm font-medium text-zinc-100">
-                    {activeMedia.name}
-                  </div>
-                  <div className="text-[11px] text-zinc-400 font-mono">
-                    {activeMediaIndex + 1} / {mediaEntries.length} · {formatBytes(activeMedia.size)}
-                    {activeMedia.is_video && activeMedia.duration
-                      ? ` · ${formatVideoDuration(activeMedia.duration)}`
-                      : ''}
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+              <div className="flex items-center justify-between gap-2.5 min-w-0 sm:flex-1">
+                <div className="min-w-0 flex items-center gap-2.5 flex-1">
+                  <EntryIcon entry={activeMedia} />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-semibold text-zinc-100">
+                      {activeMedia.name}
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[11px] text-zinc-400 font-mono whitespace-nowrap overflow-hidden text-ellipsis">
+                      <span>{activeMediaIndex + 1} / {mediaEntries.length}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{formatBytes(activeMedia.size)}</span>
+                      {activeMedia.is_video && activeMedia.duration ? (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{formatVideoDuration(activeMedia.duration)}</span>
+                        </>
+                      ) : null}
+                    </div>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveMediaPath(null)}
+                  className="sm:hidden flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/[0.06] border border-white/[0.08] text-zinc-300 active:scale-95"
+                  title="Fechar"
+                  aria-label="Fechar"
+                >
+                  <X className="h-4.5 w-4.5" />
+                </button>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0 sm:shrink-0">
                 {(activeMedia.is_video || activeMedia.is_image || activeMedia.is_audio) && (
                   <button
                     type="button"
                     onClick={() =>
                       setMetadataTarget({ path: activeMedia.path, name: activeMedia.name })
                     }
-                    className="btn-secondary py-1.5 px-2.5 text-xs text-sky-300 hover:bg-sky-500/15"
+                    className="btn-secondary shrink-0 py-1.5 px-2.5 text-xs text-sky-300 hover:bg-sky-500/15"
                     title="Ver metadados da mídia"
                   >
                     <Info className="h-3.5 w-3.5" />
@@ -2702,7 +2718,7 @@ export function FilesView({
                             size: activeMedia.size,
                           })
                         }
-                        className="btn-secondary py-1.5 px-2.5 text-xs text-sky-300 hover:bg-sky-500/15"
+                        className="btn-secondary shrink-0 py-1.5 px-2.5 text-xs text-sky-300 hover:bg-sky-500/15"
                         title="Ampliar imagem com IA / HD+ (2× ou 4×)"
                       >
                         <Wand2 className="h-3.5 w-3.5" />
@@ -2712,7 +2728,7 @@ export function FilesView({
                     <button
                       type="button"
                       onClick={() => setImgZoom((z) => !z)}
-                      className="btn-secondary py-1.5 px-2.5 text-xs"
+                      className="btn-secondary shrink-0 py-1.5 px-2.5 text-xs"
                       title={imgZoom ? 'Reduzir zoom' : 'Ampliar (2x)'}
                     >
                       {imgZoom ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}
@@ -2725,7 +2741,7 @@ export function FilesView({
                       <button
                         type="button"
                         onClick={() => openUpscaleModal(activeMedia)}
-                        className="btn-secondary py-1.5 px-2.5 text-xs text-violet-300 hover:bg-violet-500/15"
+                        className="btn-secondary shrink-0 py-1.5 px-2.5 text-xs text-violet-300 hover:bg-violet-500/15"
                         title="Gerar cópia Upscaled HD+ / 4K em segundo plano"
                       >
                         <Wand2 className="h-3.5 w-3.5" />
@@ -2740,7 +2756,7 @@ export function FilesView({
                         setCompatStart(compatMode ? 0 : cur);
                         setCompatMode((m) => !m);
                       }}
-                      className={`btn-secondary py-1.5 px-2.5 text-xs ${
+                      className={`btn-secondary shrink-0 py-1.5 px-2.5 text-xs ${
                         compatMode ? 'border-emerald-500/40 bg-emerald-500/20 text-emerald-300' : ''
                       }`}
                       title="Ativar modo compatível (transcode/remux ao vivo via ffmpeg para codecs como MKV/HEVC/AC3)"
@@ -2754,7 +2770,8 @@ export function FilesView({
                 )}
                 <a
                   href={api.downloadUrl(activeMedia.path)}
-                  className="btn-secondary py-1.5 px-3 text-xs"
+                  className="btn-secondary shrink-0 py-1.5 px-2.5 sm:px-3 text-xs"
+                  title="Baixar arquivo"
                 >
                   <Download className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">Baixar</span>
@@ -2762,15 +2779,16 @@ export function FilesView({
                 <button
                   type="button"
                   onClick={() => setActiveMediaPath(null)}
-                  className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                  className="hidden sm:inline-flex items-center justify-center rounded-xl p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
                   title="Fechar (Esc)"
+                  aria-label="Fechar"
                 >
                   <X className="h-5 w-5" />
                 </button>
               </div>
             </div>
 
-            <div className="relative flex items-center justify-center min-h-[240px] overflow-auto">
+            <div className="relative flex items-center justify-center min-h-[200px] overflow-auto">
               {activeMedia.is_image && (
                 <>
                   {!imgLoaded && (
@@ -2782,7 +2800,7 @@ export function FilesView({
                     alt={activeMedia.name}
                     onLoad={() => setImgLoaded(true)}
                     onClick={() => setImgZoom((z) => !z)}
-                    className={`max-h-[75vh] max-w-full rounded-xl object-contain select-none transition duration-200 ${
+                    className={`max-h-[72vh] max-w-full rounded-xl object-contain select-none transition duration-200 ${
                       imgLoaded ? 'opacity-100' : 'opacity-0'
                     } ${imgZoom ? 'scale-150 cursor-zoom-out' : 'cursor-zoom-in'}`}
                   />

@@ -82,7 +82,33 @@ export function DashboardView({
   const batPct = telemetry?.battery.percent ?? null;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6">
+      {/* Compact Server Overview Strip */}
+      <div className="glass-card px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_8px_rgb(var(--accent-400)/0.65)]" />
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="text-sm font-semibold text-zinc-100 truncate">
+                {telemetry?.device.model || 'Servidor Android'}
+              </span>
+              <span className="font-mono text-[11px] text-zinc-400">
+                {runningCount}/{services.length} ativos
+              </span>
+            </div>
+            <div className="text-[11px] font-mono text-zinc-500 truncate">
+              {telemetry?.network.lan_ip || window.location.hostname}
+              {telemetry?.uptime.human ? ` · Uptime ${telemetry.uptime.human}` : ''}
+            </div>
+          </div>
+        </div>
+        {telemetry?.network.tailscale_ip && (
+          <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-sky-500/25 bg-sky-500/10 px-2.5 py-1 font-mono text-[11px] text-sky-300">
+            TS · {telemetry.network.tailscale_ip}
+          </span>
+        )}
+      </div>
+
       {/* Alerta de Cofre Destrancado */}
       {vaultStatus?.unlocked && (
         <div className="glass-card border-amber-500/35 bg-amber-500/[0.08] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -131,125 +157,130 @@ export function DashboardView({
         </div>
       )}
 
-      {/* Telemetria */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="glass-card p-5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-zinc-400">CPU / Carga</span>
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-sky-500/10 border border-sky-500/20">
-              <Cpu className="h-4 w-4 text-sky-400" />
+      {/* Telemetria — 2×2 Apple Control Center Bento no mobile, 4 colunas no desktop */}
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
+        <div className="glass-card p-3.5 sm:p-5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="label-micro text-zinc-400 truncate">CPU</span>
+            <div className="flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-xl bg-sky-500/10 border border-sky-500/20">
+              <Cpu className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-sky-400" />
             </div>
           </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-2xl font-semibold tracking-tight text-zinc-50 font-mono">
+          <div className="mt-2.5 flex items-baseline gap-1.5 min-w-0">
+            <span className="text-xl sm:text-[26px] font-semibold tracking-[-0.03em] text-zinc-50 font-mono">
               {telemetry ? `${cpuPct.toFixed(0)}%` : '—'}
             </span>
-            <span className="text-xs text-zinc-500">
+            <span className="hidden sm:inline text-xs text-zinc-500 truncate">
               {telemetry ? `${telemetry.cpu.cores} núcleos` : ''}
             </span>
           </div>
-          <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
+          <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
             <div
-              className={`h-full rounded-full transition-all duration-500 ${barColor(cpuPct)}`}
+              className={`h-full rounded-full transition-[width] duration-300 ${barColor(cpuPct)}`}
               style={{ width: `${Math.min(100, cpuPct)}%` }}
             />
           </div>
-          <p className="mt-2 text-[11px] text-zinc-400 font-mono">
+          <p className="mt-2 text-[10px] sm:text-[11px] text-zinc-400 font-mono truncate">
             {telemetry
-              ? `Load: ${telemetry.cpu.load_1m.toFixed(2)} · ${telemetry.cpu.load_5m.toFixed(2)} · ${telemetry.cpu.load_15m.toFixed(2)}`
+              ? `Load ${telemetry.cpu.load_1m.toFixed(2)} · ${telemetry.cpu.load_5m.toFixed(2)}`
               : 'Carregando...'}
           </p>
         </div>
 
-        <div className="glass-card p-5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-zinc-400">Memória RAM</span>
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/10 border border-emerald-500/20">
-              <MemoryStick className="h-4 w-4 text-emerald-400" />
+        <div className="glass-card p-3.5 sm:p-5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="label-micro text-zinc-400 truncate">RAM</span>
+            <div className="flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 border border-emerald-500/20">
+              <MemoryStick className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-emerald-400" />
             </div>
           </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-2xl font-semibold tracking-tight text-zinc-50 font-mono">
+          <div className="mt-2.5 flex items-baseline gap-1.5 min-w-0">
+            <span className="text-xl sm:text-[26px] font-semibold tracking-[-0.03em] text-zinc-50 font-mono truncate">
               {telemetry ? formatMb(telemetry.memory.used_mb) : '—'}
             </span>
-            <span className="text-xs text-zinc-500">
+            <span className="hidden sm:inline text-xs text-zinc-500 truncate">
               {telemetry ? `/ ${formatMb(telemetry.memory.total_mb)}` : ''}
             </span>
           </div>
-          <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
+          <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
             <div
-              className={`h-full rounded-full transition-all duration-500 ${barColor(memPct)}`}
+              className={`h-full rounded-full transition-[width] duration-300 ${barColor(memPct)}`}
               style={{ width: `${Math.min(100, memPct)}%` }}
             />
           </div>
-          <p className="mt-2 text-[11px] text-zinc-400">
+          <p className="mt-2 text-[10px] sm:text-[11px] text-zinc-400 font-mono truncate">
             {telemetry
-              ? `${formatMb(telemetry.memory.available_mb)} livres · Swap ${telemetry.swap.percent.toFixed(0)}%`
+              ? `${formatMb(telemetry.memory.available_mb)} livre · ${memPct.toFixed(0)}%`
               : 'Carregando...'}
           </p>
         </div>
 
-        <div className="glass-card p-5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-zinc-400">Armazenamento</span>
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-violet-500/10 border border-violet-500/20">
-              <HardDrive className="h-4 w-4 text-violet-400" />
+        <div className="glass-card p-3.5 sm:p-5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="label-micro text-zinc-400 truncate">Disco</span>
+            <div className="flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-xl bg-violet-500/10 border border-violet-500/20">
+              <HardDrive className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-violet-400" />
             </div>
           </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-2xl font-semibold tracking-tight text-zinc-50 font-mono">
+          <div className="mt-2.5 flex items-baseline gap-1.5 min-w-0">
+            <span className="text-xl sm:text-[26px] font-semibold tracking-[-0.03em] text-zinc-50 font-mono truncate">
               {telemetry ? `${telemetry.disk.free_gb.toFixed(1)} GB` : '—'}
             </span>
-            <span className="text-xs text-zinc-500">livres</span>
+            <span className="hidden sm:inline text-xs text-zinc-500">livres</span>
           </div>
-          <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
+          <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
             <div
-              className={`h-full rounded-full transition-all duration-500 ${barColor(diskPct)}`}
+              className={`h-full rounded-full transition-[width] duration-300 ${barColor(diskPct)}`}
               style={{ width: `${Math.min(100, diskPct)}%` }}
             />
           </div>
-          <p className="mt-2 text-[11px] text-zinc-400">
+          <p className="mt-2 text-[10px] sm:text-[11px] text-zinc-400 font-mono truncate">
             {telemetry
-              ? `${telemetry.disk.used_gb.toFixed(1)} / ${telemetry.disk.total_gb.toFixed(1)} GB (${diskPct.toFixed(0)}%)`
+              ? `${telemetry.disk.used_gb.toFixed(0)}/${telemetry.disk.total_gb.toFixed(0)} GB (${diskPct.toFixed(0)}%)`
               : 'Carregando...'}
-            {telemetry?.disk.downloads_gb != null
-              ? ` · Downloads ${telemetry.disk.downloads_gb.toFixed(1)} GB`
-              : ''}
           </p>
         </div>
 
-        <div className="glass-card p-5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-zinc-400">Bateria & Temp</span>
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500/10 border border-amber-500/20">
-              <BatteryCharging className="h-4 w-4 text-amber-400" />
+        <div className="glass-card p-3.5 sm:p-5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="label-micro text-zinc-400 truncate">Bateria</span>
+            <div className="flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-xl bg-amber-500/10 border border-amber-500/20">
+              <BatteryCharging className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-amber-400" />
             </div>
           </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-2xl font-semibold tracking-tight text-zinc-50 font-mono">
+          <div className="mt-2.5 flex items-baseline gap-1.5 min-w-0">
+            <span className="text-xl sm:text-[26px] font-semibold tracking-[-0.03em] text-zinc-50 font-mono">
               {batPct !== null ? `${batPct}%` : 'N/A'}
             </span>
-            <span className="text-xs text-zinc-400">
+            <span className="hidden sm:inline text-xs text-zinc-400 truncate">
               {telemetry?.battery.available
                 ? batteryStatusLabel(telemetry.battery.status)
                 : 'Indisponível'}
             </span>
           </div>
-          <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
+          <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
             <div
-              className={`h-full rounded-full transition-all duration-500 ${
+              className={`h-full rounded-full transition-[width] duration-300 ${
                 batPct !== null && batPct < 20 ? 'bg-red-500' : 'bg-amber-400'
               }`}
               style={{ width: `${batPct !== null ? Math.min(100, batPct) : 0}%` }}
             />
           </div>
-          <p className="mt-2 flex items-center gap-1.5 text-[11px] text-zinc-400">
-            <Thermometer className="h-3.5 w-3.5 text-zinc-400" />
-            {telemetry?.battery.temperature_c != null
-              ? `${telemetry.battery.temperature_c.toFixed(1)} °C`
-              : '—'}
-            <span className="text-zinc-600">·</span>
-            <span>Uptime {telemetry?.uptime.human ?? '—'}</span>
+          <p className="mt-2 flex items-center gap-1 text-[10px] sm:text-[11px] text-zinc-400 font-mono truncate">
+            <Thermometer className="h-3 w-3 shrink-0 text-zinc-400" />
+            <span className="truncate">
+              {telemetry?.battery.temperature_c != null
+                ? `${telemetry.battery.temperature_c.toFixed(1)} °C`
+                : '—'}
+              <span className="sm:hidden">
+                {telemetry?.battery.available
+                  ? ` · ${batteryStatusLabel(telemetry.battery.status)}`
+                  : ''}
+              </span>
+              <span className="hidden sm:inline">
+                {telemetry?.uptime.human ? ` · ${telemetry.uptime.human}` : ''}
+              </span>
+            </span>
           </p>
         </div>
       </div>

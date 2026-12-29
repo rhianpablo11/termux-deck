@@ -3,14 +3,20 @@
 @tailwind utilities;
 
 @layer base {
-  /* ---- Tokens de Design Apple HIG / Emil Kowalski (Spring & Optical Alignment) ---- */
+  /* ---- Tokens de Design Apple HIG / Emil Kowalski / transitions.dev ---- */
   :root {
+    --t-fast: 120ms;
+    --t-base: 200ms;
+    --t-spring: 260ms;
     --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
     --ease-apple: cubic-bezier(0.32, 0.72, 0, 1);
     --card-radius: 1.125rem; /* 18px Apple squircle default */
     --btn-radius: 0.75rem;   /* 12px */
-    --glass-blur: 26px;
-    --glass-sat: 180%;
+    --glass-blur: 14px;
+    --glass-sat: 145%;
+    --chrome-blur: 18px;
+    --chrome-sat: 165%;
   }
 
   [data-radius='apple'] {
@@ -164,10 +170,9 @@
     background-color: #090b10;
     color: #f5f5f7;
     background-image:
-      radial-gradient(ellipse 68% 48% at 14% -6%, rgb(var(--accent-glow) / 0.14), transparent 62%),
-      radial-gradient(ellipse 56% 42% at 88% 4%, rgba(56, 189, 248, 0.08), transparent 62%),
-      radial-gradient(ellipse 52% 45% at 50% 108%, rgba(94, 92, 230, 0.07), transparent 60%);
-    background-attachment: fixed;
+      radial-gradient(ellipse 72% 440px at 14% 0%, rgb(var(--accent-glow) / 0.14), transparent 68%),
+      radial-gradient(ellipse 60% 380px at 88% 40px, rgba(56, 189, 248, 0.08), transparent 68%);
+    background-repeat: no-repeat;
     min-height: 100vh;
   }
 
@@ -175,7 +180,8 @@
   html:not(.light)[data-surface='oled'] body {
     background-color: #000000;
     background-image:
-      radial-gradient(ellipse 60% 36% at 50% -10%, rgb(var(--accent-glow) / 0.10), transparent 65%);
+      radial-gradient(ellipse 64% 320px at 50% 0%, rgb(var(--accent-glow) / 0.10), transparent 70%);
+    background-repeat: no-repeat;
   }
 
   html.dark[data-surface='minimal'] body,
@@ -196,10 +202,9 @@
     background-color: #f2f4f8;
     color: #0f172a;
     background-image:
-      radial-gradient(ellipse 68% 48% at 14% -6%, rgb(var(--accent-glow) / 0.09), transparent 62%),
-      radial-gradient(ellipse 56% 42% at 88% 4%, rgba(56, 189, 248, 0.07), transparent 62%),
-      radial-gradient(ellipse 52% 45% at 50% 108%, rgba(94, 92, 230, 0.05), transparent 60%);
-    background-attachment: fixed;
+      radial-gradient(ellipse 72% 440px at 14% 0%, rgb(var(--accent-glow) / 0.09), transparent 68%),
+      radial-gradient(ellipse 60% 380px at 88% 40px, rgba(56, 189, 248, 0.07), transparent 68%);
+    background-repeat: no-repeat;
     min-height: 100vh;
   }
 
@@ -236,20 +241,18 @@
   }
 }
 
-/* ---- Apple Fluid Motion Keyframes (Emil Kowalski / transitions.dev) ---- */
+/* ---- Apple Fluid Motion Keyframes (opacity-only: ZERO containing-block trap!) ---- */
 @keyframes deck-view-in {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.996);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
   }
 }
 
 .animate-view-in {
-  animation: deck-view-in 0.28s var(--ease-spring) both;
+  animation: deck-view-in 160ms var(--ease-out);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -266,30 +269,87 @@ html[data-motion='reduced'] * {
 }
 
 @layer components {
-  /* ---- Liquid Glass (Apple HIG Default) ---- */
+  /* ---- Optical Typography Utilities (Apple WWDC / better-typography) ---- */
+  .heading-display {
+    letter-spacing: -0.032em;
+    line-height: 1.08;
+  }
+  .heading-section {
+    letter-spacing: -0.02em;
+    line-height: 1.22;
+  }
+  .label-micro {
+    font-size: 0.625rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  /* ---- Tiered Floating Chrome (Sidebar, Topbar, Mobile Dock, Drawers) ---- */
+  .glass-chrome {
+    background: rgba(11, 14, 21, 0.78);
+    backdrop-filter: blur(var(--chrome-blur)) saturate(var(--chrome-sat));
+    -webkit-backdrop-filter: blur(var(--chrome-blur)) saturate(var(--chrome-sat));
+    border-color: rgba(255, 255, 255, 0.08);
+  }
+  html.light .glass-chrome {
+    background: rgba(255, 255, 255, 0.80);
+    border-color: rgba(15, 23, 42, 0.08);
+  }
+  html.dark[data-surface='oled'] .glass-chrome {
+    background: rgba(0, 0, 0, 0.88);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-color: rgba(255, 255, 255, 0.10);
+  }
+  html[data-surface='minimal'] .glass-chrome {
+    background: #101218;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  html.light[data-surface='minimal'] .glass-chrome {
+    background: #ffffff;
+  }
+
+  /* ---- Liquid Glass Cards (tiered: true blur on desktop, crisp fast material on mobile) ---- */
   .glass-card {
     border-radius: var(--card-radius);
     background: linear-gradient(
       180deg,
-      rgba(26, 30, 42, 0.76) 0%,
-      rgba(16, 19, 28, 0.80) 100%
+      rgba(26, 30, 42, 0.86) 0%,
+      rgba(16, 19, 28, 0.90) 100%
     );
-    backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
-    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
     border: 1px solid rgba(255, 255, 255, 0.09);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.13),
       inset 0 -1px 0 rgba(255, 255, 255, 0.02),
-      0 20px 44px -18px rgba(0, 0, 0, 0.52);
+      0 18px 40px -18px rgba(0, 0, 0, 0.50);
+  }
+
+  @media (min-width: 768px) {
+    .glass-card {
+      background: linear-gradient(
+        180deg,
+        rgba(26, 30, 42, 0.76) 0%,
+        rgba(16, 19, 28, 0.80) 100%
+      );
+      backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+      -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+    }
   }
 
   /* Frosted classic mode */
   html[data-surface='frosted'] .glass-card {
-    background: rgba(18, 21, 30, 0.80);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
+    background: rgba(18, 21, 30, 0.86);
     border-color: rgba(255, 255, 255, 0.08);
-    box-shadow: 0 20px 35px -15px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 16px 32px -15px rgba(0, 0, 0, 0.36);
+  }
+  @media (min-width: 768px) {
+    html[data-surface='frosted'] .glass-card {
+      background: rgba(18, 21, 30, 0.80);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+    }
   }
 
   /* Pure OLED mode (AMOLED battery saver) */
@@ -310,19 +370,36 @@ html[data-motion='reduced'] * {
     box-shadow: 0 4px 16px -8px rgba(0, 0, 0, 0.4);
   }
 
+  /* Respect OS reduced transparency preference (Apple HIG §14) */
+  @media (prefers-reduced-transparency: reduce) {
+    .glass-card,
+    .glass-chrome {
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+    }
+    html.dark .glass-card,
+    html.dark .glass-chrome {
+      background: #12151e !important;
+    }
+    html.light .glass-card,
+    html.light .glass-chrome {
+      background: #ffffff !important;
+    }
+  }
+
   .glass-card-hover {
     @apply glass-card;
     transition:
-      transform 0.22s var(--ease-spring),
-      border-color 0.2s var(--ease-apple),
-      background-color 0.2s var(--ease-apple),
-      box-shadow 0.24s var(--ease-spring);
+      transform var(--t-base) var(--ease-spring),
+      border-color var(--t-base) var(--ease-apple),
+      background-color var(--t-base) var(--ease-apple),
+      box-shadow var(--t-spring) var(--ease-spring);
   }
   .glass-card-hover:hover {
     border-color: rgba(255, 255, 255, 0.18);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.19),
-      0 24px 50px -20px rgba(0, 0, 0, 0.58);
+      0 22px 46px -20px rgba(0, 0, 0, 0.56);
   }
 
   .btn-primary {
@@ -330,10 +407,10 @@ html[data-motion='reduced'] * {
     @apply inline-flex items-center justify-center gap-2 bg-emerald-500 px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed;
     color: rgb(var(--accent-on-primary));
     transition:
-      transform 0.16s var(--ease-spring),
-      background-color 0.18s var(--ease-apple),
-      box-shadow 0.2s var(--ease-spring),
-      opacity 0.15s ease;
+      transform 90ms var(--ease-out),
+      background-color var(--t-fast) var(--ease-apple),
+      box-shadow var(--t-base) var(--ease-spring),
+      opacity var(--t-fast) ease;
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.28),
       0 6px 22px -6px rgb(var(--accent-500) / 0.55);
@@ -353,9 +430,9 @@ html[data-motion='reduced'] * {
     @apply inline-flex items-center justify-center gap-2 bg-white/[0.06] border border-white/[0.09] px-3.5 py-2 text-sm font-medium text-zinc-200 disabled:opacity-40 disabled:cursor-not-allowed;
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
     transition:
-      transform 0.16s var(--ease-spring),
-      background-color 0.18s var(--ease-apple),
-      border-color 0.18s var(--ease-apple);
+      transform 90ms var(--ease-out),
+      background-color var(--t-fast) var(--ease-apple),
+      border-color var(--t-fast) var(--ease-apple);
   }
   .btn-secondary:hover:not(:disabled) {
     background-color: rgba(255, 255, 255, 0.11);
@@ -369,8 +446,8 @@ html[data-motion='reduced'] * {
     border-radius: var(--btn-radius);
     @apply inline-flex items-center justify-center gap-2 bg-red-500/15 border border-red-500/25 px-3.5 py-2 text-sm font-medium text-red-300 disabled:opacity-40 disabled:cursor-not-allowed;
     transition:
-      transform 0.16s var(--ease-spring),
-      background-color 0.18s var(--ease-apple);
+      transform 90ms var(--ease-out),
+      background-color var(--t-fast) var(--ease-apple);
   }
   .btn-danger:hover:not(:disabled) {
     background-color: rgba(239, 68, 68, 0.25);
@@ -383,9 +460,9 @@ html[data-motion='reduced'] * {
     border-radius: var(--btn-radius);
     @apply w-full bg-[#0B0D14]/90 border border-white/[0.11] px-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-emerald-500/60 focus:ring-2 focus:ring-emerald-500/20;
     transition:
-      border-color 0.18s var(--ease-apple),
-      box-shadow 0.2s var(--ease-spring),
-      background-color 0.18s var(--ease-apple);
+      border-color var(--t-fast) var(--ease-apple),
+      box-shadow var(--t-base) var(--ease-spring),
+      background-color var(--t-fast) var(--ease-apple);
   }
 
   /* ---- Light Theme Overrides (Apple macOS Sequoia Liquid Glass) ---- */
@@ -581,7 +658,15 @@ html[data-motion='reduced'] * {
   html.dark[data-surface='oled'] aside,
   html.dark[data-surface='oled'] header,
   html.dark[data-surface='oled'] nav {
-    background-color: rgba(0, 0, 0, 0.86) !important;
+    background-color: rgba(0, 0, 0, 0.88) !important;
+  }
+
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
   }
 }
 

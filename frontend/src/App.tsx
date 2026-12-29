@@ -2,6 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react
 import {
   Activity,
   ArrowDownUp,
+  Check,
+  Copy,
   Download,
   Film,
   FolderOpen,
@@ -71,6 +73,12 @@ function ViewFallback() {
   );
 }
 
+const NAV_SECTIONS: { title: string; ids: NavTab[] }[] = [
+  { title: 'Geral', ids: ['dashboard', 'services'] },
+  { title: 'Mídia & Arquivos', ids: ['cinema', 'downloader', 'torrents', 'files', 'vault'] },
+  { title: 'Sistema', ids: ['terminal', 'logs', 'system'] },
+];
+
 const NAV_ITEMS: { id: NavTab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'services', label: 'Serviços', icon: Server },
@@ -114,6 +122,7 @@ export default function App() {
   const [guideMode, setGuideMode] = useState<'tour' | 'manual'>('tour');
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [online, setOnline] = useState(true);
+  const [copiedIp, setCopiedIp] = useState<string | null>(null);
   const [pageVisible, setPageVisible] = useState(() =>
     typeof document !== 'undefined' ? !document.hidden : true
   );
@@ -377,6 +386,7 @@ export default function App() {
     return (
       <LoginScreen
         configured={auth.configured}
+        appVersion={appVersion}
         themePref={themePref}
         onCycleTheme={cycleTheme}
         onSuccess={(status) => {
@@ -388,20 +398,28 @@ export default function App() {
   }
 
   const jellyfin = services.find((s) => s.id === 'jellyfin');
+  const runningCount = services.filter((s) => s.status === 'running').length;
   const activeDrawerName = logDrawerId
     ? services.find((s) => s.id === logDrawerId)?.name || logDrawerId
     : undefined;
 
+  const copyAddr = (ip: string) => {
+    navigator.clipboard?.writeText(ip).catch(() => {});
+    setCopiedIp(ip);
+    notify('ok', `IP copiado: ${ip}`);
+    setTimeout(() => setCopiedIp((cur) => (cur === ip ? null : cur)), 1600);
+  };
+
   return (
     <div className="min-h-screen flex flex-col md:flex-row">
-      {/* Sidebar Desktop */}
-      <aside className="hidden md:flex md:w-60 md:shrink-0 flex-col justify-between border-r border-white/[0.07] bg-[#0B0E15]/80 backdrop-blur-xl p-4 sticky top-0 h-screen">
-        <div>
-          <div className="flex items-center gap-3 px-2 py-2 mb-6">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500/25 to-sky-500/15 border border-emerald-500/30">
+      {/* Sidebar Desktop (macOS Sequoia Grouped Chrome) */}
+      <aside className="glass-chrome hidden md:flex md:w-[244px] md:shrink-0 flex-col justify-between border-r p-4 sticky top-0 h-screen">
+        <div className="min-h-0 overflow-y-auto no-scrollbar">
+          <div className="flex items-center gap-3 px-2 py-1.5 mb-5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500/25 to-sky-500/15 border border-emerald-500/30 shadow-inner">
               <Activity className="h-5 w-5 text-emerald-400" />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <span className="text-sm font-semibold tracking-tight text-zinc-50">
                   Termux Deck
@@ -410,7 +428,7 @@ export default function App() {
                   v{telemetry?.app_version || appVersion}
                 </span>
               </div>
-              <div className="text-[11px] text-zinc-400 truncate max-w-[140px]">
+              <div className="text-[11px] text-zinc-400 truncate max-w-[144px]">
                 {telemetry?.device.model
                   ? `${telemetry.device.model} · Termux`
                   : 'Android · Termux'}
@@ -418,63 +436,100 @@ export default function App() {
             </div>
           </div>
 
-          <nav className="space-y-1">
-            {visibleNavItems.map(({ id, label, icon: Icon }) => {
-              const active = tab === id;
+          <nav className="space-y-4">
+            {NAV_SECTIONS.map((section) => {
+              const items = visibleNavItems.filter((item) =>
+                section.ids.includes(item.id)
+              );
+              if (items.length === 0) return null;
               return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setTab(id)}
-                  className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
-                    active
-                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/25'
-                      : 'text-zinc-400 border border-transparent hover:bg-white/[0.05] hover:text-zinc-100'
-                  }`}
-                >
-                  <Icon className="h-4 w-4" />
-                  <span>{label}</span>
-                  {id === 'cinema' && jellyfin?.status === 'running' && (
-                    <span className="ml-auto h-2 w-2 rounded-full bg-emerald-400" />
-                  )}
-                  {id === 'vault' && vaultStatus?.unlocked && (
-                    <span
-                      className="ml-auto h-2 w-2 rounded-full bg-amber-400 animate-pulse"
-                      title="Cofre destrancado"
-                    />
-                  )}
-                </button>
+                <div key={section.title} className="space-y-1">
+                  <div className="label-micro px-3 pb-0.5 text-zinc-500">
+                    {section.title}
+                  </div>
+                  {items.map(({ id, label, icon: Icon }) => {
+                    const active = tab === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setTab(id)}
+                        className={`relative flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] font-medium transition-[background-color,color,border-color,transform] duration-150 active:scale-[0.98] ${
+                          active
+                            ? 'bg-emerald-500/14 text-emerald-300 border border-emerald-500/25 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                            : 'text-zinc-400 border border-transparent hover:bg-white/[0.05] hover:text-zinc-100'
+                        }`}
+                      >
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span className="truncate">{label}</span>
+                        {id === 'cinema' && jellyfin?.status === 'running' && (
+                          <span className="ml-auto h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+                        )}
+                        {id === 'vault' && vaultStatus?.unlocked && (
+                          <span
+                            className="ml-auto h-2 w-2 shrink-0 rounded-full bg-amber-400 animate-pulse"
+                            title="Cofre destrancado"
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               );
             })}
           </nav>
         </div>
 
-        <div className="space-y-2">
-          <div className="rounded-2xl bg-white/[0.03] border border-white/[0.07] p-3 text-xs">
+        <div className="space-y-2 pt-3 border-t border-white/[0.06]">
+          <div className="rounded-2xl bg-white/[0.03] border border-white/[0.07] p-3 text-xs space-y-1.5">
             <div className="flex items-center gap-2">
               <span
                 className={`h-2 w-2 rounded-full ${
-                  online ? 'bg-emerald-400 animate-pulse' : 'bg-red-400'
+                  online ? 'bg-emerald-400' : 'bg-red-400'
                 }`}
               />
-              <span className="text-zinc-300 font-medium">
+              <span className="text-zinc-200 font-medium">
                 {online ? 'Servidor online' : 'Reconectando...'}
               </span>
             </div>
-            <div className="mt-1 font-mono text-[11px] text-zinc-500 truncate">
-              {telemetry?.network.lan_ip || window.location.hostname}
-            </div>
+            <button
+              type="button"
+              onClick={() => copyAddr(telemetry?.network.lan_ip || window.location.hostname)}
+              className="flex w-full items-center justify-between gap-2 rounded-lg px-1.5 py-1 -mx-1.5 text-left hover:bg-white/[0.05] transition-colors"
+              title="Copiar IP local"
+            >
+              <span className="font-mono text-[11px] text-zinc-400 truncate">
+                {telemetry?.network.lan_ip || window.location.hostname}
+              </span>
+              {copiedIp === (telemetry?.network.lan_ip || window.location.hostname) ? (
+                <Check className="h-3 w-3 shrink-0 text-emerald-400" />
+              ) : (
+                <Copy className="h-3 w-3 shrink-0 text-zinc-500" />
+              )}
+            </button>
             {telemetry?.network.tailscale_ip && (
-              <div className="font-mono text-[10px] text-sky-400/90 truncate">
-                TS: {telemetry.network.tailscale_ip}
-              </div>
+              <button
+                type="button"
+                onClick={() => copyAddr(telemetry.network.tailscale_ip!)}
+                className="flex w-full items-center justify-between gap-2 rounded-lg px-1.5 py-0.5 -mx-1.5 text-left hover:bg-white/[0.05] transition-colors"
+                title="Copiar IP Tailscale"
+              >
+                <span className="font-mono text-[10px] text-sky-400/90 truncate">
+                  TS: {telemetry.network.tailscale_ip}
+                </span>
+                {copiedIp === telemetry.network.tailscale_ip ? (
+                  <Check className="h-3 w-3 shrink-0 text-emerald-400" />
+                ) : (
+                  <Copy className="h-3 w-3 shrink-0 text-zinc-500" />
+                )}
+              </button>
             )}
           </div>
 
           <button
             type="button"
             onClick={handleLogout}
-            className="flex w-full items-center justify-center gap-2 rounded-xl border border-white/[0.07] bg-white/[0.03] px-3 py-2 text-xs text-zinc-400 transition hover:bg-red-500/10 hover:border-red-500/25 hover:text-red-300"
+            className="flex w-full items-center justify-center gap-2 rounded-xl border border-white/[0.07] bg-white/[0.03] px-3 py-2 text-xs text-zinc-400 transition-[background-color,border-color,color] duration-150 hover:bg-red-500/10 hover:border-red-500/25 hover:text-red-300"
           >
             <LogOut className="h-3.5 w-3.5" />
             <span>Sair ({auth.username || 'admin'})</span>
@@ -483,15 +538,22 @@ export default function App() {
       </aside>
 
       {/* Main Content */}
-      <div className="flex-1 min-w-0 flex flex-col pb-20 md:pb-6">
-        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-white/[0.07] bg-[#090B10]/75 backdrop-blur-xl px-4 sm:px-6 h-16">
-          <div className="flex items-center gap-2.5">
-            <div className="md:hidden flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/20 border border-emerald-500/30">
+      <div className="flex-1 min-w-0 flex flex-col pb-24 md:pb-8">
+        <header className="glass-chrome sticky top-0 z-30 flex items-center justify-between border-b px-4 sm:px-6 h-14 sm:h-16">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="md:hidden flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 border border-emerald-500/30">
               <Activity className="h-4 w-4 text-emerald-400" />
             </div>
-            <h1 className="text-sm sm:text-base font-semibold text-zinc-100">
+            <h1 className="heading-section text-sm sm:text-base font-semibold text-zinc-100 truncate">
               {visibleNavItems.find((i) => i.id === tab)?.label}
             </h1>
+            {services.length > 0 && (
+              <span className="hidden lg:inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-0.5 font-mono text-[11px] text-zinc-400">
+                <span className={`h-1.5 w-1.5 rounded-full ${online ? 'bg-emerald-400' : 'bg-red-400'}`} />
+                {runningCount}/{services.length} ativos
+                {telemetry?.uptime.human ? ` · ${telemetry.uptime.human}` : ''}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -675,8 +737,8 @@ export default function App() {
         </main>
       </div>
 
-      {/* Bottom Navigation Mobile */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 flex items-center justify-between gap-0.5 overflow-x-auto border-t border-white/[0.08] bg-[#0B0E15]/95 backdrop-blur-xl px-1.5 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
+      {/* Bottom Navigation Mobile (Apple Floating Glass Dock) */}
+      <nav className="glass-chrome no-scrollbar md:hidden fixed bottom-0 inset-x-0 z-40 flex items-center gap-0.5 overflow-x-auto border-t px-1.5 pt-1.5 pb-[max(0.4rem,env(safe-area-inset-bottom))]">
         {visibleNavItems.map(({ id, label, icon: Icon }) => {
           const active = tab === id;
           return (
@@ -684,15 +746,15 @@ export default function App() {
               key={id}
               type="button"
               onClick={() => setTab(id)}
-              className={`relative flex min-w-[54px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-medium transition ${
-                active ? 'text-emerald-300 bg-emerald-500/10' : 'text-zinc-500'
+              className={`relative flex shrink-0 min-w-[60px] flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 px-2.5 text-[10px] font-medium transition-[background-color,color,transform] duration-150 active:scale-95 ${
+                active ? 'text-emerald-300 bg-emerald-500/12' : 'text-zinc-500'
               }`}
             >
               {id === 'vault' && vaultStatus?.unlocked && (
                 <span className="absolute top-1 right-2 h-2 w-2 rounded-full bg-amber-400 animate-pulse" />
               )}
               <Icon className="h-4 w-4" />
-              <span className="truncate">{label}</span>
+              <span className="whitespace-nowrap">{label}</span>
             </button>
           );
         })}
