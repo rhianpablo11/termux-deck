@@ -39,10 +39,15 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { clearDeviceCache, getClientCacheStats } from '../lib/clientCache';
 import { formatBytes } from '../lib/format';
 import { saveGridPrefs } from '../lib/gridPrefs';
 import type { GridColsDesktop, GridColsMobile } from '../lib/gridPrefs';
-import { applyMediaPlaybackSettings, clearAllPreviewCache } from '../components/VideoHoverThumb';
+import {
+  applyMediaPlaybackSettings,
+  clearAllPreviewCache,
+  getPreviewCacheStats,
+} from '../components/VideoHoverThumb';
 import {
   ACCENT_THEMES,
   MOTION_STYLES,
@@ -206,6 +211,54 @@ export function SystemView({
   const [cacheStats, setCacheStats] = useState<MediaCacheStats | null>(null);
   const [cacheClearing, setCacheClearing] = useState(false);
   const [cacheMsg, setCacheMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [deviceCacheInfo, setDeviceCacheInfo] = useState<{
+    dirCount: number;
+    previewCount: number;
+    previewBytes: number;
+    browserUsage: number | null;
+    browserQuota: number | null;
+  }>({ dirCount: 0, previewCount: 0, previewBytes: 0, browserUsage: null, browserQuota: null });
+  const [deviceCacheClearing, setDeviceCacheClearing] = useState(false);
+  const [deviceCacheMsg, setDeviceCacheMsg] = useState<string | null>(null);
+
+  const refreshDeviceCacheInfo = useCallback(async () => {
+    const cc = getClientCacheStats();
+    const pc = getPreviewCacheStats();
+    let browserUsage: number | null = null;
+    let browserQuota: number | null = null;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+        const est = await navigator.storage.estimate();
+        if (typeof est.usage === 'number') browserUsage = est.usage;
+        if (typeof est.quota === 'number') browserQuota = est.quota;
+      }
+    } catch {
+      // ignore
+    }
+    setDeviceCacheInfo({
+      dirCount: cc.dirCount,
+      previewCount: pc.count,
+      previewBytes: pc.bytes,
+      browserUsage,
+      browserQuota,
+    });
+  }, []);
+
+  useEffect(() => {
+    refreshDeviceCacheInfo();
+  }, [refreshDeviceCacheInfo, openAdvSection]);
+
+  const handleClearDeviceCache = async () => {
+    setDeviceCacheClearing(true);
+    setDeviceCacheMsg(null);
+    try {
+      await clearDeviceCache(clearAllPreviewCache);
+      await refreshDeviceCacheInfo();
+      setDeviceCacheMsg('Cache deste dispositivo limpo! Próximos carregamentos buscarão tudo fresco.');
+    } finally {
+      setDeviceCacheClearing(false);
+    }
+  };
 
   // Pré-geração de miniaturas e prévias por pasta (Admin)
   const [prewarmSource, setPrewarmSource] = useState<'server' | 'vault'>('server');
@@ -1525,6 +1578,49 @@ export function SystemView({
           </button>
         </div>
 
+        {/* Cache deste dispositivo (Navegador — S23 / PC) */}
+        <div className="pt-4 border-t border-white/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-2">
+              <Smartphone className="h-4 w-4 text-sky-400 shrink-0" />
+              <span className="text-xs font-semibold text-zinc-200">
+                Cache deste dispositivo (Navegador)
+              </span>
+            </div>
+            <p className="text-[11px] text-zinc-400 font-mono">
+              RAM da aba: {deviceCacheInfo.dirCount} pasta(s) · {deviceCacheInfo.previewCount} prévia(s) ({formatBytes(deviceCacheInfo.previewBytes)})
+              {deviceCacheInfo.browserUsage !== null && (
+                <>
+                  {' '}· Origem: {formatBytes(deviceCacheInfo.browserUsage)}
+                  {deviceCacheInfo.browserQuota !== null && deviceCacheInfo.browserQuota > 0
+                    ? ` / ${formatBytes(deviceCacheInfo.browserQuota)}`
+                    : ''}
+                </>
+              )}
+            </p>
+            <p className="text-[11px] text-zinc-500">
+              O navegador gerencia e limita o cache HTTP automaticamente (só miniaturas, prévias e fotos até 25 MB; vídeos e Cofre ficam fora).
+            </p>
+            {deviceCacheMsg && (
+              <p className="text-xs text-emerald-400">{deviceCacheMsg}</p>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleClearDeviceCache}
+            disabled={deviceCacheClearing}
+            className="btn-secondary inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs shrink-0 disabled:opacity-50"
+          >
+            {deviceCacheClearing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Trash2 className="h-3.5 w-3.5" />
+            )}
+            <span>{deviceCacheClearing ? 'Limpando...' : 'Limpar deste aparelho'}</span>
+          </button>
+        </div>
+
         {/* Pré-gerar pasta (somente Admin) */}
         {canAdvanced && (
           <div className="pt-4 border-t border-white/[0.06] space-y-3">
@@ -2100,7 +2196,7 @@ export function SystemView({
                 className="mt-0.5 h-3.5 w-3.5 rounded border-white/20 bg-white/5 accent-emerald-500 shrink-0"
               />
               <span>
-                <strong>Gerar ao abrir pasta:</strong> enfileira miniaturas e prévias em segundo plano para os arquivos da pasta aberta (1 vídeo por vez).
+                <strong>Gerar ao abrir pasta:</strong> enfileira miniaturas e prévias em segundo plano para os arquivos da pasta aberta (1 vídeo por vez; inclui Cofre Opção A, nunca Opção B AES-256).
               </span>
             </label>
             <label className="flex items-start gap-2.5 text-xs text-zinc-200 cursor-pointer">
@@ -2113,7 +2209,7 @@ export function SystemView({
                 className="mt-0.5 h-3.5 w-3.5 rounded border-white/20 bg-white/5 accent-emerald-500 shrink-0"
               />
               <span>
-                <strong>Gerar para arquivos novos:</strong> cria cache automaticamente após uploads, downloads, torrents e arquivos enviados via FTP em <code className="font-mono text-zinc-300">~/Downloads</code>.
+                <strong>Gerar para arquivos novos:</strong> cria cache automaticamente após uploads, downloads, torrents, importações para o Cofre Opção A e arquivos enviados via FTP em <code className="font-mono text-zinc-300">~/Downloads</code>.
               </span>
             </label>
           </div>

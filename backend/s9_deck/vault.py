@@ -1099,6 +1099,7 @@ def decrypt_to_open(
             os.fsync(fh.fileno())
         os.chmod(tmp_name, 0o600)
         os.replace(tmp_name, dest)
+        enqueue_auto_cache_file(dest, cache_dir=VAULT_CACHE_DIR, file_mode=0o600)
     except Exception:
         if os.path.exists(tmp_name):
             os.unlink(tmp_name)
@@ -1181,6 +1182,10 @@ def import_from_server(
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"Erro ao importar para o Cofre: {exc}")
         _chmod_tree(final_dst, 0o700, 0o600)
+        if final_dst.is_dir():
+            enqueue_auto_cache_folder(final_dst, cache_dir=VAULT_CACHE_DIR, file_mode=0o600)
+        elif final_dst.is_file():
+            enqueue_auto_cache_file(final_dst, cache_dir=VAULT_CACHE_DIR, file_mode=0o600)
         return {
             "ok": True,
             "mode": "open",

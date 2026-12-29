@@ -51,6 +51,13 @@ import type {
   VideoInfo,
 } from './types';
 
+import { getClientCacheEpoch } from './clientCache';
+
+function _ceSuffix(): string {
+  const ep = getClientCacheEpoch();
+  return ep > 0 ? `&ce=${ep}` : '';
+}
+
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -319,16 +326,16 @@ export const api = {
     ),
   downloadUrl: (path: string, inline = false, sig?: string) =>
     `/api/files/download?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}${
-      inline && sig ? `&m=${encodeURIComponent(sig)}` : ''
+      inline && sig ? `&m=${encodeURIComponent(sig)}${_ceSuffix()}` : ''
     }`,
   thumbUrl: (path: string, w = 480, sig?: string) =>
     `/api/files/thumb?path=${encodeURIComponent(path)}&w=${w}&v=5${
       sig ? `&m=${encodeURIComponent(sig)}` : ''
-    }`,
+    }${_ceSuffix()}`,
   videoPreviewUrl: (path: string, sig?: string) =>
     `/api/files/video-preview?path=${encodeURIComponent(path)}&v=5${
       sig ? `&m=${encodeURIComponent(sig)}` : ''
-    }`,
+    }${_ceSuffix()}`,
   compatVideoUrl: (path: string, start = 0) =>
     `/api/files/stream-compat?path=${encodeURIComponent(path)}${start > 0 ? `&start=${start}` : ''}`,
   getVideoInfo: (path: string) =>

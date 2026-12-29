@@ -588,9 +588,12 @@ def files_download(
         etag = build_etag(target)
         st = target.stat()
         real_m = f"{int(st.st_mtime)}_{st.st_size}"
+        # Só cacheia de forma imutável imagens até 25 MB; vídeos e arquivos grandes usam max-age=300
+        # para nunca inflar o cache HTTP do navegador no celular.
+        is_cacheable_image = media_type.startswith("image/") and st.st_size <= 25 * 1024 * 1024
         cache_hdr = (
-            "private, max-age=604800, immutable"
-            if (m and m == real_m)
+            "private, max-age=86400, immutable"
+            if (m and m == real_m and is_cacheable_image)
             else "private, max-age=300"
         )
         inm = request.headers.get("if-none-match")

@@ -19,6 +19,7 @@ export interface PreviewAsset {
   cols: number;
   rows: number;
   vrCropped?: boolean;
+  byteSize?: number;
 }
 
 const _TILE_WIDTH = 200;
@@ -124,6 +125,14 @@ export function clearVaultPreviewCache() {
   }
 }
 
+export function getPreviewCacheStats(): { count: number; bytes: number } {
+  let bytes = 0;
+  for (const asset of _previewCache.values()) {
+    bytes += asset.byteSize || 0;
+  }
+  return { count: _previewCache.size, bytes };
+}
+
 export function clearAllPreviewCache() {
   _abortInFlight();
   _setActivePreview(null);
@@ -219,7 +228,14 @@ export async function fetchVideoPreviewAsset(
     const rows = hdrRows > 0 ? hdrRows : Math.max(1, Math.round(dims.height / _TILE_HEIGHT));
     const count = hdrFrames > 0 ? Math.min(hdrFrames, cols * rows) : Math.max(1, cols * rows);
 
-    const nextAsset: PreviewAsset = { objectUrl, frames: count, cols, rows, vrCropped };
+    const nextAsset: PreviewAsset = {
+      objectUrl,
+      frames: count,
+      cols,
+      rows,
+      vrCropped,
+      byteSize: blob.size,
+    };
     _setCachedPreview(url, nextAsset);
     objectUrl = null;
     return nextAsset;
@@ -410,7 +426,14 @@ export function VideoHoverThumb({
         const rows = hdrRows > 0 ? hdrRows : Math.max(1, Math.round(dims.height / _TILE_HEIGHT));
         const count = hdrFrames > 0 ? Math.min(hdrFrames, cols * rows) : Math.max(1, cols * rows);
 
-        const nextAsset: PreviewAsset = { objectUrl, frames: count, cols, rows, vrCropped };
+        const nextAsset: PreviewAsset = {
+          objectUrl,
+          frames: count,
+          cols,
+          rows,
+          vrCropped,
+          byteSize: blob.size,
+        };
         _setCachedPreview(previewUrl, nextAsset);
         objectUrl = null; // Propriedade transferida para _previewCache
 

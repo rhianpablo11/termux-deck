@@ -235,6 +235,8 @@ export function FilesView({
   const [upscaleStatus, setUpscaleStatus] = useState<UpscaleStatus | null>(null);
   const [upscalePreviews, setUpscalePreviews] = useState<UpscalePreviewStatus[]>([]);
   const prevActiveUpscaleRef = useRef<Set<string>>(new Set());
+  const preloadedImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const decodedUrlsRef = useRef<Set<string>>(new Set());
   const [viewMode, setViewMode] = useState<'list' | 'grid'>(() => {
     try {
       return localStorage.getItem('termux_deck_files_view') === 'grid' ? 'grid' : 'list';
@@ -452,18 +454,37 @@ export function FilesView({
 
   const activeMedia = activeMediaIndex >= 0 ? mediaEntries[activeMediaIndex] : null;
 
-  // Pré-carrega imagem anterior/próxima para swipe instantâneo no S23
+  // Pré-carrega e decodifica 2 fotos à frente + 1 atrás para troca instantânea já na 1ª passada
   useEffect(() => {
     if (!activeMedia || !activeMedia.is_image || mediaEntries.length < 2) return;
-    const neighbors = [
-      mediaEntries[(activeMediaIndex - 1 + mediaEntries.length) % mediaEntries.length],
-      mediaEntries[(activeMediaIndex + 1) % mediaEntries.length],
-    ];
-    for (const n of neighbors) {
-      if (n && n.path !== activeMedia.path && n.is_image) {
-        const img = new Image();
-        img.decoding = 'async';
-        img.src = api.downloadUrl(n.path, true, `${n.modified}_${n.size}`);
+    const offsets = [1, 2, -1];
+    const cache = preloadedImagesRef.current;
+    for (const off of offsets) {
+      const idx = (activeMediaIndex + off + mediaEntries.length) % mediaEntries.length;
+      const n = mediaEntries[idx];
+      if (!n || n.path === activeMedia.path || !n.is_image) continue;
+      const url = api.downloadUrl(n.path, true, `${n.modified}_${n.size}`);
+      if (cache.has(url)) continue;
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = url;
+      cache.set(url, img);
+      if (typeof img.decode === 'function') {
+        img
+          .decode()
+          .then(() => {
+            decodedUrlsRef.current.add(url);
+          })
+          .catch(() => {});
+      } else {
+        img.onload = () => {
+          decodedUrlsRef.current.add(url);
+        };
+      }
+      while (cache.size > 8) {
+        const oldest = cache.keys().next().value;
+        if (!oldest) break;
+        cache.delete(oldest);
       }
     }
   }, [activeMedia, activeMediaIndex, mediaEntries]);
@@ -476,8 +497,18 @@ export function FilesView({
     setPlayerTime(0);
     setVideoInfo(null);
     setVideoSubs([]);
-    setImgLoaded(false);
     setImgZoom(false);
+    if (activeMedia?.is_image) {
+      const url = api.downloadUrl(
+        activeMedia.path,
+        true,
+        `${activeMedia.modified}_${activeMedia.size}`
+      );
+      setImgLoaded(decodedUrlsRef.current.has(url));
+    } else {
+      setImgLoaded(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeMediaPath]);
 
   useEffect(() => {

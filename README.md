@@ -4,7 +4,7 @@
 
 **Transforme qualquer smartphone ou tablet Android com Termux em um servidor pessoal completo — com estética Apple Liquid Glass.**
 
-[![Version](https://img.shields.io/badge/Release-v1.6.0-0A84FF?style=for-the-badge)](docs/index.html)
+[![Version](https://img.shields.io/badge/Release-v1.6.0-0A84FF?style=for-the-badge)](https://github.com/rhianpablo11/termux-deck)
 [![Platform](https://img.shields.io/badge/Android-8%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://f-droid.org/packages/com.termux/)
 [![Backend](https://img.shields.io/badge/FastAPI-Python%203.10%2B-009688?style=for-the-badge&logo=fastapi&logoColor=white)](backend/)
 [![Frontend](https://img.shields.io/badge/React%20%2B%20TS-Liquid%20Glass-61DAFB?style=for-the-badge&logo=react&logoColor=black)](frontend/)
@@ -13,7 +13,7 @@
 
 **[✨ Ver Landing Page Interativa](docs/index.html)** · **[🚀 Instalação Rápida](#instalação-rápida-no-termux)** · **[🥽 Player VR & IA](#upscaling-por-ia-multimodelo--worker-pc)** · **[🔒 Segurança](#segurança--privacidade)** · **[🖥️ Worker PC](worker/README.md)**
 
-> *Dica para GitHub Pages: ative em **Settings → Pages → Branch: `main` → `/docs`** para publicar a landing page interativa automaticamente.*
+
 
 <br/>
 
@@ -64,7 +64,6 @@ Leve (~50–60 MB de RAM em repouso), resiliente (auto-recuperação via `runsv`
   </tr>
 </table>
 
-> *Todas as capturas acima usam dados fictícios de demonstração (zero dados pessoais).*
 
 ---
 
@@ -195,7 +194,7 @@ Descarregue upscaling pesado de **vídeos e imagens** para qualquer PC (Windows,
 
 ```bash
 pkg update -y && pkg install -y git
-git clone <URL_DO_REPOSITORIO> termux-deck
+git clone https://github.com/rhianpablo11/termux-deck termux-deck
 cd termux-deck
 bash install.sh
 ```
@@ -330,4 +329,4 @@ O `deploy.sh` compila `frontend/dist`, sincroniza via `rsync`, garante pacotes n
 
 ## Licença
 
-Consulte o repositório para informações de licença e contribuições.
+Consulte o repositório oficial em [github.com/rhianpablo11/termux-deck](https://github.com/rhianpablo11/termux-deck) para código-fonte, issues e contribuições.
