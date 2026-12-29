@@ -2802,6 +2802,7 @@ export function FilesView({
                   compatMode={compatMode}
                   compatStart={compatStart}
                   externalDuration={videoInfo?.duration || 0}
+                  detectedVrProjection={videoInfo?.vr_projection ?? null}
                   subtitles={videoSubs}
                   getSubtitleVttUrl={(tr, off) =>
                     api.fileSubtitleVttUrl(activeMedia.path, tr.source, tr.ref, off)
@@ -2909,7 +2910,7 @@ export function FilesView({
             </div>
 
             {mediaEntries.length > 1 && (
-              <div className="text-center text-[11px] text-zinc-500">
+              <div className="hidden sm:block text-center text-[11px] text-zinc-500">
                 Use <kbd className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-zinc-300">←</kbd>{' '}
                 <kbd className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-zinc-300">→</kbd>{' '}
                 {activeMedia.is_video ? '(ou Shift+←/→ com foco no vídeo) ' : ''}

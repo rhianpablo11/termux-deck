@@ -449,6 +449,7 @@ export interface VideoInfo {
   audio_codec: string;
   size: number;
   needs_compat: boolean;
+  vr_projection?: '180-sbs' | '360-mono' | '360-tb' | '360-sbs' | null;
 }
 
 export interface SpeedTestResult {

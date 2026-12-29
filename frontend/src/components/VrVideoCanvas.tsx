@@ -109,6 +109,9 @@ export function VrVideoCanvas({
   const gyroEnabledRef = useRef(gyroEnabled);
   gyroEnabledRef.current = gyroEnabled;
 
+  const projectionRef = useRef(projection);
+  projectionRef.current = projection;
+
   const onTapRef = useRef(onTap);
   onTapRef.current = onTap;
 
@@ -139,6 +142,8 @@ export function VrVideoCanvas({
 
   // Reconstrói geometria apenas quando projeção muda (preserva VideoTexture e WebGLRenderer)
   useEffect(() => {
+    yawRef.current = 0;
+    pitchRef.current = 0;
     const group = meshGroupRef.current;
     const texture = textureRef.current;
     if (!group || !texture) return;
@@ -342,6 +347,12 @@ export function VrVideoCanvas({
         if (Math.hypot(e.clientX - downX, e.clientY - downY) > 7) moved = true;
         const sens = (fovRef.current / 78) * 0.0042;
         yawRef.current += dx * sens;
+        if (projectionRef.current === '180-sbs') {
+          yawRef.current = Math.max(
+            -Math.PI / 2,
+            Math.min(Math.PI / 2, yawRef.current)
+          );
+        }
         pitchRef.current = Math.max(
           -Math.PI / 2 + 0.05,
           Math.min(Math.PI / 2 - 0.05, pitchRef.current + dy * sens)

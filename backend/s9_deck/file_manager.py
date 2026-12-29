@@ -4,6 +4,7 @@ import json
 import math
 import mimetypes
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -1592,6 +1593,60 @@ def _probe_video_codec(target: Path) -> str:
     return ""
 
 
+_VR_180_SBS_RE = re.compile(
+    r"(?:^|[\s._\-\[\(])(vr180|180x180|180_?sbs|180_?lr|lr_?180|mkx200|fisheye190)(?:$|[\s._\-\]\)])",
+    re.IGNORECASE,
+)
+_VR_360_TB_RE = re.compile(
+    r"(?:^|[\s._\-\[\(])(360_?tb|360_?ou|360_?3dv|tb_?360|360x360)(?:$|[\s._\-\]\)])",
+    re.IGNORECASE,
+)
+_VR_360_SBS_RE = re.compile(
+    r"(?:^|[\s._\-\[\(])(360_?sbs|360_?lr|lr_?360)(?:$|[\s._\-\]\)])",
+    re.IGNORECASE,
+)
+_VR_360_MONO_RE = re.compile(
+    r"(?:^|[\s._\-\[\(])(vr360|360vr|360deg|360°|equirect|spherical|360_?mono)(?:$|[\s._\-\]\)])",
+    re.IGNORECASE,
+)
+
+
+def _detect_vr_projection(filename: str, side_data_list: List[Dict[str, Any]]) -> Optional[str]:
+    proj_raw = ""
+    stereo_raw = ""
+    for sd in side_data_list or []:
+        if not isinstance(sd, dict):
+            continue
+        sd_type = str(sd.get("side_data_type") or "").lower()
+        if "spherical" in sd_type:
+            proj_raw = str(sd.get("projection") or "equirectangular").lower()
+        elif "stereo" in sd_type:
+            stereo_raw = str(sd.get("type") or "").lower()
+
+    if proj_raw:
+        is_half = "half" in proj_raw or "180" in proj_raw
+        is_sbs = "side by side" in stereo_raw or "sbs" in stereo_raw
+        is_tb = "top and bottom" in stereo_raw or "top-bottom" in stereo_raw or "tb" in stereo_raw
+        if is_half:
+            return "180-sbs"
+        if is_tb:
+            return "360-tb"
+        if is_sbs:
+            return "360-sbs"
+        return "360-mono"
+
+    name = str(filename or "")
+    if _VR_180_SBS_RE.search(name):
+        return "180-sbs"
+    if _VR_360_TB_RE.search(name):
+        return "360-tb"
+    if _VR_360_SBS_RE.search(name):
+        return "360-sbs"
+    if _VR_360_MONO_RE.search(name):
+        return "360-mono"
+    return None
+
+
 def get_video_info(
     path_str: str,
     scope: str = "full",
@@ -1605,6 +1660,7 @@ def get_video_info(
     height = 0
     video_codec = ""
     audio_codec = ""
+    side_data_list: List[Dict[str, Any]] = []
     if shutil.which("ffprobe"):
         try:
             res = subprocess.run(
@@ -1613,7 +1669,7 @@ def get_video_info(
                     "-v", "error",
                     "-analyzeduration", "200000",
                     "-probesize", "500000",
-                    "-show_entries", "stream=codec_type,codec_name,width,height:format=duration",
+                    "-show_entries", "stream=codec_type,codec_name,width,height:stream_side_data:format=duration",
                     "-of", "json",
                     str(target),
                 ],
@@ -1636,10 +1692,14 @@ def get_video_info(
                         video_codec = (s.get("codec_name") or "").lower()
                         width = int(s.get("width") or 0)
                         height = int(s.get("height") or 0)
+                        sd_raw = s.get("side_data_list")
+                        if isinstance(sd_raw, list):
+                            side_data_list = sd_raw
                     elif ctype == "audio" and not audio_codec:
                         audio_codec = (s.get("codec_name") or "").lower()
         except Exception:
             pass
+    vr_projection = _detect_vr_projection(target.name, side_data_list)
     needs_compat = (
         ext in (".mkv", ".avi")
         or (bool(video_codec) and video_codec not in ("h264", "vp8", "vp9", "av1"))
@@ -1653,6 +1713,7 @@ def get_video_info(
         "audio_codec": audio_codec,
         "size": size,
         "needs_compat": needs_compat,
+        "vr_projection": vr_projection,
     }
 
 

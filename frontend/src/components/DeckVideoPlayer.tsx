@@ -87,6 +87,25 @@ interface Props {
   onSearchOnlineSubtitles?: (lang: string) => Promise<OnlineSubtitleCandidate[]>;
   onDownloadOnlineSubtitle?: (candidate: OnlineSubtitleCandidate) => Promise<void>;
   onUpscaleSegment?: (startSec: number, endSec: number) => void;
+  detectedVrProjection?: VrProjection | null;
+}
+
+function detectVrFromTitle(raw?: string): VrProjection | null {
+  const name = (raw || '').trim();
+  if (!name) return null;
+  if (/(?:^|[\s._\-([[])(vr180|180x180|180_?sbs|180_?lr|lr_?180|mkx200|fisheye190)(?:$|[\s._\-)\]])/i.test(name)) {
+    return '180-sbs';
+  }
+  if (/(?:^|[\s._\-([[])(360_?tb|360_?ou|360_?3dv|tb_?360|360x360)(?:$|[\s._\-)\]])/i.test(name)) {
+    return '360-tb';
+  }
+  if (/(?:^|[\s._\-([[])(360_?sbs|360_?lr|lr_?360)(?:$|[\s._\-)\]])/i.test(name)) {
+    return '360-sbs';
+  }
+  if (/(?:^|[\s._\-([[])(vr360|360vr|360deg|360°|equirect|spherical|360_?mono)(?:$|[\s._\-)\]])/i.test(name)) {
+    return '360-mono';
+  }
+  return null;
 }
 
 type MenuKind = null | 'speed' | 'zoom' | 'subtitles' | 'enhance';
@@ -129,7 +148,6 @@ const VOL_KEY = 'termux_deck_player_vol';
 const MUTE_KEY = 'termux_deck_player_muted';
 const ENHANCE_KEY = 'termux_deck_player_enhance';
 const SUB_SIZE_KEY = 'termux_deck_player_subsize';
-const AB_TOOL_KEY = 'termux_deck_player_ab_tool';
 
 function loadSavedEnhance(): EnhancePreset {
   try {
@@ -194,6 +212,7 @@ export function DeckVideoPlayer({
   onSearchOnlineSubtitles,
   onDownloadOnlineSubtitle,
   onUpscaleSegment,
+  detectedVrProjection = null,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -239,13 +258,31 @@ export function DeckVideoPlayer({
   const [zoomFlash, setZoomFlash] = useState<string | null>(null);
   const [enhance, setEnhance] = useState<EnhancePreset>(() => loadSavedEnhance());
 
-  // Modo VR (180° / 360° / Óculos Cardboard)
-  const [vrMode, setVrMode] = useState(false);
-  const [vrProjection, setVrProjection] = useState<VrProjection>('360-mono');
+  // Modo VR (180° / 360° / Óculos Cardboard) — auto-detectado por metadados/nome + fallback manual
+  const autoVrProjection = detectedVrProjection || detectVrFromTitle(title);
+  const [vrMode, setVrMode] = useState<boolean>(() => Boolean(autoVrProjection));
+  const [vrProjection, setVrProjection] = useState<VrProjection>(() => autoVrProjection || '360-mono');
   const [vrStereoSplit, setVrStereoSplit] = useState(false);
   const [vrGyroEnabled, setVrGyroEnabled] = useState(false);
   const [vrGyroStatus, setVrGyroStatus] = useState<VrGyroStatus>({ state: 'off' });
   const [vrRecenterNonce, setVrRecenterNonce] = useState(0);
+  const vrAutoAppliedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const sig = `${src}:${detectedVrProjection || ''}`;
+    if (vrAutoAppliedRef.current === sig) return;
+    const detected = detectedVrProjection || detectVrFromTitle(title);
+    if (detected) {
+      vrAutoAppliedRef.current = sig;
+      setVrProjection(detected);
+      setVrMode(true);
+    } else if (!vrAutoAppliedRef.current?.startsWith(`${src}:`)) {
+      vrAutoAppliedRef.current = sig;
+      setVrMode(false);
+      setVrStereoSplit(false);
+      setVrGyroEnabled(false);
+    }
+  }, [src, detectedVrProjection, title]);
 
   const handleToggleVrGyro = useCallback(async () => {
     if (vrGyroEnabled) {
@@ -296,18 +333,13 @@ export function DeckVideoPlayer({
   const [hoverPct, setHoverPct] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
 
-  // Marcador discreto A -> B (opcional, desligado por padrão)
-  const [abEnabled, setAbEnabled] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(AB_TOOL_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
+  // Marcador discreto A -> B (sob demanda: inicia sempre fechado e fecha ao trocar de vídeo)
+  const [abEnabled, setAbEnabled] = useState<boolean>(false);
   const [markA, setMarkA] = useState<number | null>(null);
   const [markB, setMarkB] = useState<number | null>(null);
 
   useEffect(() => {
+    setAbEnabled(false);
     setMarkA(null);
     setMarkB(null);
   }, [src]);
@@ -315,11 +347,6 @@ export function DeckVideoPlayer({
   const toggleAbTool = () => {
     setAbEnabled((prev) => {
       const next = !prev;
-      try {
-        localStorage.setItem(AB_TOOL_KEY, next ? '1' : '0');
-      } catch {
-        // ignore
-      }
       if (!next) {
         setMarkA(null);
         setMarkB(null);
@@ -1207,13 +1234,13 @@ export function DeckVideoPlayer({
             hudVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
           }`}
         >
-          <div className="flex flex-wrap items-center justify-center gap-1 rounded-2xl border border-white/15 bg-black/75 px-2 py-1.5 backdrop-blur-md shadow-xl text-[11px]">
+          <div className="flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-2xl border border-white/15 bg-black/75 px-2 py-1.5 backdrop-blur-md shadow-xl text-[11px] whitespace-nowrap">
             {VR_PROJECTIONS.map((proj) => (
               <button
                 key={proj.id}
                 type="button"
                 onClick={() => setVrProjection(proj.id)}
-                className={`rounded-lg px-2 py-1 font-mono font-medium transition ${
+                className={`shrink-0 rounded-lg px-2 py-1 font-mono font-medium transition ${
                   vrProjection === proj.id
                     ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40'
                     : 'text-zinc-300 border border-transparent hover:bg-white/10'
@@ -1453,19 +1480,19 @@ export function DeckVideoPlayer({
                   Upscale A→B ({Math.round(markB - markA)}s)
                 </button>
               )}
-              {(markA !== null || markB !== null) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMarkA(null);
-                    setMarkB(null);
-                  }}
-                  className="rounded-full p-0.5 text-zinc-400 hover:text-white"
-                  title="Limpar marcação A→B"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setAbEnabled(false);
+                  setMarkA(null);
+                  setMarkB(null);
+                }}
+                className="rounded-full p-0.5 text-zinc-400 hover:bg-white/10 hover:text-white"
+                title="Fechar marcador A→B"
+                aria-label="Fechar marcador A→B"
+              >
+                <X className="h-3 w-3" />
+              </button>
             </div>
           </div>
         )}
@@ -1606,11 +1633,11 @@ export function DeckVideoPlayer({
                 value={muted ? 0 : volume}
                 onChange={(e) => handleVolumeChange(Number(e.target.value))}
                 aria-label="Volume"
-                className="w-14 sm:w-20 accent-emerald-400 cursor-pointer touch-none"
+                className="hidden sm:block w-16 md:w-20 accent-emerald-400 cursor-pointer touch-none"
               />
             </div>
 
-            <span className="ml-1 truncate font-mono text-[11px] sm:text-xs text-zinc-200">
+            <span className="ml-0.5 sm:ml-1 shrink-0 whitespace-nowrap font-mono text-[11px] sm:text-xs text-zinc-200">
               {formatTime(dragging && hoverPct !== null ? hoverSec : currentTime)}
               {duration > 0 ? ` / ${formatTime(duration)}` : ''}
             </span>
@@ -1657,8 +1684,37 @@ export function DeckVideoPlayer({
                       {enhance === p.id && <Check className="h-3.5 w-3.5 shrink-0" />}
                     </button>
                   ))}
-                  {onUpscaleSegment && (
-                    <div className="mt-1 pt-1 border-t border-white/10">
+                  <div className="mt-1 pt-1 border-t border-white/10 space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVrMode((v) => {
+                          const next = !v;
+                          if (!next) {
+                            setVrStereoSplit(false);
+                            setVrGyroEnabled(false);
+                          }
+                          return next;
+                        });
+                        setOpenMenu(null);
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-zinc-200 hover:bg-white/10 transition"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <Glasses className="h-3.5 w-3.5 text-sky-300" />
+                        <span>Modo VR (180° / 360°)</span>
+                      </span>
+                      <span
+                        className={`rounded-full px-1.5 py-0.5 text-[9px] font-semibold ${
+                          vrMode
+                            ? 'bg-emerald-500/30 text-emerald-200'
+                            : 'bg-white/10 text-zinc-400'
+                        }`}
+                      >
+                        {vrMode ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+                    {onUpscaleSegment && (
                       <button
                         type="button"
                         onClick={() => {
@@ -1681,8 +1737,8 @@ export function DeckVideoPlayer({
                           {abEnabled ? 'ON' : 'OFF'}
                         </span>
                       </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               )}
             </div>
@@ -1989,31 +2045,33 @@ export function DeckVideoPlayer({
               )}
             </div>
 
-            {/* Botão VR (180° / 360° / Óculos) */}
-            <button
-              type="button"
-              onClick={() => {
-                setVrMode((v) => {
-                  const next = !v;
-                  if (!next) {
-                    setVrStereoSplit(false);
-                    setVrGyroEnabled(false);
-                  }
-                  return next;
-                });
-                setOpenMenu(null);
-              }}
-              aria-label="Modo VR 180°/360°"
-              title="Modo VR (180° / 360° / Óculos)"
-              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition active:scale-95 ${
-                vrMode
-                  ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40'
-                  : 'hover:bg-white/15 text-white'
-              }`}
-            >
-              <Glasses className="h-4 w-4" />
-              <span className="hidden sm:inline">VR</span>
-            </button>
+            {/* Botão VR direto: aparece quando vídeo VR é detectado ou modo VR está ativo (fallback no menu ✨) */}
+            {(vrMode || Boolean(autoVrProjection)) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setVrMode((v) => {
+                    const next = !v;
+                    if (!next) {
+                      setVrStereoSplit(false);
+                      setVrGyroEnabled(false);
+                    }
+                    return next;
+                  });
+                  setOpenMenu(null);
+                }}
+                aria-label="Modo VR 180°/360°"
+                title="Modo VR (180° / 360° / Óculos)"
+                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition active:scale-95 ${
+                  vrMode
+                    ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40'
+                    : 'hover:bg-white/15 text-sky-300'
+                }`}
+              >
+                <Glasses className="h-4 w-4" />
+                <span className="hidden sm:inline">VR</span>
+              </button>
+            )}
 
             {pipSupported && (
               <button
