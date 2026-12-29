@@ -92,6 +92,13 @@ export default function App() {
     cycleTheme,
     accent,
     setAccent,
+    surface,
+    setSurface,
+    radius,
+    setRadius,
+    motion,
+    setMotion,
+    resetAppearance,
   } = useTheme();
   const [tab, setTab] = useState<NavTab>('dashboard');
   const [telemetry, setTelemetry] = useState<TelemetryData | null>(null);
@@ -541,6 +548,7 @@ export default function App() {
         </header>
 
         <main className="mx-auto w-full max-w-6xl px-4 sm:px-6 py-6">
+          <div key={tab} className="animate-view-in">
           <Suspense fallback={<ViewFallback />}>
           {tab === 'dashboard' && can('dashboard') && (
             <DashboardView
@@ -651,11 +659,19 @@ export default function App() {
               onThemeChange={setTheme}
               accent={accent}
               onAccentChange={setAccent}
+              surface={surface}
+              onSurfaceChange={setSurface}
+              radius={radius}
+              onRadiusChange={setRadius}
+              motion={motion}
+              onMotionChange={setMotion}
+              onResetAppearance={resetAppearance}
               appVersion={telemetry?.app_version || appVersion}
               onOpenGuide={openGuide}
             />
           )}
           </Suspense>
+          </div>
         </main>
       </div>
 

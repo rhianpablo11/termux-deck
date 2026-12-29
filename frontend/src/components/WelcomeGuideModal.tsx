@@ -195,7 +195,7 @@ export function WelcomeGuideModal({
           'Seu painel pessoal para gerenciar arquivos, mídia e serviços no servidor Android de forma leve, rápida e segura — tanto na rede local (LAN) quanto via Tailscale.',
         tips: [
           'Este tour mostra apenas as áreas liberadas para a sua conta.',
-          'Em Sistema → Aparência você escolhe modo Claro/Escuro/Sistema e 6 cores de destaque.',
+          'Em Sistema → Aparência você escolhe modo Claro/Escuro/Sistema, 8 cores de destaque e 4 estilos Liquid Glass.',
           'Sempre que tiver dúvidas, clique no ícone "?" no canto superior direito para reabrir este guia.',
         ],
       },
@@ -414,7 +414,7 @@ export function WelcomeGuideModal({
               </div>
             </div>
 
-            <div className="rounded-2xl border border-white/[0.07] bg-[#0A0C12]/60 p-4 space-y-2.5">
+            <div className="rounded-2xl border border-white/[0.07] bg-white/[0.04] p-4 space-y-2.5">
               <div className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
                 Dicas rápidas
               </div>

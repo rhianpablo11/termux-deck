@@ -1,17 +1,65 @@
+<div align="center">
+
 # Termux Deck
 
-[![Version](https://img.shields.io/badge/Release-v1.6.0-10B981)](https://github.com)
-![Platform](https://img.shields.io/badge/Android-8%2B-3DDC84?logo=android&logoColor=white)
-![Termux](https://img.shields.io/badge/Termux-F--Droid-000000)
-![Backend](https://img.shields.io/badge/FastAPI-Python%203.10%2B-009688?logo=fastapi&logoColor=white)
-![Frontend](https://img.shields.io/badge/React%20%2B%20TypeScript-Vite-61DAFB?logo=react&logoColor=black)
-![Security](https://img.shields.io/badge/Vault-AES--256--GCM-F59E0B)
-![AI Upscaler](https://img.shields.io/badge/IA%20Multimodelo-NCNN%20Vulkan-8B5CF6)
-![PC Worker](https://img.shields.io/badge/PC%20Worker-Zero--Rastro-0EA5E9)
+**Transforme qualquer smartphone ou tablet Android com Termux em um servidor pessoal completo — com estética Apple Liquid Glass.**
 
-Transforme qualquer smartphone ou tablet **Android com Termux** em um **servidor doméstico completo, rápido e privado** — com painel estilo **Portainer**, player de vídeo próprio, Cofre criptografado, upscaling por IA multimodelo, gerenciador de armazenamento e acesso seguro via **LAN** ou **Tailscale**.
+[![Version](https://img.shields.io/badge/Release-v1.6.0-0A84FF?style=for-the-badge)](docs/index.html)
+[![Platform](https://img.shields.io/badge/Android-8%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://f-droid.org/packages/com.termux/)
+[![Backend](https://img.shields.io/badge/FastAPI-Python%203.10%2B-009688?style=for-the-badge&logo=fastapi&logoColor=white)](backend/)
+[![Frontend](https://img.shields.io/badge/React%20%2B%20TS-Liquid%20Glass-61DAFB?style=for-the-badge&logo=react&logoColor=black)](frontend/)
+[![Security](https://img.shields.io/badge/Vault-AES--256--GCM-F59E0B?style=for-the-badge)](#segurança--privacidade)
+[![AI Upscaler](https://img.shields.io/badge/IA-NCNN%20Vulkan-8B5CF6?style=for-the-badge)](#upscaling-por-ia-multimodelo--worker-pc)
 
-Leve (~50–60 MB de RAM em repouso), resiliente (auto-recuperação via `runsv`), com tema **Claro / Escuro / Sistema**, **6 cores de destaque**, **controle multi-usuário** e instalador automático de 1 comando.
+**[✨ Ver Landing Page Interativa](docs/index.html)** · **[🚀 Instalação Rápida](#instalação-rápida-no-termux)** · **[🥽 Player VR & IA](#upscaling-por-ia-multimodelo--worker-pc)** · **[🔒 Segurança](#segurança--privacidade)** · **[🖥️ Worker PC](worker/README.md)**
+
+> *Dica para GitHub Pages: ative em **Settings → Pages → Branch: `main` → `/docs`** para publicar a landing page interativa automaticamente.*
+
+<br/>
+
+<img src="docs/screenshots/landing-hero.png" alt="Termux Deck — Landing Page Apple Liquid Glass" width="100%" />
+
+</div>
+
+<br/>
+
+Painel pessoal estilo **Portainer** com design **Apple Liquid Glass**, player de vídeo próprio com **VR 180°/360°**, **Cofre criptografado AES-256-GCM**, **upscaling por IA multimodelo**, gerenciador de armazenamento e acesso seguro via **LAN** ou **Tailscale**.
+
+Leve (~50–60 MB de RAM em repouso), resiliente (auto-recuperação via `runsv`), com tema **Sistema / Claro / Escuro**, **8 cores de destaque**, **4 estilos de superfície** (*Liquid Glass*, *Clássico*, *OLED Puro* e *Minimalista*), **cantos e animações personalizáveis**, **controle multi-usuário** e instalador automático de 1 comando.
+
+---
+
+## Preview Visual
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/dashboard-dark.png" alt="Dashboard — Modo Escuro Liquid Glass" /><br/>
+      <sub><b>Dashboard · Dark Liquid Glass</b> (Azul Apple)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/dashboard-light.png" alt="Dashboard — Modo Claro Liquid Glass" /><br/>
+      <sub><b>Dashboard · Light Liquid Glass</b> (Azul Apple)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/files-grid.png" alt="Explorador de Arquivos em Grade" /><br/>
+      <sub><b>Arquivos em Grade</b> (Esmeralda · duração, filtros e ações em lote)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/system-themes.png" alt="Sistema e Personalização Liquid Glass" /><br/>
+      <sub><b>Aparência & Temas</b> (Índigo · 8 cores, 4 superfícies, cantos e animações)</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/screenshots/mobile-dashboard.png" alt="Termux Deck — Layout Mobile Responsivo (390px)" width="280" /><br/>
+  <sub><b>100% Responsivo no Celular</b> (layout mobile 390px com safe-areas e alvos de toque otimizados)</sub>
+</p>
+
+> *Todas as capturas acima usam dados fictícios de demonstração (zero dados pessoais).*
 
 ---
 
@@ -40,7 +88,7 @@ Leve (~50–60 MB de RAM em repouso), resiliente (auto-recuperação via `runsv`
 | **Ferramentas (WASM)** | Servidor estático leve (`serve-webapp.py` com COOP/COEP) para apps client-side como **VERT**, **BentoPDF** e **Squoosh**. |
 | **Terminal** | Shell interativo PTY via WebSocket (`xterm.js`) com barra de teclas rápidas para uso no celular. |
 | **Logs** | Streaming em tempo real via SSE dos logs individuais e rotacionados de cada serviço. |
-| **Sistema** | Versão do painel, hardware/rede, **Aparência (Sistema / Claro / Escuro + 6 cores de destaque)**, **Tour Guiado & Manual**, **Teste de Velocidade da Rede**, **Minha Conta** e **Configurações Avançadas em acordeão** (`advanced_settings`): **Cache & Pré-geração**, **Prévias, Grade & Privacidade** (colunas Celular/PC e modo oculto do Cofre trancado), **Upscaling Automático & Workers PC**, **Servidor FTP (`pyftpdlib`)** e gestão multi-usuário. |
+| **Sistema** | Versão do painel, hardware/rede, **Aparência Apple-first (Sistema / Claro / Escuro, 8 cores de destaque, 4 superfícies: Liquid Glass / Clássico / OLED Puro / Minimalista, 3 raios de canto e animações Fluidas/Reduzidas)**, **Tour Guiado & Manual**, **Teste de Velocidade da Rede**, **Minha Conta** e **Configurações Avançadas em acordeão** (`advanced_settings`): **Cache & Pré-geração**, **Prévias, Grade & Privacidade** (colunas Celular/PC e modo oculto do Cofre trancado), **Upscaling Automático & Workers PC**, **Servidor FTP (`pyftpdlib`)** e gestão multi-usuário. |
 
 ---
 
@@ -251,6 +299,9 @@ O `deploy.sh` compila `frontend/dist`, sincroniza via `rsync`, garante pacotes n
 │   ├── deck-worker              # CLI POSIX (setup/configure/start/stop/toggle/status/logs/test)
 │   ├── deck-worker.ps1          # CLI PowerShell para Windows
 │   └── README.md                # Guia detalhado do Worker
+├── docs/
+│   ├── index.html               # Landing page interativa (pronta para GitHub Pages)
+│   └── screenshots/             # Capturas sanitizadas usadas no README
 ├── scripts/
 │   └── install-ai-upscaler.sh   # Módulo opcional de IA Neural (NCNN/Vulkan)
 ├── deploy.sh                    # Build local + rsync/SSH + runsv

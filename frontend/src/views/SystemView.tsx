@@ -43,8 +43,20 @@ import { formatBytes } from '../lib/format';
 import { saveGridPrefs } from '../lib/gridPrefs';
 import type { GridColsDesktop, GridColsMobile } from '../lib/gridPrefs';
 import { applyMediaPlaybackSettings, clearAllPreviewCache } from '../components/VideoHoverThumb';
-import { ACCENT_THEMES } from '../lib/theme';
-import type { AccentTheme, ResolvedTheme, ThemePreference } from '../lib/theme';
+import {
+  ACCENT_THEMES,
+  MOTION_STYLES,
+  RADIUS_STYLES,
+  SURFACE_STYLES,
+} from '../lib/theme';
+import type {
+  AccentTheme,
+  MotionStyle,
+  RadiusStyle,
+  ResolvedTheme,
+  SurfaceStyle,
+  ThemePreference,
+} from '../lib/theme';
 import type {
   AuthStatus,
   CachePrewarmStatus,
@@ -78,6 +90,13 @@ interface Props {
   onThemeChange?: (pref: ThemePreference) => void;
   accent?: AccentTheme;
   onAccentChange?: (accent: AccentTheme) => void;
+  surface?: SurfaceStyle;
+  onSurfaceChange?: (surface: SurfaceStyle) => void;
+  radius?: RadiusStyle;
+  onRadiusChange?: (radius: RadiusStyle) => void;
+  motion?: MotionStyle;
+  onMotionChange?: (motion: MotionStyle) => void;
+  onResetAppearance?: () => void;
   appVersion?: string;
   onOpenGuide?: (mode: 'tour' | 'manual') => void;
 }
@@ -155,6 +174,13 @@ export function SystemView({
   onThemeChange,
   accent = 'emerald',
   onAccentChange,
+  surface = 'liquid',
+  onSurfaceChange,
+  radius = 'apple',
+  onRadiusChange,
+  motion = 'fluid',
+  onMotionChange,
+  onResetAppearance,
   appVersion,
   onOpenGuide,
 }: Props) {
@@ -1119,7 +1145,7 @@ export function SystemView({
                       key={item.id}
                       type="button"
                       onClick={() => onAccentChange(item.id)}
-                      className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                      className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition active:scale-[0.97] ${
                         active
                           ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
                           : 'border-white/[0.08] bg-white/[0.04] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100'
@@ -1129,13 +1155,116 @@ export function SystemView({
                         className="flex h-4 w-4 items-center justify-center rounded-full ring-1 ring-white/20"
                         style={{ backgroundColor: item.swatch }}
                       >
-                        {active && <Check className="h-2.5 w-2.5 text-zinc-950" strokeWidth={3} />}
+                        {active && (
+                          <Check
+                            className={`h-2.5 w-2.5 ${
+                              item.id === 'apple' || item.id === 'indigo' || item.id === 'violet' || item.id === 'rose'
+                                ? 'text-white'
+                                : 'text-zinc-950'
+                            }`}
+                            strokeWidth={3}
+                          />
+                        )}
                       </span>
                       <span>{item.label}</span>
                     </button>
                   );
                 })}
               </div>
+            </div>
+          )}
+
+          {/* Estilo de Superfície (Apple Liquid Glass / Clássico / OLED / Minimalista) */}
+          {onSurfaceChange && (
+            <div className="pt-4 border-t border-white/[0.06] space-y-2.5">
+              <div>
+                <h4 className="text-xs font-medium text-zinc-200">Estilo de Superfície</h4>
+                <p className="text-[11px] text-zinc-500">
+                  Alterne entre vidro translúcido estilo Apple, fosco clássico, preto OLED ou sólido ultraleve.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+                {SURFACE_STYLES.map((st) => {
+                  const active = surface === st.id;
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => onSurfaceChange(st.id)}
+                      className={`rounded-xl border p-2.5 text-left transition active:scale-[0.98] ${
+                        active
+                          ? 'border-emerald-500/45 bg-emerald-500/12 text-zinc-100'
+                          : 'border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:bg-white/[0.07]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-semibold">{st.label}</span>
+                        {active && <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" />}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-zinc-400 leading-snug">{st.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Raio dos cantos & Movimento */}
+          {(onRadiusChange || onMotionChange || onResetAppearance) && (
+            <div className="pt-4 border-t border-white/[0.06] flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+              <div className="flex flex-wrap gap-4">
+                {onRadiusChange && (
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-medium text-zinc-200">Cantos dos cards</div>
+                    <div className="inline-flex rounded-xl border border-white/[0.08] bg-white/[0.04] p-0.5">
+                      {RADIUS_STYLES.map((r) => (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() => onRadiusChange(r.id)}
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                            radius === r.id
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                              : 'text-zinc-400 border border-transparent hover:text-zinc-100'
+                          }`}
+                        >
+                          {r.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {onMotionChange && (
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-medium text-zinc-200">Animações</div>
+                    <div className="inline-flex rounded-xl border border-white/[0.08] bg-white/[0.04] p-0.5">
+                      {MOTION_STYLES.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => onMotionChange(m.id)}
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                            motion === m.id
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                              : 'text-zinc-400 border border-transparent hover:text-zinc-100'
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+              {onResetAppearance && (
+                <button
+                  type="button"
+                  onClick={onResetAppearance}
+                  className="btn-secondary py-1.5 px-3 text-xs self-start sm:self-auto"
+                >
+                  Restaurar padrão
+                </button>
+              )}
             </div>
           )}
         </div>

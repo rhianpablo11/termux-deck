@@ -40,6 +40,7 @@ vault/
 *.jpg
 *.jpeg
 *.png
+!docs/screenshots/*.png
 *.webp
 *.bin
 *.param
