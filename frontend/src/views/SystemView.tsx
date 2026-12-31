@@ -27,6 +27,7 @@ import {
   RefreshCw,
   Save,
   Scissors,
+  Search,
   Server,
   Shield,
   SlidersHorizontal,
@@ -40,7 +41,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import { clearDeviceCache, getClientCacheStats } from '../lib/clientCache';
 import { formatBytes } from '../lib/format';
 import { saveGridPrefs } from '../lib/gridPrefs';
@@ -296,34 +297,120 @@ export function SystemView({
   // Análise visual & cortes (duplicados) em segundo plano
   const [dupBgSource, setDupBgSource] = useState<'server' | 'vault'>('server');
   const [dupBgPath, setDupBgPath] = useState('~/Downloads');
+  const [dupBgSuggestions, setDupBgSuggestions] = useState<string[]>([]);
+  const [dupBgFocus, setDupBgFocus] = useState(false);
+  const [dupBgBrowseOpen, setDupBgBrowseOpen] = useState(false);
+  const [dupBgBrowsePath, setDupBgBrowsePath] = useState('');
+  const [dupBgBrowseParent, setDupBgBrowseParent] = useState<string | null>(null);
+  const [dupBgBrowseDirs, setDupBgBrowseDirs] = useState<{ name: string; path: string }[]>([]);
+  const [dupBgBrowseLoading, setDupBgBrowseLoading] = useState(false);
+  const [dupBgVaultUnlocked, setDupBgVaultUnlocked] = useState<boolean | null>(null);
+  const [dupBgVaultDirs, setDupBgVaultDirs] = useState<string[]>([]);
+  const [dupBgVaultFilter, setDupBgVaultFilter] = useState('');
   const [dupBgVaultPath, setDupBgVaultPath] = useState('');
   const [dupBgRecursive, setDupBgRecursive] = useState(true);
   const [dupBgStatus, setDupBgStatus] = useState<DupBgScanStatus | null>(null);
   const [dupBgStarting, setDupBgStarting] = useState(false);
   const [dupBgMsg, setDupBgMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  const resetDupBgVaultLocked = useCallback(() => {
+    setDupBgVaultUnlocked(false);
+    setDupBgVaultDirs([]);
+    setDupBgVaultPath('');
+    setDupBgVaultFilter('');
+    setDupBgStatus(null);
+  }, []);
+
+  const loadDupBgBrowseDir = useCallback(async (dirPath?: string) => {
+    setDupBgBrowseLoading(true);
+    try {
+      const res = await api.listFiles(dirPath || undefined);
+      setDupBgBrowsePath(res.path);
+      setDupBgBrowseParent(res.parent);
+      setDupBgBrowseDirs(
+        res.entries.filter((e) => e.is_dir).map((e) => ({ name: e.name, path: e.path }))
+      );
+      setDupBgPath(res.path);
+    } catch {
+      // ignore
+    } finally {
+      setDupBgBrowseLoading(false);
+    }
+  }, []);
+
   const loadDupBgStatus = useCallback(async (src: 'server' | 'vault' = dupBgSource) => {
     if (!canAdvanced) return;
     try {
       const st = src === 'vault' ? await api.vaultGetDupBgScan() : await api.getDupBgScan();
       setDupBgStatus(st);
-    } catch {
-      if (src === 'vault') setDupBgStatus(null);
+    } catch (e) {
+      if (src === 'vault') {
+        if (e instanceof ApiError && e.status === 423) {
+          resetDupBgVaultLocked();
+        } else {
+          setDupBgStatus(null);
+        }
+      }
     }
-  }, [canAdvanced, dupBgSource]);
+  }, [canAdvanced, dupBgSource, resetDupBgVaultLocked]);
+
+  const checkDupBgVault = useCallback(async () => {
+    if (!canAdvanced || !canVaultPerm) return;
+    setDupBgVaultUnlocked(null);
+    setDupBgMsg(null);
+    try {
+      const vs = await api.vaultStatus();
+      if (!vs.unlocked) {
+        resetDupBgVaultLocked();
+        return;
+      }
+      setDupBgVaultUnlocked(true);
+      const [dirs, st] = await Promise.all([
+        api.vaultOpenDirs().catch(() => ['']),
+        api.vaultGetDupBgScan().catch(() => null),
+      ]);
+      setDupBgVaultDirs(dirs.length > 0 ? dirs : ['']);
+      setDupBgStatus(st);
+    } catch {
+      resetDupBgVaultLocked();
+    }
+  }, [canAdvanced, canVaultPerm, resetDupBgVaultLocked]);
 
   useEffect(() => {
     if (!canAdvanced || openAdvSection !== 'duplicates') return;
-    loadDupBgStatus(dupBgSource);
-  }, [canAdvanced, openAdvSection, dupBgSource, loadDupBgStatus]);
+    if (dupBgSource === 'vault') {
+      checkDupBgVault();
+    } else {
+      loadDupBgStatus('server');
+    }
+  }, [canAdvanced, openAdvSection, dupBgSource, checkDupBgVault, loadDupBgStatus]);
+
+  useEffect(() => {
+    if (!canAdvanced || openAdvSection !== 'duplicates' || dupBgSource !== 'server') {
+      setDupBgSuggestions([]);
+      return;
+    }
+    const t = setTimeout(() => {
+      api
+        .suggestDirs(dupBgPath, 8)
+        .then(setDupBgSuggestions)
+        .catch(() => setDupBgSuggestions([]));
+    }, 220);
+    return () => clearTimeout(t);
+  }, [canAdvanced, openAdvSection, dupBgSource, dupBgPath]);
 
   useEffect(() => {
     if (!canAdvanced || dupBgStatus?.status !== 'running') return;
+    if (dupBgSource === 'vault' && dupBgVaultUnlocked !== true) return;
     const id = window.setInterval(() => loadDupBgStatus(dupBgSource), 1500);
     return () => window.clearInterval(id);
-  }, [canAdvanced, dupBgStatus?.status, dupBgSource, loadDupBgStatus]);
+  }, [canAdvanced, dupBgStatus?.status, dupBgSource, dupBgVaultUnlocked, loadDupBgStatus]);
 
   const handleStartDupBg = async () => {
+    if (dupBgSource === 'vault' && dupBgVaultUnlocked !== true) {
+      setDupBgMsg({ type: 'err', text: 'Destranque o Cofre antes de iniciar a varredura.' });
+      return;
+    }
     setDupBgStarting(true);
     setDupBgMsg(null);
     try {
@@ -340,10 +427,15 @@ export function SystemView({
       setDupBgStatus(st);
       setDupBgMsg({ type: 'ok', text: 'Varredura visual iniciada em segundo plano!' });
     } catch (e) {
-      setDupBgMsg({
-        type: 'err',
-        text: e instanceof Error ? e.message : 'Erro ao iniciar varredura visual.',
-      });
+      if (dupBgSource === 'vault' && e instanceof ApiError && e.status === 423) {
+        resetDupBgVaultLocked();
+        setDupBgMsg({ type: 'err', text: 'O Cofre foi trancado. Destranque-o para continuar.' });
+      } else {
+        setDupBgMsg({
+          type: 'err',
+          text: e instanceof Error ? e.message : 'Erro ao iniciar varredura visual.',
+        });
+      }
     } finally {
       setDupBgStarting(false);
     }
@@ -355,6 +447,9 @@ export function SystemView({
         dupBgSource === 'vault' ? await api.vaultCancelDupBgScan() : await api.cancelDupBgScan();
       setDupBgStatus(st);
     } catch (e) {
+      if (dupBgSource === 'vault' && e instanceof ApiError && e.status === 423) {
+        resetDupBgVaultLocked();
+      }
       setDupBgMsg({
         type: 'err',
         text: e instanceof Error ? e.message : 'Erro ao cancelar varredura.',
@@ -2740,21 +2835,225 @@ export function SystemView({
                 </div>
 
                 {dupBgSource === 'server' ? (
-                  <input
-                    className="input-dark font-mono text-xs"
-                    value={dupBgPath}
-                    onChange={(e) => setDupBgPath(e.target.value)}
-                    disabled={dupBgStatus?.status === 'running'}
-                    placeholder="~/Downloads"
-                  />
+                  <div className="space-y-2.5">
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <div className="relative flex-1">
+                        <input
+                          type="text"
+                          value={dupBgPath}
+                          onFocus={() => setDupBgFocus(true)}
+                          onBlur={() => setTimeout(() => setDupBgFocus(false), 180)}
+                          onChange={(e) => setDupBgPath(e.target.value)}
+                          disabled={dupBgStatus?.status === 'running'}
+                          placeholder="~/Downloads"
+                          className="input-glass w-full font-mono text-xs"
+                        />
+                        {dupBgFocus &&
+                          dupBgSuggestions.length > 0 &&
+                          dupBgStatus?.status !== 'running' && (
+                            <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-48 overflow-y-auto rounded-xl border border-white/[0.12] bg-[#0F1219] p-1 shadow-2xl">
+                              {dupBgSuggestions.map((s) => (
+                                <button
+                                  key={s}
+                                  type="button"
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    setDupBgPath(s);
+                                    setDupBgFocus(false);
+                                  }}
+                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-[11px] text-zinc-200 hover:bg-emerald-500/15 hover:text-emerald-200"
+                                >
+                                  <FolderOpen className="h-3 w-3 shrink-0 text-emerald-400" />
+                                  <span className="truncate">{s}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={dupBgStatus?.status === 'running'}
+                        onClick={() => {
+                          const next = !dupBgBrowseOpen;
+                          setDupBgBrowseOpen(next);
+                          if (next) loadDupBgBrowseDir(dupBgPath.trim() || undefined);
+                        }}
+                        className="btn-secondary inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs shrink-0 disabled:opacity-50"
+                      >
+                        <FolderOpen className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>{dupBgBrowseOpen ? 'Fechar explorador' : 'Explorar pastas'}</span>
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {(prewarmBookmarks.length > 0
+                        ? prewarmBookmarks.map((b) => ({ label: b.label, path: b.path }))
+                        : [
+                            { label: 'Mídia', path: '~/Downloads/media' },
+                            { label: 'Downloads', path: '~/Downloads' },
+                          ]
+                      ).map((bm) => (
+                        <button
+                          key={bm.path}
+                          type="button"
+                          disabled={dupBgStatus?.status === 'running'}
+                          onClick={() => {
+                            setDupBgPath(bm.path);
+                            if (dupBgBrowseOpen) loadDupBgBrowseDir(bm.path);
+                          }}
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] transition disabled:opacity-50 ${
+                            dupBgPath === bm.path
+                              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                              : 'border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:bg-white/[0.08]'
+                          }`}
+                        >
+                          {bm.label}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        disabled={dupBgStatus?.status === 'running'}
+                        onClick={() => {
+                          setDupBgPath('/storage/emulated/0/DCIM/Camera');
+                          if (dupBgBrowseOpen) loadDupBgBrowseDir('/storage/emulated/0/DCIM/Camera');
+                        }}
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] transition disabled:opacity-50 ${
+                          dupBgPath === '/storage/emulated/0/DCIM/Camera'
+                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                            : 'border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:bg-white/[0.08]'
+                        }`}
+                      >
+                        Câmera
+                      </button>
+                    </div>
+
+                    {dupBgBrowseOpen && (
+                      <div className="rounded-xl border border-white/[0.08] bg-[#0A0C12]/80 p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="truncate font-mono text-zinc-300" title={dupBgBrowsePath}>
+                            {dupBgBrowsePath || 'Carregando...'}
+                          </span>
+                          {dupBgBrowseParent && (
+                            <button
+                              type="button"
+                              onClick={() => loadDupBgBrowseDir(dupBgBrowseParent)}
+                              className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-white/[0.1] shrink-0"
+                            >
+                              <CornerLeftUp className="h-3 w-3" /> Subir
+                            </button>
+                          )}
+                        </div>
+                        {dupBgBrowseLoading ? (
+                          <div className="flex items-center gap-2 py-3 text-xs text-zinc-400">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                            Listando pastas...
+                          </div>
+                        ) : dupBgBrowseDirs.length === 0 ? (
+                          <div className="py-2 text-[11px] text-zinc-500">
+                            Nenhuma subpasta aqui — clique em <strong>Iniciar análise</strong> para usar este caminho.
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-48 overflow-y-auto">
+                            {dupBgBrowseDirs.map((d) => (
+                              <button
+                                key={d.path}
+                                type="button"
+                                onClick={() => loadDupBgBrowseDir(d.path)}
+                                className="flex items-center justify-between gap-1.5 rounded-lg border border-white/[0.06] bg-white/[0.03] px-2.5 py-1.5 text-left text-xs text-zinc-200 hover:border-emerald-500/35 hover:bg-emerald-500/10"
+                              >
+                                <span className="flex items-center gap-1.5 min-w-0">
+                                  <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                                  <span className="truncate">{d.name}</span>
+                                </span>
+                                <ChevronRight className="h-3 w-3 shrink-0 text-zinc-500" />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : dupBgVaultUnlocked === null ? (
+                  <div className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-2.5 text-xs text-zinc-400">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+                    <span>Verificando status do Cofre...</span>
+                  </div>
+                ) : dupBgVaultUnlocked === false ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Lock className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                      <span>
+                        Destranque o Cofre na aba <strong>Cofre</strong> para escolher pastas dele e iniciar a varredura visual.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={checkDupBgVault}
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-500/25 shrink-0"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      Atualizar status
+                    </button>
+                  </div>
                 ) : (
-                  <input
-                    className="input-dark font-mono text-xs"
-                    value={dupBgVaultPath}
-                    onChange={(e) => setDupBgVaultPath(e.target.value)}
-                    disabled={dupBgStatus?.status === 'running'}
-                    placeholder="Raiz do Cofre (ou subpasta ex.: Videos)"
-                  />
+                  (() => {
+                    const q = dupBgVaultFilter.trim().toLowerCase();
+                    const filteredVaultDirs = dupBgVaultDirs.filter((d) => {
+                      if (!q) return true;
+                      const label = d ? `/${d}` : '/ (raiz do espaço isolado)';
+                      return label.toLowerCase().includes(q);
+                    });
+                    return (
+                      <div className="space-y-2">
+                        <div className="relative">
+                          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-zinc-500" />
+                          <input
+                            type="text"
+                            value={dupBgVaultFilter}
+                            onChange={(e) => setDupBgVaultFilter(e.target.value)}
+                            disabled={dupBgStatus?.status === 'running'}
+                            placeholder="Pesquisar pasta do Cofre..."
+                            className="input-glass w-full pl-9 text-xs"
+                          />
+                        </div>
+                        <select
+                          value={dupBgVaultPath}
+                          onChange={(e) => setDupBgVaultPath(e.target.value)}
+                          disabled={dupBgStatus?.status === 'running'}
+                          className="input-glass w-full font-mono text-xs"
+                        >
+                          {filteredVaultDirs.length === 0 ? (
+                            <option value={dupBgVaultPath}>Nenhuma pasta encontrada para &quot;{dupBgVaultFilter}&quot;</option>
+                          ) : (
+                            filteredVaultDirs.map((d) => (
+                              <option key={d || '__dup_vault_root__'} value={d}>
+                                {d ? `/${d}` : '/ (Raiz do Espaço Isolado)'}
+                              </option>
+                            ))
+                          )}
+                        </select>
+                        {filteredVaultDirs.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
+                            {filteredVaultDirs.map((d) => (
+                              <button
+                                key={d || '__dup_vault_pill__'}
+                                type="button"
+                                disabled={dupBgStatus?.status === 'running'}
+                                onClick={() => setDupBgVaultPath(d)}
+                                className={`rounded-lg border px-2.5 py-1 font-mono text-[10px] transition disabled:opacity-50 ${
+                                  dupBgVaultPath === d
+                                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                                    : 'border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:bg-white/[0.08]'
+                                }`}
+                              >
+                                {d ? `/${d}` : '/ (Raiz)'}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()
                 )}
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2762,13 +3061,17 @@ export function SystemView({
                     <input
                       type="checkbox"
                       checked={dupBgRecursive}
-                      disabled={dupBgStatus?.status === 'running'}
+                      disabled={
+                        dupBgStatus?.status === 'running' ||
+                        (dupBgSource === 'vault' && dupBgVaultUnlocked !== true)
+                      }
                       onChange={(e) => setDupBgRecursive(e.target.checked)}
                       className="accent-emerald-500"
                     />
                     Incluir subpastas
                   </label>
-                  {dupBgStatus?.status === 'running' ? (
+                  {dupBgStatus?.status === 'running' &&
+                  (dupBgSource === 'server' || dupBgVaultUnlocked === true) ? (
                     <button
                       type="button"
                       onClick={handleCancelDupBg}
@@ -2780,7 +3083,12 @@ export function SystemView({
                   ) : (
                     <button
                       type="button"
-                      disabled={dupBgStarting || mediaCfg.dup_bg_scan_enabled === false}
+                      disabled={
+                        dupBgStarting ||
+                        mediaCfg.dup_bg_scan_enabled === false ||
+                        (dupBgSource === 'vault' && dupBgVaultUnlocked !== true) ||
+                        (dupBgSource === 'server' && !dupBgPath.trim())
+                      }
                       onClick={handleStartDupBg}
                       className="btn-primary py-1.5 px-3 text-xs disabled:opacity-50"
                     >
@@ -2794,7 +3102,9 @@ export function SystemView({
                   )}
                 </div>
 
-                {dupBgStatus && dupBgStatus.status !== 'idle' && (
+                {dupBgStatus &&
+                  dupBgStatus.status !== 'idle' &&
+                  (dupBgSource === 'server' || dupBgVaultUnlocked === true) && (
                   <div className="rounded-lg border border-white/[0.08] bg-black/25 p-3 space-y-1.5 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-zinc-200 truncate max-w-[70%]">
