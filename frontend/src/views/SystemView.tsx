@@ -26,10 +26,12 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Scissors,
   Server,
   Shield,
   SlidersHorizontal,
   Smartphone,
+  Sparkles,
   Square,
   Sun,
   Terminal,
@@ -69,6 +71,7 @@ import type {
 import type {
   AuthStatus,
   CachePrewarmStatus,
+  DupBgScanStatus,
   FileBookmark,
   FtpConfig,
   MediaCacheStats,
@@ -204,9 +207,9 @@ export function SystemView({
   const canVaultPerm = isAdmin || Boolean(auth.permissions?.vault);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [openAdvSection, setOpenAdvSection] = useState<
-    null | 'cache' | 'media' | 'upscaler' | 'ftp' | 'users'
+    null | 'cache' | 'media' | 'duplicates' | 'upscaler' | 'ftp' | 'users'
   >(null);
-  const toggleAdvSection = (sec: 'cache' | 'media' | 'upscaler' | 'ftp' | 'users') => {
+  const toggleAdvSection = (sec: 'cache' | 'media' | 'duplicates' | 'upscaler' | 'ftp' | 'users') => {
     setOpenAdvSection((prev) => (prev === sec ? null : sec));
   };
   const [copiedIp, setCopiedIp] = useState<string | null>(null);
@@ -289,6 +292,75 @@ export function SystemView({
   const [vaultDirs, setVaultDirs] = useState<string[]>(['']);
   const [prewarmStatus, setPrewarmStatus] = useState<CachePrewarmStatus | null>(null);
   const [prewarmStarting, setPrewarmStarting] = useState(false);
+
+  // Análise visual & cortes (duplicados) em segundo plano
+  const [dupBgSource, setDupBgSource] = useState<'server' | 'vault'>('server');
+  const [dupBgPath, setDupBgPath] = useState('~/Downloads');
+  const [dupBgVaultPath, setDupBgVaultPath] = useState('');
+  const [dupBgRecursive, setDupBgRecursive] = useState(true);
+  const [dupBgStatus, setDupBgStatus] = useState<DupBgScanStatus | null>(null);
+  const [dupBgStarting, setDupBgStarting] = useState(false);
+  const [dupBgMsg, setDupBgMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const loadDupBgStatus = useCallback(async (src: 'server' | 'vault' = dupBgSource) => {
+    if (!canAdvanced) return;
+    try {
+      const st = src === 'vault' ? await api.vaultGetDupBgScan() : await api.getDupBgScan();
+      setDupBgStatus(st);
+    } catch {
+      if (src === 'vault') setDupBgStatus(null);
+    }
+  }, [canAdvanced, dupBgSource]);
+
+  useEffect(() => {
+    if (!canAdvanced || openAdvSection !== 'duplicates') return;
+    loadDupBgStatus(dupBgSource);
+  }, [canAdvanced, openAdvSection, dupBgSource, loadDupBgStatus]);
+
+  useEffect(() => {
+    if (!canAdvanced || dupBgStatus?.status !== 'running') return;
+    const id = window.setInterval(() => loadDupBgStatus(dupBgSource), 1500);
+    return () => window.clearInterval(id);
+  }, [canAdvanced, dupBgStatus?.status, dupBgSource, loadDupBgStatus]);
+
+  const handleStartDupBg = async () => {
+    setDupBgStarting(true);
+    setDupBgMsg(null);
+    try {
+      const st =
+        dupBgSource === 'vault'
+          ? await api.vaultStartDupBgScan({
+              vault_subpath: dupBgVaultPath || undefined,
+              recursive: dupBgRecursive,
+            })
+          : await api.startDupBgScan({
+              path: dupBgPath.trim() || undefined,
+              recursive: dupBgRecursive,
+            });
+      setDupBgStatus(st);
+      setDupBgMsg({ type: 'ok', text: 'Varredura visual iniciada em segundo plano!' });
+    } catch (e) {
+      setDupBgMsg({
+        type: 'err',
+        text: e instanceof Error ? e.message : 'Erro ao iniciar varredura visual.',
+      });
+    } finally {
+      setDupBgStarting(false);
+    }
+  };
+
+  const handleCancelDupBg = async () => {
+    try {
+      const st =
+        dupBgSource === 'vault' ? await api.vaultCancelDupBgScan() : await api.cancelDupBgScan();
+      setDupBgStatus(st);
+    } catch (e) {
+      setDupBgMsg({
+        type: 'err',
+        text: e instanceof Error ? e.message : 'Erro ao cancelar varredura.',
+      });
+    }
+  };
 
   // Upscaling automático em segundo plano (HD → Full HD / 4K)
   const [upscaleStatus, setUpscaleStatus] = useState<UpscaleStatus | null>(null);
@@ -2510,6 +2582,268 @@ export function SystemView({
             </button>
           </div>
         </form>
+          )}
+        </div>
+      )}
+
+      {/* Accordion 2B: Análise Visual & Cortes (Duplicados) */}
+      {canAdvanced && mediaCfg && (
+        <div className="glass-card overflow-hidden">
+          <button
+            type="button"
+            onClick={() => toggleAdvSection('duplicates')}
+            className="flex w-full items-center justify-between gap-3 p-4 sm:p-5 text-left transition hover:bg-white/[0.03]"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 border border-amber-500/25">
+                <Scissors className="h-4 w-4 text-amber-300" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-zinc-100">
+                  Análise Visual &amp; Cortes (Duplicados)
+                </h3>
+                <p className="text-xs text-zinc-400 truncate">
+                  Assinatura 128-bit + cor, detecção de cortes de vídeo e varredura em 2º plano
+                </p>
+              </div>
+            </div>
+            <ChevronDown
+              className={`h-4 w-4 text-zinc-400 shrink-0 transition-transform ${
+                openAdvSection === 'duplicates' ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+          {openAdvSection === 'duplicates' && (
+            <div className="border-t border-white/[0.07] p-4 sm:p-6 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="flex items-start justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 p-3.5 cursor-pointer">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-medium text-zinc-200">
+                      Detectar cortes e trechos de vídeo
+                    </div>
+                    <p className="text-[11px] text-zinc-500">
+                      Identifica clipes curtos (ex.: 2 min) extraídos de vídeos maiores (ex.: 10 min) e alinha automaticamente no comparador.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={mediaCfg.dup_detect_clips !== false}
+                    onChange={(e) =>
+                      quickSaveMediaPatch(
+                        { dup_detect_clips: e.target.checked },
+                        e.target.checked
+                          ? 'Detecção de cortes ativada.'
+                          : 'Detecção de cortes desativada.'
+                      )
+                    }
+                    className="mt-1 h-4 w-4 accent-emerald-500 shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-start justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 p-3.5 cursor-pointer">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-medium text-zinc-200">
+                      Varredura visual em 2º plano
+                    </div>
+                    <p className="text-[11px] text-zinc-500">
+                      Permite analisar pastas grandes (inclusive do Cofre) sem travar a interface, mostrando progresso em tempo real.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={mediaCfg.dup_bg_scan_enabled !== false}
+                    onChange={(e) =>
+                      quickSaveMediaPatch(
+                        { dup_bg_scan_enabled: e.target.checked },
+                        e.target.checked
+                          ? 'Varredura em 2º plano habilitada.'
+                          : 'Varredura em 2º plano desabilitada.'
+                      )
+                    }
+                    className="mt-1 h-4 w-4 accent-emerald-500 shrink-0"
+                  />
+                </label>
+              </div>
+
+              <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 p-4 space-y-2.5">
+                <div>
+                  <div className="text-xs font-medium text-zinc-200">
+                    Precisão da comparação visual (128-bit H+V + cor)
+                  </div>
+                  <p className="text-[11px] text-zinc-500 mt-0.5">
+                    Define quão parecidos estrutura e cor precisam ser para agrupar fotos, vídeos ou cortes.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                  {(
+                    [
+                      { id: 'strict', label: 'Restrito (~92%)', desc: 'Quase zero falso positivo' },
+                      { id: 'balanced', label: 'Equilibrado (~86%)', desc: 'Recomendado p/ upscales e cortes' },
+                      { id: 'broad', label: 'Amplo (~80%)', desc: 'Captura recompressões fortes' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = (mediaCfg.dup_visual_sensitivity || 'balanced') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          quickSaveMediaPatch(
+                            { dup_visual_sensitivity: opt.id },
+                            `Precisão visual definida para: ${opt.label}`
+                          )
+                        }
+                        className={`rounded-xl border p-2.5 text-left transition ${
+                          active
+                            ? 'border-emerald-500/45 bg-emerald-500/12 text-zinc-100'
+                            : 'border-white/[0.07] bg-white/[0.02] text-zinc-400 hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <strong className="block text-xs">{opt.label}</strong>
+                        <span className="text-[10px] opacity-80">{opt.desc}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Start deep background visual scan from Advanced Settings */}
+              <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-medium text-zinc-200">
+                    <Sparkles className="h-3.5 w-3.5 text-sky-400" />
+                    Iniciar varredura visual profunda em 2º plano
+                  </div>
+                  {canVaultPerm && (
+                    <div className="inline-flex rounded-lg border border-white/[0.08] bg-white/[0.04] p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setDupBgSource('server')}
+                        className={`rounded-md px-2.5 py-0.5 font-medium transition ${
+                          dupBgSource === 'server' ? 'bg-sky-500/20 text-sky-200' : 'text-zinc-400'
+                        }`}
+                      >
+                        Servidor
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDupBgSource('vault')}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 font-medium transition ${
+                          dupBgSource === 'vault' ? 'bg-amber-500/20 text-amber-200' : 'text-zinc-400'
+                        }`}
+                      >
+                        <Lock className="h-3 w-3" />
+                        Cofre
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {dupBgSource === 'server' ? (
+                  <input
+                    className="input-dark font-mono text-xs"
+                    value={dupBgPath}
+                    onChange={(e) => setDupBgPath(e.target.value)}
+                    disabled={dupBgStatus?.status === 'running'}
+                    placeholder="~/Downloads"
+                  />
+                ) : (
+                  <input
+                    className="input-dark font-mono text-xs"
+                    value={dupBgVaultPath}
+                    onChange={(e) => setDupBgVaultPath(e.target.value)}
+                    disabled={dupBgStatus?.status === 'running'}
+                    placeholder="Raiz do Cofre (ou subpasta ex.: Videos)"
+                  />
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={dupBgRecursive}
+                      disabled={dupBgStatus?.status === 'running'}
+                      onChange={(e) => setDupBgRecursive(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    Incluir subpastas
+                  </label>
+                  {dupBgStatus?.status === 'running' ? (
+                    <button
+                      type="button"
+                      onClick={handleCancelDupBg}
+                      className="btn-danger py-1.5 px-3 text-xs"
+                    >
+                      <Square className="h-3 w-3 fill-current" />
+                      Cancelar
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={dupBgStarting || mediaCfg.dup_bg_scan_enabled === false}
+                      onClick={handleStartDupBg}
+                      className="btn-primary py-1.5 px-3 text-xs disabled:opacity-50"
+                    >
+                      {dupBgStarting ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Play className="h-3.5 w-3.5" />
+                      )}
+                      Iniciar análise
+                    </button>
+                  )}
+                </div>
+
+                {dupBgStatus && dupBgStatus.status !== 'idle' && (
+                  <div className="rounded-lg border border-white/[0.08] bg-black/25 p-3 space-y-1.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-zinc-200 truncate max-w-[70%]">
+                        {dupBgStatus.status === 'running'
+                          ? `${dupBgStatus.phase}${dupBgStatus.current_file ? ` · ${dupBgStatus.current_file}` : ''}`
+                          : dupBgStatus.status === 'completed'
+                          ? `Concluído: ${dupBgStatus.groups_found} grupo(s)${
+                              dupBgStatus.clip_groups_found > 0
+                                ? ` · ${dupBgStatus.clip_groups_found} corte(s)`
+                                : ''
+                            }`
+                          : `Status: ${dupBgStatus.status}`}
+                      </span>
+                      <span className="font-mono text-[11px] text-sky-300">
+                        {dupBgStatus.processed}/{dupBgStatus.total} ({dupBgStatus.percent}%)
+                        {dupBgStatus.status === 'running' && dupBgStatus.eta_seconds
+                          ? ` · ETA ${dupBgStatus.eta_seconds}s`
+                          : ''}
+                      </span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          dupBgStatus.status === 'completed'
+                            ? 'bg-emerald-400'
+                            : dupBgStatus.status === 'failed'
+                            ? 'bg-red-400'
+                            : 'bg-sky-400'
+                        }`}
+                        style={{ width: `${dupBgStatus.percent}%` }}
+                      />
+                    </div>
+                    {dupBgStatus.error && (
+                      <p className="text-[11px] text-red-300">{dupBgStatus.error}</p>
+                    )}
+                  </div>
+                )}
+
+                {dupBgMsg && (
+                  <p
+                    className={`text-xs ${
+                      dupBgMsg.type === 'ok' ? 'text-emerald-400' : 'text-red-400'
+                    }`}
+                  >
+                    {dupBgMsg.text}
+                  </p>
+                )}
+              </div>
+            </div>
           )}
         </div>
       )}

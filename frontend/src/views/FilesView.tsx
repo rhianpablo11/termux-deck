@@ -70,6 +70,7 @@ import { StorageManagerModal } from '../components/StorageManagerModal';
 import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
 import { VideoHoverThumb } from '../components/VideoHoverThumb';
 import type {
+  DupBgScanStatus,
   FileBookmark,
   FileEntry,
   FilesNavTarget,
@@ -237,6 +238,7 @@ export function FilesView({
   const [moveJobsData, setMoveJobsData] = useState<MoveJobsResponse | null>(null);
   const [moveJobsOpen, setMoveJobsOpen] = useState(false);
   const prevMoveActiveRef = useRef(0);
+  const [dupBgScan, setDupBgScan] = useState<DupBgScanStatus | null>(null);
   const [metadataTarget, setMetadataTarget] = useState<{ path: string; name: string } | null>(null);
   const [storageOpen, setStorageOpen] = useState(false);
   const [storageTab, setStorageTab] = useState<'storage' | 'duplicates'>('storage');
@@ -928,6 +930,25 @@ export function FilesView({
     const id = window.setInterval(loadMoveJobs, 1500);
     return () => window.clearInterval(id);
   }, [moveJobsData?.active_count, loadMoveJobs]);
+
+  const loadDupBgScan = useCallback(async () => {
+    try {
+      const st = await api.getDupBgScan();
+      setDupBgScan(st);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    loadDupBgScan();
+  }, [loadDupBgScan]);
+
+  useEffect(() => {
+    if (dupBgScan?.status !== 'running') return;
+    const id = window.setInterval(loadDupBgScan, 2000);
+    return () => window.clearInterval(id);
+  }, [dupBgScan?.status, loadDupBgScan]);
 
   const handleBatchMove = async (e: FormEvent) => {
     e.preventDefault();
@@ -1647,6 +1668,21 @@ export function FilesView({
             <HardDrive className="h-3.5 w-3.5" />
             <span className="hidden lg:inline">Espaço</span>
           </button>
+
+          {dupBgScan && dupBgScan.status === 'running' && (
+            <button
+              type="button"
+              onClick={() => {
+                setStorageTab('duplicates');
+                setStorageOpen(true);
+              }}
+              className="btn-secondary py-1.5 px-2.5 text-xs border-violet-500/45 bg-violet-500/15 text-violet-200"
+              title="Varredura visual de duplicados/cortes em andamento"
+            >
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <span className="font-mono text-[11px]">Visual {dupBgScan.percent}%</span>
+            </button>
+          )}
 
           {moveJobsData &&
             (moveJobsData.active_count > 0 ||

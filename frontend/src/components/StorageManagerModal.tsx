@@ -9,7 +9,9 @@ import {
   Image as ImageIcon,
   Loader2,
   Lock,
+  Play,
   RefreshCw,
+  Scissors,
   Sparkles,
   Trash2,
   X,
@@ -17,7 +19,22 @@ import {
 import { DuplicateCompareModal } from './DuplicateCompareModal';
 import { ApiError, api } from '../lib/api';
 import { formatBytes, formatVideoDuration } from '../lib/format';
-import type { DuplicateGroup, DuplicateItem, DuplicatesReport, StorageAnalysis } from '../lib/types';
+import type {
+  DupBgScanStatus,
+  DuplicateGroup,
+  DuplicateItem,
+  DuplicatesReport,
+  StorageAnalysis,
+} from '../lib/types';
+
+function fmtOffset(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  return `${m}:${String(r).padStart(2, '0')}`;
+}
 
 function formatDate(unixSec: number): string {
   try {
@@ -92,6 +109,10 @@ export function StorageManagerModal({
   } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [err, setErr] = useState('');
+  const [bgScan, setBgScan] = useState<DupBgScanStatus | null>(null);
+  const [bgStarting, setBgStarting] = useState(false);
+  const [bgEnabled, setBgEnabled] = useState(true);
+  const [prevBgRunning, setPrevBgRunning] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -127,6 +148,101 @@ export function StorageManagerModal({
     }
   }, [currentPath, onError]);
 
+  const applyDuplicatesReport = useCallback((res: DuplicatesReport) => {
+    setDups(res);
+    // Pre-select extra exact copies (keep visual similar & clip groups unchecked for safe user review)
+    const pubSel = new Set<string>();
+    for (const g of res.groups) {
+      for (const f of g.files) {
+        if (!f.suggested_keep) pubSel.add(f.path);
+      }
+    }
+    const vSel = new Set<string>();
+    for (const g of res.vault_groups) {
+      for (const f of g.files) {
+        if (!f.suggested_keep) vSel.add(f.path);
+      }
+    }
+    setSelectedDupPaths(pubSel);
+    setSelectedVaultDupPaths(vSel);
+  }, []);
+
+  const loadBgScan = useCallback(async () => {
+    const useVault = vaultOnly || scope === 'vault' || scope === 'vault_folder';
+    try {
+      const st = useVault ? await api.vaultGetDupBgScan() : await api.getDupBgScan();
+      setBgScan(st);
+      if (prevBgRunning && st.status === 'completed' && st.result) {
+        applyDuplicatesReport(st.result);
+        onNotify(
+          'ok',
+          `Varredura visual concluída: ${st.groups_found} grupo(s)${
+            st.clip_groups_found > 0 ? ` (${st.clip_groups_found} corte(s))` : ''
+          }.`
+        );
+      }
+      setPrevBgRunning(st.status === 'running');
+    } catch {
+      // ignore
+    }
+  }, [vaultOnly, scope, prevBgRunning, applyDuplicatesReport, onNotify]);
+
+  useEffect(() => {
+    if (!open || tab !== 'duplicates') return;
+    api
+      .getMediaSettings()
+      .then((c) => setBgEnabled(c.dup_bg_scan_enabled !== false))
+      .catch(() => {});
+    loadBgScan();
+  }, [open, tab, scope, loadBgScan]);
+
+  useEffect(() => {
+    if (!open || tab !== 'duplicates' || bgScan?.status !== 'running') return;
+    const id = window.setInterval(loadBgScan, 1500);
+    return () => window.clearInterval(id);
+  }, [open, tab, bgScan?.status, loadBgScan]);
+
+  const handleStartBgScan = async () => {
+    const isVaultScope = vaultOnly || scope === 'vault' || scope === 'vault_folder';
+    setBgStarting(true);
+    setErr('');
+    try {
+      const st = isVaultScope
+        ? await api.vaultStartDupBgScan({
+            vault_subpath:
+              scope === 'vault_folder' && vaultCurrentPath ? vaultCurrentPath : undefined,
+            recursive,
+            exclude_dirs: recursive ? Array.from(excludedDirs) : [],
+          })
+        : await api.startDupBgScan({
+            path: scope === 'folder' && currentPath ? currentPath : undefined,
+            recursive,
+            exclude_dirs: recursive ? Array.from(excludedDirs) : [],
+          });
+      setBgScan(st);
+      setPrevBgRunning(true);
+      onNotify('ok', 'Varredura visual profunda iniciada em segundo plano.');
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 423) {
+        onError?.(e);
+        return;
+      }
+      setErr(e instanceof Error ? e.message : 'Erro ao iniciar varredura em segundo plano.');
+    } finally {
+      setBgStarting(false);
+    }
+  };
+
+  const handleCancelBgScan = async () => {
+    const isVaultScope = vaultOnly || scope === 'vault' || scope === 'vault_folder';
+    try {
+      const st = isVaultScope ? await api.vaultCancelDupBgScan() : await api.cancelDupBgScan();
+      setBgScan(st);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Erro ao cancelar varredura.');
+    }
+  };
+
   const loadDuplicates = useCallback(
     async (
       activeScope: 'all' | 'folder' | 'vault' | 'vault_folder',
@@ -153,22 +269,7 @@ export function StorageManagerModal({
             forceRefresh,
           }
         );
-        setDups(res);
-        // Pre-select extra exact copies (keep visual similar groups unchecked for safe user review)
-        const pubSel = new Set<string>();
-        for (const g of res.groups) {
-          for (const f of g.files) {
-            if (!f.suggested_keep) pubSel.add(f.path);
-          }
-        }
-        const vSel = new Set<string>();
-        for (const g of res.vault_groups) {
-          for (const f of g.files) {
-            if (!f.suggested_keep) vSel.add(f.path);
-          }
-        }
-        setSelectedDupPaths(pubSel);
-        setSelectedVaultDupPaths(vSel);
+        applyDuplicatesReport(res);
       } catch (e) {
         if (e instanceof ApiError && e.status === 423) {
           onError?.(e);
@@ -179,7 +280,7 @@ export function StorageManagerModal({
         setDupsLoading(false);
       }
     },
-    [currentPath, vaultCurrentPath, onError, includeVisual, vaultOnly, recursive, excludedDirs]
+    [currentPath, vaultCurrentPath, onError, includeVisual, vaultOnly, recursive, excludedDirs, applyDuplicatesReport]
   );
 
   useEffect(() => {
@@ -289,51 +390,65 @@ export function StorageManagerModal({
 
   const renderGroup = (g: DuplicateGroup, isVault: boolean) => {
     const isVisual = g.match_type === 'visual';
+    const isClip = g.match_subtype === 'clip_match';
     const hasVisualMedia = g.files.some((f) => f.is_image || f.is_video);
     return (
       <div
         key={`${isVault ? 'v' : 'p'}:${g.hash}`}
         className={`rounded-xl border p-3 space-y-2.5 ${
-          isVault
+          isClip
+            ? 'border-amber-500/40 bg-amber-500/[0.06]'
+            : isVault
             ? 'border-amber-500/30 bg-amber-500/[0.05]'
             : isVisual
             ? 'border-violet-500/30 bg-violet-500/[0.05]'
             : 'border-white/[0.08] bg-white/[0.02]'
         }`}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-          <div className="flex flex-wrap items-center gap-1.5 font-medium text-zinc-200">
-            {isVault && <Lock className="h-3 w-3 text-amber-300" />}
-            {isVisual && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-violet-500/35 bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-violet-200">
-                <Sparkles className="h-2.5 w-2.5" />
-                {g.similarity_pct ?? 90}% similar
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-1.5 font-medium text-zinc-200">
+              {isVault && <Lock className="h-3 w-3 text-amber-300" />}
+              {isClip ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/18 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200">
+                  <Scissors className="h-2.5 w-2.5" />
+                  Corte / Trecho · {g.similarity_pct ?? 90}%
+                  {g.clip_offset_sec != null && ` · em ${fmtOffset(g.clip_offset_sec)}`}
+                </span>
+              ) : isVisual ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-violet-500/35 bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-violet-200">
+                  <Sparkles className="h-2.5 w-2.5" />
+                  {g.similarity_pct ?? 90}% similar
+                </span>
+              ) : null}
+              <span>
+                {g.count} {isClip ? 'arquivos relacionados' : isVisual ? 'parecidos' : 'cópias idênticas'}
               </span>
-            )}
-            <span>
-              {g.count} {isVisual ? 'parecidos' : 'cópias idênticas'}
-            </span>
-            {!isVisual && (
-              <span className="font-mono text-zinc-400">· {formatBytes(g.size)} cada</span>
-            )}
+              {!isVisual && (
+                <span className="font-mono text-zinc-400">· {formatBytes(g.size)} cada</span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              {hasVisualMedia && g.files.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCompareState({ group: g, isVault, leftIdx: 0, rightIdx: 1 })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-200 hover:bg-sky-500/25 transition"
+                >
+                  <Columns2 className="h-3 w-3" />
+                  Comparar
+                </button>
+              )}
+              <span className="rounded-full bg-red-500/15 border border-red-500/25 px-2 py-0.5 font-mono text-[10px] text-red-200">
+                -{formatBytes(g.wasted_bytes)}
+              </span>
+            </div>
           </div>
-          <div className="flex items-center gap-1.5">
-            {hasVisualMedia && g.files.length >= 2 && (
-              <button
-                type="button"
-                onClick={() =>
-                  setCompareState({ group: g, isVault, leftIdx: 0, rightIdx: 1 })
-                }
-                className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-200 hover:bg-sky-500/25 transition"
-              >
-                <Columns2 className="h-3 w-3" />
-                Comparar
-              </button>
-            )}
-            <span className="rounded-full bg-red-500/15 border border-red-500/25 px-2 py-0.5 font-mono text-[10px] text-red-200">
-              -{formatBytes(g.wasted_bytes)}
-            </span>
-          </div>
+          {isVisual && g.visual_detail && (
+            <div className="font-mono text-[10px] text-zinc-400">{g.visual_detail}</div>
+          )}
         </div>
         <div className="space-y-1.5">
           {g.files.map((f) => {
@@ -383,6 +498,12 @@ export function StorageManagerModal({
                       {f.suggested_keep && (
                         <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-300">
                           {isVisual ? f.quality_reason || 'Melhor qualidade' : 'Sugerido manter'}
+                        </span>
+                      )}
+                      {isClip && !f.suggested_keep && f.clip_offset_sec != null && (
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-amber-200">
+                          Trecho em {fmtOffset(f.clip_offset_sec)}
+                          {f.clip_coverage_pct != null ? ` (${f.clip_coverage_pct}%)` : ''}
                         </span>
                       )}
                     </div>
@@ -838,7 +959,85 @@ export function StorageManagerModal({
                       {recursive ? 'ON' : 'OFF'}
                     </span>
                   </button>
+                  {bgEnabled && (
+                    <button
+                      type="button"
+                      disabled={bgStarting || bgScan?.status === 'running'}
+                      onClick={handleStartBgScan}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50 transition"
+                      title="Análise visual profunda (incluindo cortes/trechos) em segundo plano sem travar a tela"
+                    >
+                      {bgStarting || bgScan?.status === 'running' ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Play className="h-3.5 w-3.5" />
+                      )}
+                      <span>Analisar em 2º plano</span>
+                    </button>
+                  )}
                 </div>
+
+                {/* Live background scan progress bar */}
+                {bgScan && bgScan.status === 'running' && (
+                  <div className="rounded-xl border border-sky-500/35 bg-sky-500/[0.08] p-3 space-y-1.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-sky-200 min-w-0">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                        <span className="truncate">
+                          {bgScan.phase || 'Analisando...'}
+                          {bgScan.current_file ? ` · ${bgScan.current_file}` : ''}
+                        </span>
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-mono text-[11px] text-sky-100">
+                          {bgScan.processed}/{bgScan.total} ({bgScan.percent}%)
+                          {bgScan.eta_seconds ? ` · ETA ${bgScan.eta_seconds}s` : ''}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleCancelBgScan}
+                          className="rounded-lg border border-red-500/35 bg-red-500/15 px-2 py-0.5 text-[10px] font-medium text-red-200 hover:bg-red-500/25"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                      <div
+                        className="h-full rounded-full bg-sky-400 transition-all duration-300"
+                        style={{ width: `${bgScan.percent}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {bgScan && bgScan.status === 'completed' && bgScan.result && bgScan.groups_found >= 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.07] px-3 py-2 text-xs">
+                    <span className="text-emerald-200">
+                      Varredura em 2º plano pronta ({bgScan.scope_label}):{' '}
+                      <strong>{bgScan.groups_found} grupo(s)</strong>
+                      {bgScan.clip_groups_found > 0 ? ` · ${bgScan.clip_groups_found} corte(s)` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (bgScan.result) {
+                          setIncludeVisual(true);
+                          applyDuplicatesReport(bgScan.result);
+                        }
+                      }}
+                      className="btn-secondary py-1 px-2.5 text-[11px]"
+                    >
+                      Carregar resultado
+                    </button>
+                  </div>
+                )}
+
+                {dups && (dups.visual_pending_videos || 0) > 0 && bgEnabled && bgScan?.status !== 'running' && (
+                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.06] px-3 py-2 text-[11px] text-amber-200">
+                    {dups.visual_pending_videos} vídeo(s) ficaram com assinatura leve para manter a resposta rápida. Clique em <strong>Analisar em 2º plano</strong> para fazer a varredura profunda completa (incluindo detecção de cortes).
+                  </div>
+                )}
 
                 {recursive && dups?.subfolders && dups.subfolders.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px]">

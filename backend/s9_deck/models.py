@@ -385,6 +385,19 @@ class MediaSettingsUpdate(BaseModel):
     grid_cols_mobile: Optional[str] = None
     grid_cols_desktop: Optional[str] = None
     move_case_insensitive_conflict: Optional[bool] = None
+    dup_detect_clips: Optional[bool] = None
+    dup_visual_sensitivity: Optional[str] = None
+    dup_bg_scan_enabled: Optional[bool] = None
+
+
+class DupBgScanStartRequest(BaseModel):
+    path: Optional[str] = Field(default=None, max_length=1000)
+    vault_subpath: Optional[str] = Field(default=None, max_length=1000)
+    recursive: bool = True
+    exclude_dirs: Optional[List[str]] = None
+    detect_clips: Optional[bool] = None
+    sensitivity: Optional[str] = None
+    force_refresh: bool = False
 
 
 class MoveJobStartRequest(BaseModel):

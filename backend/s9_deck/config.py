@@ -31,6 +31,9 @@ DEFAULT_MEDIA_SETTINGS: Dict[str, Any] = {
     "grid_cols_mobile": "auto",           # "auto" | "1" | "2" | "3" | "4"
     "grid_cols_desktop": "auto",          # "auto" | "3" | "4" | "5" | "6"
     "move_case_insensitive_conflict": False,
+    "dup_detect_clips": True,
+    "dup_visual_sensitivity": "balanced", # "strict" | "balanced" | "broad"
+    "dup_bg_scan_enabled": True,
 }
 
 _MEDIA_SETTINGS_LOCK = threading.Lock()
@@ -152,6 +155,13 @@ def normalize_media_settings(raw: Any) -> Dict[str, Any]:
             DEFAULT_MEDIA_SETTINGS["move_case_insensitive_conflict"],
         )
     )
+    dup_clips = bool(src.get("dup_detect_clips", DEFAULT_MEDIA_SETTINGS["dup_detect_clips"]))
+    dup_sens = str(
+        src.get("dup_visual_sensitivity", DEFAULT_MEDIA_SETTINGS["dup_visual_sensitivity"])
+    ).lower()
+    if dup_sens not in ("strict", "balanced", "broad"):
+        dup_sens = "balanced"
+    dup_bg = bool(src.get("dup_bg_scan_enabled", DEFAULT_MEDIA_SETTINGS["dup_bg_scan_enabled"]))
     return {
         "frames_mode": mode,
         "min_frames": min_f,
@@ -169,6 +179,9 @@ def normalize_media_settings(raw: Any) -> Dict[str, Any]:
         "grid_cols_mobile": g_mob,
         "grid_cols_desktop": g_desk,
         "move_case_insensitive_conflict": move_ci,
+        "dup_detect_clips": dup_clips,
+        "dup_visual_sensitivity": dup_sens,
+        "dup_bg_scan_enabled": dup_bg,
     }
 
 

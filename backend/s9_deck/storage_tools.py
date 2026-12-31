@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -742,8 +742,19 @@ def _quick_media_info(fp: Path, st: Optional[os.stat_result] = None) -> Dict[str
     }
 
 
+_VISUAL_THRESHOLDS: Dict[str, Dict[str, int]] = {
+    "strict": {"max_struct": 12, "max_color": 24, "min_pct": 92},
+    "balanced": {"max_struct": 18, "max_color": 34, "min_pct": 86},
+    "broad": {"max_struct": 24, "max_color": 46, "min_pct": 80},
+}
+
+
+def _get_visual_threshold(sensitivity: str) -> Dict[str, int]:
+    return _VISUAL_THRESHOLDS.get((sensitivity or "balanced").lower(), _VISUAL_THRESHOLDS["balanced"])
+
+
 def _dhash_image_64(img: Any) -> int:
-    """Computa hash perceptual dHash de 64 bits (9×8 grayscale)."""
+    """Computa hash perceptual horizontal dHash de 64 bits (9×8 grayscale)."""
     from PIL import Image, ImageOps
 
     try:
@@ -760,11 +771,93 @@ def _dhash_image_64(img: Any) -> int:
     return bits
 
 
+def _dhash_vertical_64(img: Any) -> int:
+    """Computa hash perceptual vertical dHash de 64 bits (8×9 grayscale)."""
+    from PIL import Image, ImageOps
+
+    try:
+        img = ImageOps.exif_transpose(img)
+    except Exception:
+        pass
+    gray = img.convert("L").resize((8, 9), Image.Resampling.BILINEAR)
+    px = list(gray.getdata())
+    bits = 0
+    for row in range(8):
+        off = row * 8
+        for col in range(8):
+            bits = (bits << 1) | (1 if px[off + col] > px[off + 8 + col] else 0)
+    return bits
+
+
+def _color_sig_hex(img: Any) -> str:
+    """Assinatura compacta de cor média RGB 2×2 (12 bytes = 24 chars hex)."""
+    from PIL import Image, ImageOps
+
+    try:
+        img = ImageOps.exif_transpose(img)
+    except Exception:
+        pass
+    rgb = img.convert("RGB").resize((2, 2), Image.Resampling.BILINEAR)
+    return bytes(v for px in rgb.getdata() for v in px[:3]).hex()
+
+
+def _is_informative_frame(img: Any) -> bool:
+    """Ignora quadros pretos, brancos ou totalmente sólidos que geram falsos positivos."""
+    gray = img.convert("L")
+    px = list(gray.getdata())
+    if not px:
+        return False
+    lo, hi = min(px), max(px)
+    if (hi - lo) < 18:
+        return False
+    mean = sum(px) / len(px)
+    var = sum((v - mean) ** 2 for v in px) / len(px)
+    return (var ** 0.5) >= 6.0
+
+
+def _parse_color_bytes(col_hex: Optional[str]) -> Optional[bytes]:
+    if not isinstance(col_hex, str) or len(col_hex) != 24:
+        return None
+    try:
+        return bytes.fromhex(col_hex)
+    except ValueError:
+        return None
+
+
 def _hamming64(a: int, b: int) -> int:
     return (a ^ b).bit_count()
 
 
-def _compute_image_dhash(fp: Path) -> Optional[Tuple[int, Optional[int], Optional[int]]]:
+def _frame_similarity(
+    dh1: int,
+    dv1: Optional[int],
+    col1: Optional[bytes],
+    dh2: int,
+    dv2: Optional[int],
+    col2: Optional[bytes],
+) -> Tuple[int, int, int, int]:
+    """Retorna (combined_pct, struct_pct, color_pct, struct_dist_equiv128)."""
+    if dv1 is not None and dv2 is not None:
+        struct_dist = _hamming64(dh1, dh2) + _hamming64(dv1, dv2)
+        struct_pct = max(0, min(100, round((1.0 - struct_dist / 128.0) * 100)))
+    else:
+        d64 = _hamming64(dh1, dh2)
+        struct_dist = d64 * 2
+        struct_pct = max(0, min(100, round((1.0 - d64 / 64.0) * 100)))
+
+    if col1 is not None and col2 is not None and len(col1) == 12 and len(col2) == 12:
+        color_diff = sum(abs(a - b) for a, b in zip(col1, col2)) / 12.0
+        color_pct = max(0, min(100, round((1.0 - color_diff / 128.0) * 100)))
+        combined = max(0, min(99, round(0.75 * struct_pct + 0.25 * color_pct)))
+    else:
+        color_pct = struct_pct
+        combined = max(0, min(99, struct_pct))
+    return combined, struct_pct, color_pct, struct_dist
+
+
+def _compute_image_fingerprint(
+    fp: Path,
+) -> Optional[Tuple[int, int, str, Optional[int], Optional[int]]]:
     try:
         from PIL import Image
 
@@ -777,34 +870,44 @@ def _compute_image_dhash(fp: Path) -> Optional[Tuple[int, Optional[int], Optiona
             except Exception:
                 pass
             dh = _dhash_image_64(im)
-            return dh, int(w), int(h)
+            dv = _dhash_vertical_64(im)
+            col_hex = _color_sig_hex(im)
+            return dh, dv, col_hex, int(w), int(h)
     except Exception:
         return None
 
 
-def _compute_video_dhashes(fp: Path, duration: Optional[float] = None) -> List[int]:
-    """Extrai assinatura dHash multi-quadro em timestamps determinísticos (ignora -vf thumbnail)."""
+def _compute_image_dhash(fp: Path) -> Optional[Tuple[int, Optional[int], Optional[int]]]:
+    res = _compute_image_fingerprint(fp)
+    if res is None:
+        return None
+    dh, _dv, _col, w, h = res
+    return dh, w, h
+
+
+def _extract_video_frame_fp(
+    fp: Path, ts: float, check_informative: bool = True
+) -> Optional[Tuple[float, int, int, str]]:
+    """Extrai um quadro 32×32 via pipe rawvideo rgb24 (muito mais rápido que PNG no Android)."""
     if not shutil.which("ffmpeg"):
-        return []
-    try:
-        from PIL import Image
+        return None
+    from PIL import Image
 
-        if duration is not None and duration >= 6.0:
-            timestamps = [round(duration * 0.25, 2), round(duration * 0.50, 2), round(duration * 0.75, 2)]
-        elif duration is not None and duration >= 1.5:
-            timestamps = [round(duration * 0.50, 2)]
-        else:
-            timestamps = [0.5]
+    raw_size = 32 * 32 * 3
+    attempts = [max(0.0, float(ts))]
+    if check_informative:
+        attempts.append(max(0.0, float(ts) + 1.5))
 
-        hashes: List[int] = []
-        for ts in timestamps:
+    last_fp: Optional[Tuple[float, int, int, str]] = None
+    for cand_ts in attempts:
+        try:
             res = subprocess.run(
                 [
                     "ffmpeg",
                     "-v",
                     "error",
                     "-ss",
-                    str(ts),
+                    f"{cand_ts:.2f}",
                     "-i",
                     str(fp),
                     "-frames:v",
@@ -812,46 +915,94 @@ def _compute_video_dhashes(fp: Path, duration: Optional[float] = None) -> List[i
                     "-vf",
                     "scale=32:32",
                     "-f",
-                    "image2pipe",
-                    "-vcodec",
-                    "png",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
                     "-",
                 ],
                 capture_output=True,
-                timeout=2.5,
+                timeout=3.5,
                 check=False,
             )
-            if res.returncode == 0 and res.stdout:
-                with Image.open(io.BytesIO(res.stdout)) as im:
-                    hashes.append(_dhash_image_64(im))
-        if not hashes and timestamps != [0.0]:
-            res = subprocess.run(
-                [
-                    "ffmpeg",
-                    "-v",
-                    "error",
-                    "-i",
-                    str(fp),
-                    "-frames:v",
-                    "1",
-                    "-vf",
-                    "scale=32:32",
-                    "-f",
-                    "image2pipe",
-                    "-vcodec",
-                    "png",
-                    "-",
-                ],
-                capture_output=True,
-                timeout=2.5,
-                check=False,
-            )
-            if res.returncode == 0 and res.stdout:
-                with Image.open(io.BytesIO(res.stdout)) as im:
-                    hashes.append(_dhash_image_64(im))
-        return hashes
-    except Exception:
+            if res.returncode != 0 or len(res.stdout) < raw_size:
+                continue
+            im = Image.frombytes("RGB", (32, 32), res.stdout[:raw_size])
+            dh = _dhash_image_64(im)
+            dv = _dhash_vertical_64(im)
+            col_hex = _color_sig_hex(im)
+            last_fp = (round(cand_ts, 2), dh, dv, col_hex)
+            if not check_informative or _is_informative_frame(im):
+                return last_fp
+        except Exception:
+            continue
+    return last_fp
+
+
+def _timeline_timestamps(duration: Optional[float], deep: bool = False) -> List[float]:
+    if duration is None or duration <= 1.2:
+        return [0.3]
+    if duration < 15.0:
+        n = 5
+    elif duration < 90.0:
+        n = 8
+    elif duration < 300.0:
+        n = 16 if deep else 12
+    elif duration < 1200.0:
+        n = 24 if deep else 16
+    else:
+        n = 30 if deep else 20
+    # Spread uniformly while avoiding very start/end black fades
+    lo = min(0.5, duration * 0.08)
+    hi = max(lo + 0.2, duration - min(0.5, duration * 0.08))
+    if n == 1:
+        return [round(duration * 0.5, 2)]
+    step = (hi - lo) / (n - 1)
+    return [round(lo + i * step, 2) for i in range(n)]
+
+
+def _compute_video_timeline(
+    fp: Path, duration: Optional[float] = None, deep: bool = False
+) -> List[List[Any]]:
+    """Extrai timeline visual [[ts, dh_hex, dv_hex, col_hex], ...] do vídeo."""
+    if not shutil.which("ffmpeg"):
         return []
+    ts_list = _timeline_timestamps(duration, deep=deep)
+    timeline: List[List[Any]] = []
+    for ts in ts_list:
+        res = _extract_video_frame_fp(fp, ts, check_informative=True)
+        if res is not None:
+            t_used, dh, dv, col_hex = res
+            if duration and t_used > duration:
+                t_used = ts
+            timeline.append([round(t_used, 2), f"{dh:016x}", f"{dv:016x}", col_hex])
+    if not timeline:
+        res = _extract_video_frame_fp(fp, 0.0, check_informative=False)
+        if res is not None:
+            t_used, dh, dv, col_hex = res
+            timeline.append([round(t_used, 2), f"{dh:016x}", f"{dv:016x}", col_hex])
+    return timeline
+
+
+def _compute_video_dhashes(fp: Path, duration: Optional[float] = None) -> List[int]:
+    """Compatibilidade p/ chamadas simples (retorna apenas os dHash horizontais)."""
+    tl = _compute_video_timeline(fp, duration=duration, deep=False)
+    out: List[int] = []
+    for item in tl:
+        try:
+            out.append(int(item[1], 16))
+        except Exception:
+            pass
+    return out
+
+
+def _fmt_offset_short(sec: float) -> str:
+    s = max(0, int(round(sec)))
+    h = s // 3600
+    m = (s % 3600) // 60
+    r = s % 60
+    if h > 0:
+        return f"{h}:{m:02d}:{r:02d}"
+    return f"{m}:{r:02d}"
 
 
 _DUP_CACHE_VERSION = 2
@@ -966,9 +1117,20 @@ def _scan_dup_root(
     recursive: bool = True,
     exclude_dirs: Optional[List[str]] = None,
     force_refresh: bool = False,
-) -> Tuple[List[Dict[str, Any]], int, int, List[Dict[str, Any]], int, int, List[str], int, int]:
+    detect_clips: bool = True,
+    sensitivity: str = "balanced",
+    deep_visual: bool = False,
+    progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
+) -> Tuple[List[Dict[str, Any]], int, int, List[Dict[str, Any]], int, int, List[str], int, int, int]:
     if not root_dir.exists() or not root_dir.is_dir():
-        return [], 0, 0, [], 0, 0, [], 0, 0
+        return [], 0, 0, [], 0, 0, [], 0, 0, 0
+
+    thr = _get_visual_threshold(sensitivity)
+    max_struct = thr["max_struct"]
+    max_color = thr["max_color"]
+    min_pct = thr["min_pct"]
+    max_color_pct = max(0, round((1.0 - max_color / 128.0) * 100))
 
     cache_path = _DUP_CACHE_VAULT if is_vault else _DUP_CACHE_PUBLIC
     dup_cache = _load_dup_cache(cache_path)
@@ -1192,6 +1354,7 @@ def _scan_dup_root(
                 "wasted_bytes": wasted,
                 "category": _classify_ext(items[0][0].suffix),
                 "match_type": "exact",
+                "match_subtype": "exact",
                 "similarity_pct": 100,
                 "files": files_out,
             }
@@ -1200,19 +1363,51 @@ def _scan_dup_root(
     groups.sort(key=lambda g: g["wasted_bytes"], reverse=True)
     exact_groups_out = groups[:max_groups]
 
-    # Stage 4: Visual similarity (64-bit dHash perceptual clustering, cached!)
+    # Stage 4: Visual similarity (128-bit H+V dHash + RGB color + clip/cut detection, cached!)
     visual_groups_out: List[Dict[str, Any]] = []
     visual_wasted = 0
     visual_scanned = 0
+    visual_pending_videos = 0
+
+    def _parse_vtl(raw_vtl: Any) -> List[Tuple[float, int, Optional[int], Optional[bytes]]]:
+        parsed: List[Tuple[float, int, Optional[int], Optional[bytes]]] = []
+        if not isinstance(raw_vtl, list):
+            return parsed
+        for row in raw_vtl:
+            if not isinstance(row, list) or len(row) < 2:
+                continue
+            try:
+                ts_v = float(row[0])
+                dh_v = int(str(row[1]), 16)
+                dv_v = int(str(row[2]), 16) if len(row) >= 3 and row[2] else None
+                col_b = _parse_color_bytes(str(row[3])) if len(row) >= 4 and row[3] else None
+                parsed.append((ts_v, dh_v, dv_v, col_b))
+            except Exception:
+                continue
+        return parsed
 
     if include_visual and all_visual_candidates:
-        img_entries: List[Tuple[Path, os.stat_result, List[int], Optional[int], Optional[int]]] = []
-        vid_entries: List[Tuple[Path, os.stat_result, List[int]]] = []
+        img_entries: List[Tuple[Path, os.stat_result, int, Optional[int], Optional[bytes], Optional[int], Optional[int]]] = []
+        vid_entries: List[Tuple[Path, os.stat_result, List[Tuple[float, int, Optional[int], Optional[bytes]]], Optional[float]]] = []
         seen_exact_rep = set()
-        img_limit = 600
-        vid_limit = 150
-        ffmpeg_budget = 150
-        for fp, st in all_visual_candidates:
+        img_limit = 2000 if deep_visual else 600
+        vid_limit = 1000 if deep_visual else 200
+        vtl_new_budget = 10000 if deep_visual else 25
+        total_vis_cands = len(all_visual_candidates)
+
+        if progress_cb is not None:
+            progress_cb({
+                "phase": "Analisando impressões visuais",
+                "processed": 0,
+                "total": total_vis_cands,
+                "current_file": "",
+                "cache_hits": cache_hits,
+                "computed": cache_computed,
+            })
+
+        for c_idx, (fp, st) in enumerate(all_visual_candidates):
+            if cancel_check is not None and cancel_check():
+                break
             eg = exact_group_map.get(fp)
             if eg is not None:
                 if eg in seen_exact_rep:
@@ -1220,227 +1415,552 @@ def _scan_dup_root(
                 seen_exact_rep.add(eg)
             suf = fp.suffix.lower()
             _ck, centry, _wh = _cache_entry(fp, st)
+
             if suf in _IMAGE_EXTS and len(img_entries) < img_limit:
                 dh_hex = centry.get("dh")
-                if isinstance(dh_hex, str) and dh_hex:
+                dv_hex = centry.get("dv")
+                col_hex = centry.get("col")
+                if isinstance(dh_hex, str) and dh_hex and isinstance(dv_hex, str) and dv_hex and isinstance(col_hex, str):
                     try:
-                        dh_val = int(dh_hex, 16)
-                        img_entries.append((fp, st, [dh_val], centry.get("w"), centry.get("h")))
+                        img_entries.append((
+                            fp, st,
+                            int(dh_hex, 16),
+                            int(dv_hex, 16),
+                            _parse_color_bytes(col_hex),
+                            centry.get("w"),
+                            centry.get("h"),
+                        ))
                         visual_scanned += 1
                         cache_hits += 1
-                        continue
                     except ValueError:
                         pass
-                res = _compute_image_dhash(fp)
-                if res is not None:
-                    dh, w, h = res
-                    centry["dh"] = f"{dh:016x}"
-                    centry["w"] = w
-                    centry["h"] = h
-                    cache_computed += 1
-                    cache_dirty = True
-                    img_entries.append((fp, st, [dh], w, h))
-                    visual_scanned += 1
+                else:
+                    res = _compute_image_fingerprint(fp)
+                    if res is not None:
+                        dh, dv, col_h, w, h = res
+                        centry["dh"] = f"{dh:016x}"
+                        centry["dv"] = f"{dv:016x}"
+                        centry["col"] = col_h
+                        centry["w"] = w
+                        centry["h"] = h
+                        cache_computed += 1
+                        cache_dirty = True
+                        img_entries.append((fp, st, dh, dv, _parse_color_bytes(col_h), w, h))
+                        visual_scanned += 1
             elif suf in _VIDEO_EXTS and len(vid_entries) < vid_limit:
-                dhs_hex = centry.get("dhs")
-                if isinstance(dhs_hex, list) and dhs_hex:
-                    try:
-                        dhs_vals = [int(h_s, 16) for h_s in dhs_hex if isinstance(h_s, str)]
-                        if dhs_vals:
-                            vid_entries.append((fp, st, dhs_vals))
+                dur_val = centry.get("dur")
+                parsed_vtl = _parse_vtl(centry.get("vtl"))
+                needs_deep_upgrade = deep_visual and dur_val is not None and dur_val >= 90.0 and len(parsed_vtl) < 12
+                if parsed_vtl and not needs_deep_upgrade:
+                    vid_entries.append((fp, st, parsed_vtl, dur_val))
+                    visual_scanned += 1
+                    cache_hits += 1
+                elif vtl_new_budget > 0:
+                    if dur_val is None:
+                        q_info = _quick_media_info(fp, st)
+                        dur_val = q_info.get("duration")
+                        if q_info.get("width") is not None:
+                            centry["w"] = q_info["width"]
+                            centry["h"] = q_info["height"]
+                            cache_dirty = True
+                        if dur_val is not None:
+                            centry["dur"] = dur_val
+                            cache_dirty = True
+                        centry["fps"] = q_info.get("fps") if q_info.get("fps") is not None else 0.0
+                        if q_info.get("bitrate_kbps") is not None:
+                            centry["br"] = q_info["bitrate_kbps"]
+                        if q_info.get("codec") is not None:
+                            centry["vc"] = q_info["codec"]
+                        media_info_cache[fp] = q_info
+                    raw_tl = _compute_video_timeline(fp, duration=dur_val, deep=deep_visual)
+                    vtl_new_budget -= 1
+                    if raw_tl:
+                        centry["vtl"] = raw_tl
+                        centry["dhs"] = [r[1] for r in raw_tl[:5]]
+                        cache_computed += 1
+                        cache_dirty = True
+                        vid_entries.append((fp, st, _parse_vtl(raw_tl), dur_val))
+                        visual_scanned += 1
+                        if deep_visual and cache_computed % 4 == 0:
+                            _save_dup_cache(cache_path, dup_cache)
+                            cache_dirty = False
+                else:
+                    # Fallback to legacy cached dhs so interactive mode stays fast
+                    dhs_hex = centry.get("dhs")
+                    visual_pending_videos += 1
+                    if isinstance(dhs_hex, list) and dhs_hex:
+                        legacy_tl: List[Tuple[float, int, Optional[int], Optional[bytes]]] = []
+                        for idx_h, h_s in enumerate(dhs_hex):
+                            try:
+                                est_ts = round((dur_val or 0.0) * ((idx_h + 1) / (len(dhs_hex) + 1)), 2) if dur_val else 0.0
+                                legacy_tl.append((est_ts, int(str(h_s), 16), None, None))
+                            except ValueError:
+                                continue
+                        if legacy_tl:
+                            vid_entries.append((fp, st, legacy_tl, dur_val))
                             visual_scanned += 1
                             cache_hits += 1
-                            continue
-                    except ValueError:
-                        pass
-                if ffmpeg_budget <= 0:
-                    continue
-                dur_val = centry.get("dur")
-                if dur_val is None:
-                    q_info = _quick_media_info(fp, st)
-                    dur_val = q_info.get("duration")
-                    if q_info.get("width") is not None:
-                        centry["w"] = q_info["width"]
-                        centry["h"] = q_info["height"]
-                        cache_dirty = True
-                    if dur_val is not None:
-                        centry["dur"] = dur_val
-                        cache_dirty = True
-                    media_info_cache[fp] = q_info
-                dhs = _compute_video_dhashes(fp, duration=dur_val)
-                ffmpeg_budget -= 1
-                if dhs:
-                    centry["dhs"] = [f"{h_v:016x}" for h_v in dhs]
-                    cache_computed += 1
-                    cache_dirty = True
-                    vid_entries.append((fp, st, dhs))
-                    visual_scanned += 1
 
-        def _cluster_by_dhash(
-            entries: List[Tuple[Path, os.stat_result, List[int], Optional[int], Optional[int]]],
-            kind_label: str,
-        ) -> None:
-            nonlocal visual_wasted, cache_dirty
-            n = len(entries)
-            if n < 2:
-                return
-            parent = list(range(n))
-            min_dist_seen: Dict[Tuple[int, int], int] = {}
+            if progress_cb is not None:
+                progress_cb({
+                    "phase": "Analisando impressões visuais",
+                    "processed": c_idx + 1,
+                    "total": total_vis_cands,
+                    "current_file": fp.name,
+                    "cache_hits": cache_hits,
+                    "computed": cache_computed,
+                })
 
-            def _find(x: int) -> int:
+        if cancel_check is not None and cancel_check():
+            if cache_dirty:
+                _save_dup_cache(cache_path, dup_cache)
+            return exact_groups_out, wasted_total, scanned, [], 0, visual_scanned, subfolders, cache_hits, cache_computed, visual_pending_videos
+
+        def _get_media_info_cached(fp: Path, st: os.stat_result, is_vid: bool, fallback_w: Optional[int] = None, fallback_h: Optional[int] = None) -> Dict[str, Any]:
+            nonlocal cache_dirty
+            info = media_info_cache.get(fp)
+            if is_vid:
+                _ck, ce, _wh = _cache_entry(fp, st)
+                if info is None or info.get("fps") is None:
+                    if ce.get("dur") is not None and ce.get("fps") is not None:
+                        fps_c = ce.get("fps")
+                        info = {
+                            "ext": fp.suffix.lower().lstrip("."),
+                            "is_image": False,
+                            "is_video": True,
+                            "width": ce.get("w"),
+                            "height": ce.get("h"),
+                            "duration": ce.get("dur"),
+                            "fps": fps_c if (fps_c and fps_c > 0) else None,
+                            "bitrate_kbps": ce.get("br"),
+                            "codec": ce.get("vc"),
+                        }
+                    else:
+                        info = _quick_media_info(fp, st)
+                        if info.get("width") is not None:
+                            ce["w"] = info["width"]
+                            ce["h"] = info["height"]
+                            cache_dirty = True
+                        if info.get("duration") is not None:
+                            ce["dur"] = info["duration"]
+                            cache_dirty = True
+                        ce["fps"] = info.get("fps") if info.get("fps") is not None else 0.0
+                        if info.get("bitrate_kbps") is not None:
+                            ce["br"] = info["bitrate_kbps"]
+                        if info.get("codec") is not None:
+                            ce["vc"] = info["codec"]
+                        cache_dirty = True
+                    media_info_cache[fp] = info
+            elif info is None:
+                _ck, ce, _wh = _cache_entry(fp, st)
+                info = {
+                    "ext": fp.suffix.lower().lstrip("."),
+                    "is_image": True,
+                    "is_video": False,
+                    "width": fallback_w if fallback_w is not None else ce.get("w"),
+                    "height": fallback_h if fallback_h is not None else ce.get("h"),
+                    "duration": None,
+                    "fps": None,
+                    "bitrate_kbps": None,
+                    "codec": None,
+                }
+                media_info_cache[fp] = info
+            return info
+
+        def _build_detailed_item(fp: Path, st: os.stat_result, is_vid: bool, fw: Optional[int] = None, fh: Optional[int] = None):
+            info = _get_media_info_cached(fp, st, is_vid, fw, fh)
+            fps_out = info.get("fps")
+            if isinstance(fps_out, (int, float)) and fps_out <= 0:
+                fps_out = None
+            return (
+                fp,
+                st,
+                info.get("width"),
+                info.get("height"),
+                info.get("duration"),
+                fps_out,
+                info.get("bitrate_kbps"),
+                info.get("codec"),
+            )
+
+        # --- Stage 4A: Images (128-bit H+V dHash + RGB 2x2 color) ---
+        if len(img_entries) >= 2:
+            n_img = len(img_entries)
+            parent = list(range(n_img))
+            pair_metrics: Dict[Tuple[int, int], Tuple[int, int, int]] = {}
+
+            def _find_img(x: int) -> int:
                 while parent[x] != x:
                     parent[x] = parent[parent[x]]
                     x = parent[x]
                 return x
 
-            for i in range(n):
-                hi_list = entries[i][2]
-                for j in range(i + 1, n):
-                    hj_list = entries[j][2]
-                    if kind_label == "videos":
-                        pair_dists = [_hamming64(a, b) for a in hi_list for b in hj_list]
-                        if not pair_dists:
-                            continue
-                        best_d = min(pair_dists)
-                        close_hits = sum(1 for d in pair_dists if d <= 9)
-                        matched = best_d <= 6 or close_hits >= 2
-                    else:
-                        best_d = _hamming64(hi_list[0], hj_list[0])
-                        matched = best_d <= max_distance
-                    if matched:
-                        min_dist_seen[(i, j)] = best_d
-                        ri, rj = _find(i), _find(j)
+            for i in range(n_img):
+                _f1, _s1, dh1, dv1, col1, _w1, _h1 = img_entries[i]
+                for j in range(i + 1, n_img):
+                    _f2, _s2, dh2, dv2, col2, _w2, _h2 = img_entries[j]
+                    comb, spct, cpct, sdist = _frame_similarity(dh1, dv1, col1, dh2, dv2, col2)
+                    if comb >= min_pct and sdist <= max_struct and cpct >= max_color_pct:
+                        pair_metrics[(i, j)] = (comb, spct, cpct)
+                        ri, rj = _find_img(i), _find_img(j)
                         if ri != rj:
                             parent[ri] = rj
 
-            clusters: Dict[int, List[int]] = defaultdict(list)
-            for idx in range(n):
-                clusters[_find(idx)].append(idx)
+            clusters_img: Dict[int, List[int]] = defaultdict(list)
+            for idx in range(n_img):
+                clusters_img[_find_img(idx)].append(idx)
 
-            for idxs in clusters.values():
+            for idxs in clusters_img.values():
                 if len(idxs) < 2:
                     continue
-                dists = [
-                    min_dist_seen[(a, b)]
+                ms = [
+                    pair_metrics[(a, b)]
                     for ii, a in enumerate(idxs)
                     for b in idxs[ii + 1 :]
-                    if (a, b) in min_dist_seen
+                    if (a, b) in pair_metrics
                 ]
-                score_d = (min(dists) if kind_label == "videos" else (sum(dists) / len(dists))) if dists else 0.0
-                sim_pct = max(0, min(99, round((1.0 - score_d / 64.0) * 100)))
+                avg_comb = round(sum(m[0] for m in ms) / len(ms)) if ms else min_pct
+                avg_spct = round(sum(m[1] for m in ms) / len(ms)) if ms else avg_comb
+                avg_cpct = round(sum(m[2] for m in ms) / len(ms)) if ms else avg_comb
 
-                detailed: List[Tuple[Path, os.stat_result, Optional[int], Optional[int], Optional[float], Optional[float], Optional[int], Optional[str]]] = []
-                for idx in idxs:
-                    fp, st, _dh, w, h = entries[idx]
-                    info = media_info_cache.get(fp)
-                    if kind_label == "videos":
-                        _ck, ce, _wh = _cache_entry(fp, st)
-                        needs_probe = info is None or info.get("fps") is None
-                        if needs_probe:
-                            if ce.get("dur") is not None and ce.get("fps") is not None:
-                                fps_cached = ce.get("fps")
-                                info = {
-                                    "ext": fp.suffix.lower().lstrip("."),
-                                    "is_image": False,
-                                    "is_video": True,
-                                    "width": ce.get("w"),
-                                    "height": ce.get("h"),
-                                    "duration": ce.get("dur"),
-                                    "fps": fps_cached if (fps_cached and fps_cached > 0) else None,
-                                    "bitrate_kbps": ce.get("br"),
-                                    "codec": ce.get("vc"),
-                                }
-                            else:
-                                info = _quick_media_info(fp, st)
-                                if info.get("width") is not None:
-                                    ce["w"] = info["width"]
-                                    ce["h"] = info["height"]
-                                    cache_dirty = True
-                                if info.get("duration") is not None:
-                                    ce["dur"] = info["duration"]
-                                    cache_dirty = True
-                                ce["fps"] = info.get("fps") if info.get("fps") is not None else 0.0
-                                if info.get("bitrate_kbps") is not None:
-                                    ce["br"] = info["bitrate_kbps"]
-                                if info.get("codec") is not None:
-                                    ce["vc"] = info["codec"]
-                                cache_dirty = True
-                            media_info_cache[fp] = info
-                    elif info is None:
-                        _ck, ce, _wh = _cache_entry(fp, st)
-                        info = {
-                            "ext": fp.suffix.lower().lstrip("."),
-                            "is_image": True,
-                            "is_video": False,
-                            "width": w if w is not None else ce.get("w"),
-                            "height": h if h is not None else ce.get("h"),
-                            "duration": None,
-                            "fps": None,
-                            "bitrate_kbps": None,
-                            "codec": None,
-                        }
-                        media_info_cache[fp] = info
-                    fps_out = info.get("fps")
-                    if isinstance(fps_out, (int, float)) and fps_out <= 0:
-                        fps_out = None
-                    detailed.append(
-                        (
-                            fp,
-                            st,
-                            info.get("width"),
-                            info.get("height"),
-                            info.get("duration"),
-                            fps_out,
-                            info.get("bitrate_kbps"),
-                            info.get("codec"),
-                        )
-                    )
-
+                detailed = [
+                    _build_detailed_item(img_entries[idx][0], img_entries[idx][1], False, img_entries[idx][5], img_entries[idx][6])
+                    for idx in idxs
+                ]
                 detailed.sort(key=_visual_keep_sort_key)
-                best_reason = _quality_reason(detailed[0], detailed[1:], kind_label == "videos")
+                best_reason = _quality_reason(detailed[0], detailed[1:], False)
                 wasted = sum(int(item[1].st_size) for item in detailed[1:])
                 visual_wasted += wasted
                 files_out = []
                 for pos, (fp, st, w, h, dur, fps_v, br_v, vc_v) in enumerate(detailed):
                     disp_path = _display_path(fp)
-                    files_out.append(
-                        {
-                            "name": fp.name,
-                            "path": disp_path,
-                            "dir": str(Path(disp_path).parent).replace("\\", "/"),
-                            "size": int(st.st_size),
-                            "modified": int(st.st_mtime),
-                            "suggested_keep": pos == 0,
-                            "quality_reason": best_reason if pos == 0 else None,
-                            "ext": fp.suffix.lower().lstrip("."),
-                            "is_image": kind_label == "images",
-                            "is_video": kind_label == "videos",
-                            "width": w,
-                            "height": h,
-                            "duration": dur,
-                            "fps": fps_v,
-                            "bitrate_kbps": br_v,
-                            "codec": vc_v,
-                        }
-                    )
+                    files_out.append({
+                        "name": fp.name,
+                        "path": disp_path,
+                        "dir": str(Path(disp_path).parent).replace("\\", "/"),
+                        "size": int(st.st_size),
+                        "modified": int(st.st_mtime),
+                        "suggested_keep": pos == 0,
+                        "quality_reason": best_reason if pos == 0 else None,
+                        "ext": fp.suffix.lower().lstrip("."),
+                        "is_image": True,
+                        "is_video": False,
+                        "width": w,
+                        "height": h,
+                        "duration": dur,
+                        "fps": fps_v,
+                        "bitrate_kbps": br_v,
+                        "codec": vc_v,
+                    })
                 gid = hashlib.sha256("|".join(sorted(f["path"] for f in files_out)).encode("utf-8")).hexdigest()[:14]
-                visual_groups_out.append(
-                    {
-                        "hash": f"vis-{gid}",
-                        "size": int(detailed[0][1].st_size),
-                        "count": len(files_out),
-                        "wasted_bytes": wasted,
-                        "category": kind_label,
-                        "match_type": "visual",
-                        "similarity_pct": sim_pct,
-                        "files": files_out,
-                    }
-                )
+                visual_groups_out.append({
+                    "hash": f"vis-{gid}",
+                    "size": int(detailed[0][1].st_size),
+                    "count": len(files_out),
+                    "wasted_bytes": wasted,
+                    "category": "images",
+                    "match_type": "visual",
+                    "match_subtype": "visual_duplicate",
+                    "similarity_pct": min(99, avg_comb),
+                    "struct_pct": avg_spct,
+                    "color_pct": avg_cpct,
+                    "visual_detail": f"Estrutura {avg_spct}% · Cor {avg_cpct}%",
+                    "files": files_out,
+                })
 
-        _cluster_by_dhash(img_entries, "images")
-        _cluster_by_dhash([(fp, st, dh, None, None) for fp, st, dh in vid_entries], "videos")
-        visual_groups_out.sort(key=lambda g: g["wasted_bytes"], reverse=True)
-        visual_groups_out = visual_groups_out[:50]
+        # --- Stage 4B: Videos (visual duplicates + 2-stage surgical clip/cut detection) ---
+        if len(vid_entries) >= 2:
+            if progress_cb is not None:
+                progress_cb({
+                    "phase": "Comparando vídeos e cortes",
+                    "processed": len(all_visual_candidates),
+                    "total": len(all_visual_candidates),
+                    "current_file": "",
+                    "cache_hits": cache_hits,
+                    "computed": cache_computed,
+                })
+            n_vid = len(vid_entries)
+            parent_v = list(range(n_vid))
+            vid_pair_metrics: Dict[Tuple[int, int], Tuple[int, int, int, str]] = {}
+            clip_matches: List[Tuple[int, int, float, int, int, int, int, int]] = []
+            # clip_matches tuple: (long_idx, short_idx, offset_sec, sim_pct, struct_pct, color_pct, confirmed, coverage_pct)
+            probe_budget = 60 if deep_visual else 10
+
+            def _find_v(x: int) -> int:
+                while parent_v[x] != x:
+                    parent_v[x] = parent_v[parent_v[x]]
+                    x = parent_v[x]
+                return x
+
+            for i in range(n_vid):
+                if cancel_check is not None and cancel_check():
+                    break
+                fp_i, st_i, tl_i, dur_i = vid_entries[i]
+                if not tl_i:
+                    continue
+                for j in range(i + 1, n_vid):
+                    fp_j, st_j, tl_j, dur_j = vid_entries[j]
+                    if not tl_j:
+                        continue
+
+                    has_durs = bool(dur_i and dur_j and dur_i > 0 and dur_j > 0)
+                    if has_durs:
+                        if dur_i >= dur_j:
+                            long_idx, short_idx = i, j
+                            fp_l, tl_l, dur_l = fp_i, tl_i, float(dur_i)
+                            fp_s, tl_s, dur_s = fp_j, tl_j, float(dur_j)
+                        else:
+                            long_idx, short_idx = j, i
+                            fp_l, tl_l, dur_l = fp_j, tl_j, float(dur_j)
+                            fp_s, tl_s, dur_s = fp_i, tl_i, float(dur_i)
+                        dur_ratio = dur_s / dur_l
+                    else:
+                        dur_ratio = 1.0
+                        long_idx, short_idx = i, j
+                        fp_l, tl_l, dur_l = fp_i, tl_i, float(dur_i or 0.0)
+                        fp_s, tl_s, dur_s = fp_j, tl_j, float(dur_j or 0.0)
+
+                    # Fast timeline comparison
+                    if dur_ratio >= 0.82 or not has_durs:
+                        hits_dup: List[Tuple[int, int, int, int, float]] = []
+                        best_tuple: Optional[Tuple[int, int, int, int]] = None
+                        for ts_s, dhs, dvs, cols in tl_s:
+                            for ts_l, dhl, dvl, coll in tl_l:
+                                comb, spct, cpct, sdist = _frame_similarity(dhs, dvs, cols, dhl, dvl, coll)
+                                if best_tuple is None or comb > best_tuple[0]:
+                                    best_tuple = (comb, spct, cpct, sdist)
+                                if comb >= min_pct and sdist <= max_struct and cpct >= max_color_pct:
+                                    hits_dup.append((comb, spct, cpct, sdist, ts_l - ts_s))
+                        if hits_dup and best_tuple is not None:
+                            matched_ok = len(hits_dup) >= 2 or best_tuple[3] <= max(4, max_struct - 4)
+                            if matched_ok:
+                                hits_dup.sort(key=lambda x: x[0], reverse=True)
+                                top_k = hits_dup[: min(4, len(hits_dup))]
+                                avg_comb = min(99, round(sum(x[0] for x in top_k) / len(top_k)))
+                                avg_spct = round(sum(x[1] for x in top_k) / len(top_k))
+                                avg_cpct = round(sum(x[2] for x in top_k) / len(top_k))
+                                offsets = sorted(x[4] for x in hits_dup)
+                                med_off = offsets[len(offsets) // 2]
+                                detail = f"Estrutura {avg_spct}% · Cor {avg_cpct}% ({len(hits_dup)} quadros)"
+                                if abs(med_off) >= 1.2:
+                                    detail += f" · desl. {med_off:+.1f}s"
+                                vid_pair_metrics[(i, j)] = (avg_comb, avg_spct, avg_cpct, detail)
+                                ri, rj = _find_v(i), _find_v(j)
+                                if ri != rj:
+                                    parent_v[ri] = rj
+                    elif detect_clips and dur_s >= 3.0 and probe_budget > 0:
+                        # Stage 1: gather candidate clip offsets (Δt = t_long - t_short)
+                        cand_offsets: List[Tuple[int, float]] = []
+                        for ts_s, dhs, dvs, cols in tl_s:
+                            for ts_l, dhl, dvl, coll in tl_l:
+                                dt = ts_l - ts_s
+                                if dt < -2.0 or dt > (dur_l - dur_s + 4.0):
+                                    continue
+                                comb, spct, cpct, sdist = _frame_similarity(dhs, dvs, cols, dhl, dvl, coll)
+                                if comb >= max(74, min_pct - 8) and sdist <= (max_struct + 8) and cpct >= max(55, max_color_pct - 12):
+                                    cand_offsets.append((comb, max(0.0, dt)))
+                        if not cand_offsets:
+                            continue
+                        # Cluster offsets within 3s bucket and test up to 2 best candidates
+                        cand_offsets.sort(key=lambda x: x[0], reverse=True)
+                        chosen_dts: List[float] = []
+                        for _sc, dt in cand_offsets:
+                            if all(abs(dt - ex) > 3.5 for ex in chosen_dts):
+                                chosen_dts.append(dt)
+                            if len(chosen_dts) >= 2:
+                                break
+
+                        # Stage 2: surgical 3-point verification at exact timestamps (20%, 50%, 80% of short clip)
+                        probe_budget -= 1
+                        best_confirmed: Optional[Tuple[float, int, int, int, int]] = None
+                        for dt_cand in chosen_dts:
+                            probe_pts = [
+                                max(0.2, min(dur_s - 0.2, dur_s * frac))
+                                for frac in (0.20, 0.50, 0.80)
+                            ]
+                            ok_hits: List[Tuple[int, int, int, float]] = []
+                            for t_s in probe_pts:
+                                fp_b = _extract_video_frame_fp(fp_s, t_s, check_informative=False)
+                                if fp_b is None:
+                                    continue
+                                _tb, dhb, dvb, colb_h = fp_b
+                                colb = _parse_color_bytes(colb_h)
+                                best_local: Optional[Tuple[int, int, int, int, float]] = None
+                                for shift in (0.0, -1.0, 1.0):
+                                    t_l = max(0.0, min(dur_l - 0.1, dt_cand + t_s + shift))
+                                    fp_a = _extract_video_frame_fp(fp_l, t_l, check_informative=False)
+                                    if fp_a is None:
+                                        continue
+                                    _ta, dha, dva, cola_h = fp_a
+                                    comb, spct, cpct, sdist = _frame_similarity(dhb, dvb, colb, dha, dva, _parse_color_bytes(cola_h))
+                                    if best_local is None or comb > best_local[0]:
+                                        best_local = (comb, spct, cpct, sdist, t_l - t_s)
+                                    if comb >= min_pct + 4 and sdist <= max(6, max_struct - 4):
+                                        break
+                                if best_local and best_local[0] >= min_pct and best_local[3] <= max_struct and best_local[2] >= max_color_pct:
+                                    ok_hits.append((best_local[0], best_local[1], best_local[2], best_local[4]))
+                            if len(ok_hits) >= 2:
+                                avg_c = min(99, round(sum(x[0] for x in ok_hits) / len(ok_hits)))
+                                avg_s = round(sum(x[1] for x in ok_hits) / len(ok_hits))
+                                avg_col = round(sum(x[2] for x in ok_hits) / len(ok_hits))
+                                avg_dt = max(0.0, sum(x[3] for x in ok_hits) / len(ok_hits))
+                                if best_confirmed is None or (len(ok_hits), avg_c) > (best_confirmed[4], best_confirmed[1]):
+                                    best_confirmed = (round(avg_dt, 1), avg_c, avg_s, avg_col, len(ok_hits))
+                        if best_confirmed is not None:
+                            off_s, sim_c, spct_c, cpct_c, conf_n = best_confirmed
+                            cov_pct = max(1, min(99, round(dur_ratio * 100)))
+                            clip_matches.append((long_idx, short_idx, off_s, sim_c, spct_c, cpct_c, conf_n, cov_pct))
+
+            # Build video visual duplicate clusters
+            clusters_v: Dict[int, List[int]] = defaultdict(list)
+            for idx in range(n_vid):
+                clusters_v[_find_v(idx)].append(idx)
+
+            for idxs in clusters_v.values():
+                if len(idxs) < 2:
+                    continue
+                ms = [
+                    vid_pair_metrics[(a, b)]
+                    for ii, a in enumerate(idxs)
+                    for b in idxs[ii + 1 :]
+                    if (a, b) in vid_pair_metrics
+                ]
+                avg_comb = min(99, round(sum(m[0] for m in ms) / len(ms))) if ms else min_pct
+                avg_spct = round(sum(m[1] for m in ms) / len(ms)) if ms else avg_comb
+                avg_cpct = round(sum(m[2] for m in ms) / len(ms)) if ms else avg_comb
+                det_txt = ms[0][3] if ms else f"Estrutura {avg_spct}% · Cor {avg_cpct}%"
+
+                detailed = [
+                    _build_detailed_item(vid_entries[idx][0], vid_entries[idx][1], True)
+                    for idx in idxs
+                ]
+                detailed.sort(key=_visual_keep_sort_key)
+                best_reason = _quality_reason(detailed[0], detailed[1:], True)
+                wasted = sum(int(item[1].st_size) for item in detailed[1:])
+                visual_wasted += wasted
+                files_out = []
+                for pos, (fp, st, w, h, dur, fps_v, br_v, vc_v) in enumerate(detailed):
+                    disp_path = _display_path(fp)
+                    files_out.append({
+                        "name": fp.name,
+                        "path": disp_path,
+                        "dir": str(Path(disp_path).parent).replace("\\", "/"),
+                        "size": int(st.st_size),
+                        "modified": int(st.st_mtime),
+                        "suggested_keep": pos == 0,
+                        "quality_reason": best_reason if pos == 0 else None,
+                        "ext": fp.suffix.lower().lstrip("."),
+                        "is_image": False,
+                        "is_video": True,
+                        "width": w,
+                        "height": h,
+                        "duration": dur,
+                        "fps": fps_v,
+                        "bitrate_kbps": br_v,
+                        "codec": vc_v,
+                    })
+                gid = hashlib.sha256("|".join(sorted(f["path"] for f in files_out)).encode("utf-8")).hexdigest()[:14]
+                visual_groups_out.append({
+                    "hash": f"vis-{gid}",
+                    "size": int(detailed[0][1].st_size),
+                    "count": len(files_out),
+                    "wasted_bytes": wasted,
+                    "category": "videos",
+                    "match_type": "visual",
+                    "match_subtype": "visual_duplicate",
+                    "similarity_pct": avg_comb,
+                    "struct_pct": avg_spct,
+                    "color_pct": avg_cpct,
+                    "visual_detail": det_txt,
+                    "files": files_out,
+                })
+
+            # Build video clip/cut groups (grouped by long video)
+            clips_by_long: Dict[int, List[Tuple[int, float, int, int, int, int, int]]] = defaultdict(list)
+            for long_idx, short_idx, off_s, sim_c, spct_c, cpct_c, conf_n, cov_pct in clip_matches:
+                # Skip if already inside the exact same visual duplicate cluster
+                if _find_v(long_idx) == _find_v(short_idx):
+                    continue
+                clips_by_long[long_idx].append((short_idx, off_s, sim_c, spct_c, cpct_c, conf_n, cov_pct))
+
+            for long_idx, cuts in clips_by_long.items():
+                long_fp, long_st, _tl_l, long_dur = vid_entries[long_idx]
+                long_det = _build_detailed_item(long_fp, long_st, True)
+                long_disp = _display_path(long_fp)
+                long_dur_txt = _fmt_offset_short(long_dur or long_det[4] or 0.0)
+
+                cuts.sort(key=lambda x: x[1])
+                best_cut = max(cuts, key=lambda x: x[2])
+                files_out = [{
+                    "name": long_fp.name,
+                    "path": long_disp,
+                    "dir": str(Path(long_disp).parent).replace("\\", "/"),
+                    "size": int(long_st.st_size),
+                    "modified": int(long_st.st_mtime),
+                    "suggested_keep": True,
+                    "quality_reason": f"Vídeo completo ({long_dur_txt})",
+                    "ext": long_fp.suffix.lower().lstrip("."),
+                    "is_image": False,
+                    "is_video": True,
+                    "width": long_det[2],
+                    "height": long_det[3],
+                    "duration": long_det[4],
+                    "fps": long_det[5],
+                    "bitrate_kbps": long_det[6],
+                    "codec": long_det[7],
+                    "clip_offset_sec": 0.0,
+                    "clip_coverage_pct": 100,
+                }]
+                wasted = 0
+                for short_idx, off_s, _sim_c, _spct_c, _cpct_c, _conf_n, cov_pct in cuts:
+                    s_fp, s_st, _tl_s, _s_dur = vid_entries[short_idx]
+                    s_det = _build_detailed_item(s_fp, s_st, True)
+                    s_disp = _display_path(s_fp)
+                    wasted += int(s_st.st_size)
+                    files_out.append({
+                        "name": s_fp.name,
+                        "path": s_disp,
+                        "dir": str(Path(s_disp).parent).replace("\\", "/"),
+                        "size": int(s_st.st_size),
+                        "modified": int(s_st.st_mtime),
+                        "suggested_keep": False,
+                        "quality_reason": None,
+                        "ext": s_fp.suffix.lower().lstrip("."),
+                        "is_image": False,
+                        "is_video": True,
+                        "width": s_det[2],
+                        "height": s_det[3],
+                        "duration": s_det[4],
+                        "fps": s_det[5],
+                        "bitrate_kbps": s_det[6],
+                        "codec": s_det[7],
+                        "clip_offset_sec": off_s,
+                        "clip_coverage_pct": cov_pct,
+                    })
+                visual_wasted += wasted
+                gid = hashlib.sha256("|".join(sorted(f["path"] for f in files_out)).encode("utf-8")).hexdigest()[:14]
+                detail_clip = (
+                    f"{best_cut[5]}/3 quadros confirmados · Estrutura {best_cut[3]}% · Cor {best_cut[4]}% · ~{best_cut[6]}% da duração"
+                )
+                visual_groups_out.append({
+                    "hash": f"clip-{gid}",
+                    "size": int(long_st.st_size),
+                    "count": len(files_out),
+                    "wasted_bytes": wasted,
+                    "category": "videos",
+                    "match_type": "visual",
+                    "match_subtype": "clip_match",
+                    "similarity_pct": best_cut[2],
+                    "struct_pct": best_cut[3],
+                    "color_pct": best_cut[4],
+                    "visual_detail": detail_clip,
+                    "clip_offset_sec": best_cut[1],
+                    "coverage_pct": best_cut[6],
+                    "files": files_out,
+                })
+
+        visual_groups_out.sort(key=lambda g: (0 if g.get("match_subtype") == "clip_match" else 1, -g["wasted_bytes"]))
+        visual_groups_out = visual_groups_out[:60]
 
     # Prune deleted paths under root_dir on full recursive scans
     if recursive and not exclude_set:
@@ -1484,6 +2004,7 @@ def _scan_dup_root(
         subfolders,
         cache_hits,
         cache_computed,
+        visual_pending_videos,
     )
 
 
@@ -1496,6 +2017,11 @@ def find_duplicates(
     recursive: bool = True,
     exclude_dirs: Optional[List[str]] = None,
     force_refresh: bool = False,
+    detect_clips: bool = True,
+    sensitivity: str = "balanced",
+    deep_visual: bool = False,
+    progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
     min_size_bytes: int = 1024,
     max_groups: int = 100,
 ) -> Dict[str, Any]:
@@ -1508,6 +2034,7 @@ def find_duplicates(
     pub_subfolders: List[str] = []
     c_hits = 0
     c_comp = 0
+    pub_pending_v = 0
 
     if not vault_only:
         (
@@ -1520,6 +2047,7 @@ def find_duplicates(
             pub_subfolders,
             c_hits,
             c_comp,
+            pub_pending_v,
         ) = _scan_dup_root(
             scan_root.resolve(),
             is_vault=False,
@@ -1529,6 +2057,11 @@ def find_duplicates(
             recursive=recursive,
             exclude_dirs=exclude_dirs,
             force_refresh=force_refresh,
+            detect_clips=detect_clips,
+            sensitivity=sensitivity,
+            deep_visual=deep_visual,
+            progress_cb=progress_cb,
+            cancel_check=cancel_check,
         )
 
     v_groups: List[Dict[str, Any]] = []
@@ -1540,8 +2073,9 @@ def find_duplicates(
     v_subfolders: List[str] = []
     vc_hits = 0
     vc_comp = 0
+    v_pending_v = 0
     v_root = (vault_scan_root or VAULT_OPEN_DIR).resolve()
-    if vault_unlocked:
+    if vault_unlocked and not (cancel_check is not None and cancel_check()):
         (
             v_groups,
             v_wasted,
@@ -1552,6 +2086,7 @@ def find_duplicates(
             v_subfolders,
             vc_hits,
             vc_comp,
+            v_pending_v,
         ) = _scan_dup_root(
             v_root,
             is_vault=True,
@@ -1561,6 +2096,11 @@ def find_duplicates(
             recursive=recursive,
             exclude_dirs=exclude_dirs if vault_only else None,
             force_refresh=force_refresh,
+            detect_clips=detect_clips,
+            sensitivity=sensitivity,
+            deep_visual=deep_visual,
+            progress_cb=progress_cb if vault_only else None,
+            cancel_check=cancel_check,
         )
 
     if vault_only:
@@ -1585,6 +2125,7 @@ def find_duplicates(
         "visual_groups": vis_groups,
         "vault_visual_wasted_bytes": v_vis_wasted,
         "vault_visual_groups": v_vis_groups,
+        "visual_pending_videos": (v_pending_v if vault_only else (pub_pending_v + v_pending_v)),
         "subfolders": v_subfolders if vault_only else pub_subfolders,
         "recursive": recursive,
         "cache_hits": vc_hits if vault_only else (c_hits + vc_hits),

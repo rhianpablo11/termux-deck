@@ -59,7 +59,7 @@ import { MoveJobsModal } from '../components/MoveJobsModal';
 import { StorageManagerModal } from '../components/StorageManagerModal';
 import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
 import { clearVaultPreviewCache, VideoHoverThumb } from '../components/VideoHoverThumb';
-import type { FileBookmark, FileEntry, MoveJobsResponse, MovePolicy, SubtitleTrack, UpscalePreviewStatus, UpscaleStatus, VaultEncryptedEntry, VaultNavTarget, VaultStatus } from '../lib/types';
+import type { DupBgScanStatus, FileBookmark, FileEntry, MoveJobsResponse, MovePolicy, SubtitleTrack, UpscalePreviewStatus, UpscaleStatus, VaultEncryptedEntry, VaultNavTarget, VaultStatus } from '../lib/types';
 
 interface Props {
   canFiles?: boolean;
@@ -177,6 +177,7 @@ export function VaultView({
   const [moveJobsData, setMoveJobsData] = useState<MoveJobsResponse | null>(null);
   const [moveJobsOpen, setMoveJobsOpen] = useState(false);
   const prevMoveActiveRef = useRef(0);
+  const [dupBgScan, setDupBgScan] = useState<DupBgScanStatus | null>(null);
   const [metadataTarget, setMetadataTarget] = useState<{ path: string; name: string } | null>(null);
   const [storageOpen, setStorageOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -273,6 +274,7 @@ export function VaultView({
     setBatchMoveOpen(false);
     setMoveJobsOpen(false);
     setMoveJobsData(null);
+    setDupBgScan(null);
     prevMoveActiveRef.current = 0;
     setMetadataTarget(null);
     setStorageOpen(false);
@@ -473,6 +475,27 @@ export function VaultView({
     const id = window.setInterval(loadVaultMoveJobs, 1500);
     return () => window.clearInterval(id);
   }, [status?.unlocked, moveJobsData?.active_count, loadVaultMoveJobs]);
+
+  const loadVaultDupBgScan = useCallback(async () => {
+    if (!status?.unlocked) return;
+    try {
+      const st = await api.vaultGetDupBgScan();
+      setDupBgScan(st);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 423) setDupBgScan(null);
+    }
+  }, [status?.unlocked]);
+
+  useEffect(() => {
+    if (!status?.unlocked) return;
+    loadVaultDupBgScan();
+  }, [status?.unlocked, loadVaultDupBgScan]);
+
+  useEffect(() => {
+    if (!status?.unlocked || dupBgScan?.status !== 'running') return;
+    const id = window.setInterval(loadVaultDupBgScan, 2000);
+    return () => window.clearInterval(id);
+  }, [status?.unlocked, dupBgScan?.status, loadVaultDupBgScan]);
 
   const handleVaultBatchMove = async (e: FormEvent) => {
     e.preventDefault();
@@ -1369,6 +1392,18 @@ export function VaultView({
             <HardDrive className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Espaço & Duplicados</span>
           </button>
+
+          {dupBgScan && dupBgScan.status === 'running' && (
+            <button
+              type="button"
+              onClick={() => setStorageOpen(true)}
+              className="btn-secondary py-1.5 px-2.5 text-xs border-violet-500/45 bg-violet-500/15 text-violet-200"
+              title="Varredura visual do Cofre em andamento"
+            >
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <span className="font-mono text-[11px]">Visual {dupBgScan.percent}%</span>
+            </button>
+          )}
 
           {moveJobsData &&
             (moveJobsData.active_count > 0 ||

@@ -148,11 +148,16 @@ export function DuplicateCompareModal({
       ? api.vaultOpenThumbUrl(item.path, large ? 720 : 480)
       : api.thumbUrl(item.path, large ? 720 : 480);
 
-  // Reset media state when switching compared files
+  // Reset media state when switching compared files (auto-align clip/cut offset if provided)
   useEffect(() => {
+    const autoOff =
+      Math.round(((left.clip_offset_sec || 0) - (right.clip_offset_sec || 0)) * 10) / 10;
+    const isClipAligned = bothVideos && Math.abs(autoOff) >= 0.5;
+    const initL = isClipAligned ? Math.max(0, -autoOff) : 0;
+    const initR = isClipAligned ? Math.max(0, initL + autoOff) : 0;
     setPlaying(false);
-    setCurrentTime(0);
-    setOffsetSec(0);
+    setCurrentTime(initL);
+    setOffsetSec(isClipAligned ? autoOff : 0);
     setSpeed(1);
     setZoom(1);
     setPan({ x: 0, y: 0 });
@@ -162,10 +167,10 @@ export function DuplicateCompareModal({
     setRightMeta({});
     setLeftErr(false);
     setRightErr(false);
-    resumeRef.current = { leftT: 0, rightT: 0, playing: false };
+    resumeRef.current = { leftT: initL, rightT: initR, playing: false };
     leftVideoRef.current?.pause();
     rightVideoRef.current?.pause();
-  }, [left.path, right.path]);
+  }, [left.path, right.path, left.clip_offset_sec, right.clip_offset_sec, bothVideos]);
 
   // Pause both on unmount
   useEffect(() => {
@@ -767,8 +772,17 @@ export function DuplicateCompareModal({
               {bothVideos ? 'Comparação sincronizada de vídeos' : 'Comparação visual'}
             </h4>
             <span className="rounded-full border border-violet-500/30 bg-violet-500/15 px-2 py-0.5 font-mono text-[10px] text-violet-200">
-              {isVisualGroup ? `~${group.similarity_pct ?? 90}% similar` : 'SHA-256 exato'}
+              {group.match_subtype === 'clip_match'
+                ? `Corte · ~${group.similarity_pct ?? 90}%`
+                : isVisualGroup
+                ? `~${group.similarity_pct ?? 90}% similar`
+                : 'SHA-256 exato'}
             </span>
+            {group.visual_detail && (
+              <span className="rounded-full border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-[10px] text-zinc-300">
+                {group.visual_detail}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -886,9 +900,21 @@ export function DuplicateCompareModal({
                 {Math.abs(durDiff) >= 0.4 && (
                   <span className="rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-sans font-medium text-amber-200">
                     Δ {durDiff > 0 ? '+' : ''}
-                    {durDiff.toFixed(1)}s (possível vinheta/corte)
+                    {durDiff.toFixed(1)}s {group.match_subtype === 'clip_match' ? '(corte detectado)' : '(possível vinheta/corte)'}
                   </span>
                 )}
+              </span>
+            )}
+            {bothVideos && group.match_subtype === 'clip_match' && Math.abs(offsetSec) >= 0.5 && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-sans font-medium text-emerald-300">
+                <span>Alinhado em {fmtSec(Math.abs(offsetSec))}</span>
+                <button
+                  type="button"
+                  onClick={() => applyOffset(0)}
+                  className="underline hover:text-white"
+                >
+                  Zerar
+                </button>
               </span>
             )}
           </div>

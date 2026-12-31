@@ -92,6 +92,7 @@ from .models import (
     DownloadImagesBatchRequest,
     DownloadJobCreate,
     DownloadProbeRequest,
+    DupBgScanStartRequest,
     FileContentUpdate,
     FtpConfigUpdate,
     ImageUpscaleApplyRequest,
@@ -141,7 +142,7 @@ from .models import (
 from .process_manager import process_manager
 from .telemetry import collect_telemetry
 from .terminal import terminal_websocket
-from . import archives, image_upscaler, move_jobs, storage_tools, subtitles, torrents, upscaler, vault
+from . import archives, dup_jobs, image_upscaler, move_jobs, storage_tools, subtitles, torrents, upscaler, vault
 
 ensure_dirs()
 
@@ -909,8 +910,13 @@ def files_duplicates(
     recursive: bool = Query(default=True),
     exclude_dir: Optional[List[str]] = Query(default=None),
     force_refresh: bool = Query(default=False),
+    detect_clips: Optional[bool] = Query(default=None),
+    sensitivity: Optional[str] = Query(default=None),
     user: Dict[str, Any] = Depends(require_auth),
 ) -> Dict[str, Any]:
+    cfg = load_media_settings()
+    eff_clips = bool(cfg.get("dup_detect_clips", True)) if detect_clips is None else bool(detect_clips)
+    eff_sens = str(sensitivity or cfg.get("dup_visual_sensitivity") or "balanced").lower()
     if vault_only:
         if not has_permission(user, "vault"):
             raise HTTPException(status_code=403, detail="Você não tem permissão para acessar o Cofre.")
@@ -931,6 +937,8 @@ def files_duplicates(
             recursive=recursive,
             exclude_dirs=exclude_dir,
             force_refresh=force_refresh,
+            detect_clips=eff_clips,
+            sensitivity=eff_sens,
         )
     if not has_permission(user, "files"):
         raise HTTPException(status_code=403, detail="Você não tem permissão para acessar Arquivos.")
@@ -951,6 +959,132 @@ def files_duplicates(
         recursive=recursive,
         exclude_dirs=exclude_dir,
         force_refresh=force_refresh,
+        detect_clips=eff_clips,
+        sensitivity=eff_sens,
+    )
+
+
+@app.post("/api/files/duplicates/scan")
+def files_dup_bg_scan_start(
+    body: DupBgScanStartRequest,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    eff_root = _effective_root(scope, root)
+    if body.path and body.path.strip():
+        scan_root = _resolve_path(body.path.strip(), scope=scope, custom_root=root)
+    else:
+        scan_root = eff_root if eff_root is not None else Path.home().resolve()
+    if not scan_root.exists() or not scan_root.is_dir():
+        raise HTTPException(status_code=404, detail="Pasta não encontrada.")
+    return dup_jobs.start_scan(
+        scan_root,
+        is_vault=False,
+        owner=user["username"],
+        recursive=body.recursive,
+        exclude_dirs=body.exclude_dirs,
+        detect_clips=body.detect_clips,
+        sensitivity=body.sensitivity,
+        force_refresh=body.force_refresh,
+    )
+
+
+@app.get("/api/files/duplicates/scan")
+def files_dup_bg_scan_status(
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    return dup_jobs.get_scan_status(
+        is_vault=False,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
+
+
+@app.post("/api/files/duplicates/scan/cancel")
+def files_dup_bg_scan_cancel(
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    return dup_jobs.cancel_scan(
+        is_vault=False,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
+
+
+@app.delete("/api/files/duplicates/scan")
+def files_dup_bg_scan_clear(
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    return dup_jobs.clear_scan(
+        is_vault=False,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
+
+
+@app.post("/api/vault/open/duplicates/scan")
+def vault_dup_bg_scan_start(
+    body: DupBgScanStartRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    v_root = (
+        vault._resolve_open_path(body.vault_subpath)
+        if (body.vault_subpath and body.vault_subpath.strip())
+        else vault.VAULT_OPEN_DIR
+    )
+    if not v_root.exists() or not v_root.is_dir():
+        raise HTTPException(status_code=404, detail="Pasta do Cofre não encontrada.")
+    return dup_jobs.start_scan(
+        v_root,
+        is_vault=True,
+        vault_subpath=body.vault_subpath,
+        owner=user["username"],
+        recursive=body.recursive,
+        exclude_dirs=body.exclude_dirs,
+        detect_clips=body.detect_clips,
+        sensitivity=body.sensitivity,
+        force_refresh=body.force_refresh,
+    )
+
+
+@app.get("/api/vault/open/duplicates/scan")
+def vault_dup_bg_scan_status(
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    return dup_jobs.get_scan_status(
+        is_vault=True,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
+
+
+@app.post("/api/vault/open/duplicates/scan/cancel")
+def vault_dup_bg_scan_cancel(
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    return dup_jobs.cancel_scan(
+        is_vault=True,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
+
+
+@app.delete("/api/vault/open/duplicates/scan")
+def vault_dup_bg_scan_clear(
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    return dup_jobs.clear_scan(
+        is_vault=True,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
     )
 
 

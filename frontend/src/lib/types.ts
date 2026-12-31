@@ -440,6 +440,9 @@ export interface MediaSettings {
   grid_cols_mobile?: 'auto' | '1' | '2' | '3' | '4';
   grid_cols_desktop?: 'auto' | '3' | '4' | '5' | '6';
   move_case_insensitive_conflict?: boolean;
+  dup_detect_clips?: boolean;
+  dup_visual_sensitivity?: 'strict' | 'balanced' | 'broad';
+  dup_bg_scan_enabled?: boolean;
 }
 
 export type MovePolicy = 'review' | 'rename' | 'overwrite';
@@ -919,6 +922,8 @@ export interface DuplicateItem {
   fps?: number | null;
   bitrate_kbps?: number | null;
   codec?: string | null;
+  clip_offset_sec?: number | null;
+  clip_coverage_pct?: number | null;
 }
 
 export interface DuplicateGroup {
@@ -928,7 +933,13 @@ export interface DuplicateGroup {
   wasted_bytes: number;
   category: string;
   match_type?: 'exact' | 'visual';
+  match_subtype?: 'exact' | 'visual_duplicate' | 'clip_match';
   similarity_pct?: number;
+  struct_pct?: number | null;
+  color_pct?: number | null;
+  visual_detail?: string | null;
+  clip_offset_sec?: number | null;
+  coverage_pct?: number | null;
   files: DuplicateItem[];
 }
 
@@ -945,10 +956,37 @@ export interface DuplicatesReport {
   visual_groups?: DuplicateGroup[];
   vault_visual_wasted_bytes?: number;
   vault_visual_groups?: DuplicateGroup[];
+  visual_pending_videos?: number;
   subfolders?: string[];
   recursive?: boolean;
   cache_hits?: number;
   cache_computed?: number;
+}
+
+export interface DupBgScanStatus {
+  id: string | null;
+  status: 'idle' | 'running' | 'completed' | 'cancelled' | 'failed' | 'interrupted';
+  scope_label: string;
+  target_path: string | null;
+  vault_subpath: string | null;
+  recursive: boolean;
+  detect_clips: boolean;
+  sensitivity: 'strict' | 'balanced' | 'broad';
+  phase: string;
+  current_file: string;
+  processed: number;
+  total: number;
+  percent: number;
+  cache_hits: number;
+  computed: number;
+  groups_found: number;
+  clip_groups_found: number;
+  started_at: number | null;
+  updated_at: number | null;
+  finished_at: number | null;
+  eta_seconds: number | null;
+  error: string | null;
+  result: DuplicatesReport | null;
 }
 
 export interface FilesNavTarget {

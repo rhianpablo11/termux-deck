@@ -7,6 +7,7 @@ import type {
   DownloaderStatus,
   DownloadJob,
   DownloadProbeResult,
+  DupBgScanStatus,
   DuplicatesReport,
   FileBookmark,
   FileContentResponse,
@@ -355,6 +356,8 @@ export const api = {
       recursive?: boolean;
       excludeDirs?: string[];
       forceRefresh?: boolean;
+      detectClips?: boolean;
+      sensitivity?: string;
     }
   ) => {
     const params = new URLSearchParams();
@@ -364,12 +367,48 @@ export const api = {
     if (opts?.vaultSubpath) params.set('vault_subpath', opts.vaultSubpath);
     if (opts?.recursive === false) params.set('recursive', 'false');
     if (opts?.forceRefresh) params.set('force_refresh', 'true');
+    if (opts?.detectClips !== undefined) params.set('detect_clips', opts.detectClips ? 'true' : 'false');
+    if (opts?.sensitivity) params.set('sensitivity', opts.sensitivity);
     if (opts?.excludeDirs && opts.excludeDirs.length > 0) {
       for (const d of opts.excludeDirs) params.append('exclude_dir', d);
     }
     const qs = params.toString();
     return request<DuplicatesReport>(`/api/files/duplicates${qs ? `?${qs}` : ''}`);
   },
+  startDupBgScan: (body: {
+    path?: string;
+    recursive?: boolean;
+    exclude_dirs?: string[];
+    detect_clips?: boolean;
+    sensitivity?: string;
+    force_refresh?: boolean;
+  }) =>
+    request<DupBgScanStatus>('/api/files/duplicates/scan', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getDupBgScan: () => request<DupBgScanStatus>('/api/files/duplicates/scan'),
+  cancelDupBgScan: () =>
+    request<DupBgScanStatus>('/api/files/duplicates/scan/cancel', { method: 'POST' }),
+  clearDupBgScan: () =>
+    request<DupBgScanStatus>('/api/files/duplicates/scan', { method: 'DELETE' }),
+  vaultStartDupBgScan: (body: {
+    vault_subpath?: string;
+    recursive?: boolean;
+    exclude_dirs?: string[];
+    detect_clips?: boolean;
+    sensitivity?: string;
+    force_refresh?: boolean;
+  }) =>
+    request<DupBgScanStatus>('/api/vault/open/duplicates/scan', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  vaultGetDupBgScan: () => request<DupBgScanStatus>('/api/vault/open/duplicates/scan'),
+  vaultCancelDupBgScan: () =>
+    request<DupBgScanStatus>('/api/vault/open/duplicates/scan/cancel', { method: 'POST' }),
+  vaultClearDupBgScan: () =>
+    request<DupBgScanStatus>('/api/vault/open/duplicates/scan', { method: 'DELETE' }),
   downloadUrl: (path: string, inline = false, sig?: string) =>
     `/api/files/download?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}${
       inline && sig ? `&m=${encodeURIComponent(sig)}${_ceSuffix()}` : ''
