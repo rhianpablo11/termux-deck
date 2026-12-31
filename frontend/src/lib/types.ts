@@ -312,6 +312,9 @@ export interface DownloadJob {
   size?: string | null;
   filepath?: string | null;
   error?: string | null;
+  integrity?: 'ok' | 'corrupted' | 'missing' | 'encrypted' | 'unchecked';
+  integrity_error?: string | null;
+  integrity_checked_at?: number | null;
   created_at: number;
   finished_at?: number | null;
 }
@@ -950,6 +953,8 @@ export interface DuplicateItem {
   codec?: string | null;
   clip_offset_sec?: number | null;
   clip_coverage_pct?: number | null;
+  corrupted?: boolean;
+  integrity_error?: string | null;
 }
 
 export interface DuplicateGroup {

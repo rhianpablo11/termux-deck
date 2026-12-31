@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   Copy,
@@ -106,6 +107,8 @@ export function DownloaderView({
   const [probing, setProbing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [updatingEngine, setUpdatingEngine] = useState(false);
+  const [verifyingIntegrity, setVerifyingIntegrity] = useState(false);
+  const [redownloadingId, setRedownloadingId] = useState<string | null>(null);
   const [downloaderMode, setDownloaderMode] = useState<'media' | 'images'>('media');
   const [imageProbe, setImageProbe] = useState<ImageProbeResult | null>(null);
   const [imageProbing, setImageProbing] = useState(false);
@@ -1107,26 +1110,110 @@ export function DownloaderView({
 
       {/* Fila e Histórico */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-base font-semibold text-zinc-100">
               Fila & Histórico ({jobs.length})
             </h3>
             <p className="text-xs text-zinc-400">
-              Até 2 downloads simultâneos para preservar a RAM do servidor
+              Até 2 downloads simultâneos · verificação automática de integridade ao concluir
             </p>
           </div>
-          {jobs.some((j) => ['done', 'error', 'canceled'].includes(j.status)) && (
-            <button
-              type="button"
-              onClick={handleClearHistory}
-              className="btn-secondary py-1.5 px-3 text-xs"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Limpar histórico
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {jobs.some((j) => j.status === 'done') && (
+              <button
+                type="button"
+                disabled={verifyingIntegrity}
+                onClick={async () => {
+                  setVerifyingIntegrity(true);
+                  try {
+                    const res = await api.verifyDownloaderIntegrity();
+                    onNotify(
+                      res.corrupted_count > 0 ? 'err' : 'ok',
+                      `Integridade: ${res.ok_count} íntegro(s)` +
+                        (res.corrupted_count > 0 ? ` · ${res.corrupted_count} corrompido(s)` : '') +
+                        (res.missing_count > 0 ? ` · ${res.missing_count} ausente(s)` : '') +
+                        (res.encrypted_count > 0 ? ` · ${res.encrypted_count} AES-256` : '')
+                    );
+                    await refreshJobs();
+                  } catch (err) {
+                    handleError(err);
+                  } finally {
+                    setVerifyingIntegrity(false);
+                  }
+                }}
+                className="btn-secondary py-1.5 px-3 text-xs disabled:opacity-50"
+                title="Verifica se os downloads antigos (e do Cofre se destrancado) estão íntegros e decodificáveis"
+              >
+                {verifyingIntegrity ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                )}
+                <span>{verifyingIntegrity ? 'Verificando...' : 'Verificar integridade'}</span>
+              </button>
+            )}
+            {jobs.some((j) => ['done', 'error', 'canceled'].includes(j.status)) && (
+              <button
+                type="button"
+                onClick={handleClearHistory}
+                className="btn-secondary py-1.5 px-3 text-xs"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Limpar histórico
+              </button>
+            )}
+          </div>
         </div>
+
+        {(() => {
+          const corruptedJobs = jobs.filter(
+            (j) => j.status === 'done' && j.integrity === 'corrupted' && (j.source_url || j.url)
+          );
+          if (corruptedJobs.length === 0) return null;
+          return (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/35 bg-red-500/10 px-3.5 py-2.5 text-xs">
+              <div className="flex items-center gap-2 text-red-200">
+                <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
+                <span>
+                  <strong>{corruptedJobs.length}</strong> download(s) corrompido(s) detectado(s).
+                  Os arquivos quebrados irão para a Lixeira antes de rebaixar.
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={redownloadingId !== null}
+                onClick={async () => {
+                  setRedownloadingId('__all__');
+                  let started = 0;
+                  let failed = 0;
+                  for (const cj of corruptedJobs) {
+                    try {
+                      await api.redownloadCorruptedJob(cj.id);
+                      started += 1;
+                    } catch {
+                      failed += 1;
+                    }
+                  }
+                  setRedownloadingId(null);
+                  onNotify(
+                    failed > 0 ? 'err' : 'ok',
+                    `${started} re-download(s) enfileirado(s)${failed > 0 ? ` · ${failed} falha(s)` : ''}.`
+                  );
+                  await refreshJobs();
+                }}
+                className="btn-danger py-1.5 px-3 text-xs inline-flex items-center gap-1.5 shrink-0"
+              >
+                {redownloadingId === '__all__' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw className="h-3.5 w-3.5" />
+                )}
+                Rebaixar todos ({corruptedJobs.length})
+              </button>
+            </div>
+          );
+        })()}
 
         <div className="space-y-2.5">
           {jobs.map((job) => {
@@ -1167,6 +1254,29 @@ export function DownloaderView({
                         <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
                           <ShieldCheck className="h-2.5 w-2.5" />
                           {job.auto_encrypted ? 'Movido → AES-256' : 'Auto → AES-256'}
+                        </span>
+                      )}
+                      {job.status === 'done' && job.integrity === 'ok' && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                          <ShieldCheck className="h-2.5 w-2.5" />
+                          Íntegro
+                        </span>
+                      )}
+                      {job.status === 'done' && job.integrity === 'corrupted' && (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full border border-red-500/40 bg-red-500/20 px-2 py-0.5 text-[10px] font-semibold text-red-200"
+                          title={job.integrity_error || 'Arquivo corrompido'}
+                        >
+                          <AlertTriangle className="h-2.5 w-2.5" />
+                          Corrompido
+                        </span>
+                      )}
+                      {job.status === 'done' && job.integrity === 'missing' && (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full border border-white/[0.1] bg-white/[0.05] px-2 py-0.5 text-[10px] font-medium text-zinc-400"
+                          title={job.integrity_error || 'Arquivo não encontrado'}
+                        >
+                          Ausente
                         </span>
                       )}
                       <span className="rounded-md bg-white/[0.05] px-1.5 py-0.5 text-[10px] font-mono text-zinc-400">
@@ -1293,16 +1403,44 @@ export function DownloaderView({
                     )}
                     {!active && (job.source_url || job.url) && (
                       <>
-                        <button
-                          type="button"
-                          disabled={submitting}
-                          onClick={() => handleRedownload(job)}
-                          className="btn-secondary py-1.5 px-2.5 text-xs"
-                          title="Baixar novamente com este link"
-                        >
-                          <RotateCcw className="h-3.5 w-3.5" />
-                          <span className="hidden md:inline">Baixar de novo</span>
-                        </button>
+                        {job.integrity === 'corrupted' ? (
+                          <button
+                            type="button"
+                            disabled={redownloadingId !== null}
+                            onClick={async () => {
+                              setRedownloadingId(job.id);
+                              try {
+                                await api.redownloadCorruptedJob(job.id);
+                                onNotify('ok', 'Arquivo quebrado enviado à Lixeira e novo download iniciado.');
+                                await refreshJobs();
+                              } catch (err) {
+                                handleError(err);
+                              } finally {
+                                setRedownloadingId(null);
+                              }
+                            }}
+                            className="btn-danger py-1.5 px-2.5 text-xs"
+                            title="Move o arquivo corrompido para a Lixeira e baixa novamente"
+                          >
+                            {redownloadingId === job.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <RotateCcw className="h-3.5 w-3.5" />
+                            )}
+                            <span>Corrigir</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => handleRedownload(job)}
+                            className="btn-secondary py-1.5 px-2.5 text-xs"
+                            title="Baixar novamente com este link"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            <span className="hidden md:inline">Baixar de novo</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {

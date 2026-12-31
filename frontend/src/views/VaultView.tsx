@@ -495,7 +495,7 @@ export function VaultView({
   const loadVaultDupBgScan = useCallback(async () => {
     if (!status?.unlocked) return;
     try {
-      const st = await api.vaultGetDupBgScan();
+      const st = await api.vaultGetDupBgScan(false);
       setDupBgScan(st);
     } catch (err) {
       if (err instanceof ApiError && err.status === 423) setDupBgScan(null);

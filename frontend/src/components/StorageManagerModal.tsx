@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Columns2,
   Copy,
@@ -116,7 +116,9 @@ export function StorageManagerModal({
   const [bgScan, setBgScan] = useState<DupBgScanStatus | null>(null);
   const [bgStarting, setBgStarting] = useState(false);
   const [bgEnabled, setBgEnabled] = useState(true);
-  const [prevBgRunning, setPrevBgRunning] = useState(false);
+  const prevBgRunningRef = useRef(false);
+  const skipNextDupFetchRef = useRef(false);
+  const [visibleCount, setVisibleCount] = useState(25);
 
   useEffect(() => {
     if (!open) return;
@@ -154,15 +156,21 @@ export function StorageManagerModal({
 
   const applyDuplicatesReport = useCallback((res: DuplicatesReport) => {
     setDups(res);
-    // Pre-select extra exact copies (keep visual similar & clip groups unchecked for safe user review)
+    setVisibleCount(25);
+    // Pre-select extra exact copies safely: NEVER pre-select a healthy file when another copy is corrupted,
+    // and never pre-select anything when ALL copies in a group are corrupted.
     const pubSel = new Set<string>();
     for (const g of res.groups) {
+      const anyHealthy = g.files.some((f) => !f.corrupted);
+      if (!anyHealthy) continue;
       for (const f of g.files) {
         if (!f.suggested_keep) pubSel.add(f.path);
       }
     }
     const vSel = new Set<string>();
     for (const g of res.vault_groups) {
+      const anyHealthy = g.files.some((f) => !f.corrupted);
+      if (!anyHealthy) continue;
       for (const f of g.files) {
         if (!f.suggested_keep) vSel.add(f.path);
       }
@@ -171,25 +179,103 @@ export function StorageManagerModal({
     setSelectedVaultDupPaths(vSel);
   }, []);
 
-  const loadBgScan = useCallback(async () => {
-    const useVault = vaultOnly || scope === 'vault' || scope === 'vault_folder';
-    try {
-      const st = useVault ? await api.vaultGetDupBgScan() : await api.getDupBgScan();
-      setBgScan(st);
-      if (prevBgRunning && st.status === 'completed' && st.result) {
-        applyDuplicatesReport(st.result);
-        onNotify(
-          'ok',
-          `Varredura visual concluída: ${st.groups_found} grupo(s)${
-            st.clip_groups_found > 0 ? ` (${st.clip_groups_found} corte(s))` : ''
-          }.`
-        );
+  const pruneDeletedPathsFromState = useCallback(
+    (pathsToRemove: Set<string>, isVaultTarget: boolean) => {
+      if (pathsToRemove.size === 0) return;
+      const pruneGroups = (list: DuplicateGroup[] | undefined) => {
+        if (!list) return list;
+        const out: DuplicateGroup[] = [];
+        for (const g of list) {
+          const files = g.files.filter((f) => !pathsToRemove.has(f.path));
+          if (files.length >= 2) {
+            const wasted =
+              g.match_type === 'exact'
+                ? g.size * (files.length - 1)
+                : files.slice(1).reduce((acc, f) => acc + f.size, 0);
+            out.push({ ...g, files, count: files.length, wasted_bytes: wasted });
+          }
+        }
+        return out;
+      };
+      const applyToReport = (rep: DuplicatesReport): DuplicatesReport => {
+        if (isVaultTarget) {
+          const vg = pruneGroups(rep.vault_groups) || [];
+          const vvg = pruneGroups(rep.vault_visual_groups) || [];
+          return {
+            ...rep,
+            vault_groups: vg,
+            vault_wasted_bytes: vg.reduce((a, g) => a + g.wasted_bytes, 0),
+            vault_visual_groups: vvg,
+            vault_visual_wasted_bytes: vvg.reduce((a, g) => a + g.wasted_bytes, 0),
+          };
+        }
+        const pg = pruneGroups(rep.groups) || [];
+        const pvg = pruneGroups(rep.visual_groups) || [];
+        return {
+          ...rep,
+          groups: pg,
+          group_count: pg.length,
+          wasted_bytes: pg.reduce((a, g) => a + g.wasted_bytes, 0),
+          visual_groups: pvg,
+          visual_wasted_bytes: pvg.reduce((a, g) => a + g.wasted_bytes, 0),
+        };
+      };
+      setDups((prev) => (prev ? applyToReport(prev) : prev));
+      setBgScan((prev) =>
+        prev && prev.result ? { ...prev, result: applyToReport(prev.result) } : prev
+      );
+      if (isVaultTarget) {
+        setSelectedVaultDupPaths((prev) => {
+          const next = new Set(prev);
+          pathsToRemove.forEach((p) => next.delete(p));
+          return next;
+        });
+      } else {
+        setSelectedDupPaths((prev) => {
+          const next = new Set(prev);
+          pathsToRemove.forEach((p) => next.delete(p));
+          return next;
+        });
       }
-      setPrevBgRunning(st.status === 'running');
-    } catch {
-      // ignore
-    }
-  }, [vaultOnly, scope, prevBgRunning, applyDuplicatesReport, onNotify]);
+    },
+    []
+  );
+
+  const loadBgScan = useCallback(
+    async (withResult = false) => {
+      const useVault = vaultOnly || scope === 'vault' || scope === 'vault_folder';
+      try {
+        const st = useVault
+          ? await api.vaultGetDupBgScan(withResult)
+          : await api.getDupBgScan(withResult);
+        if (prevBgRunningRef.current && st.status === 'completed' && !withResult) {
+          // Fetch full result ONCE when transitioning running -> completed
+          const full = useVault
+            ? await api.vaultGetDupBgScan(true)
+            : await api.getDupBgScan(true);
+          setBgScan(full);
+          prevBgRunningRef.current = false;
+          if (full.result) {
+            skipNextDupFetchRef.current = true;
+            setIncludeVisual(true);
+            applyDuplicatesReport(full.result);
+            onNotify(
+              'ok',
+              `Varredura visual concluída: ${full.groups_found} grupo(s)${
+                full.clip_groups_found > 0 ? ` (${full.clip_groups_found} corte(s))` : ''
+              }.`
+            );
+          }
+          return;
+        }
+        setBgScan(st);
+        prevBgRunningRef.current = st.status === 'running';
+      } catch {
+        // ignore
+      }
+    },
+    [vaultOnly, scope, applyDuplicatesReport, onNotify]
+  );
 
   useEffect(() => {
     if (!open || tab !== 'duplicates') return;
@@ -201,12 +287,12 @@ export function StorageManagerModal({
         setTrashDays(c.trash_retention_days || 30);
       })
       .catch(() => {});
-    loadBgScan();
+    loadBgScan(false);
   }, [open, tab, scope, loadBgScan]);
 
   useEffect(() => {
     if (!open || tab !== 'duplicates' || bgScan?.status !== 'running') return;
-    const id = window.setInterval(loadBgScan, 1500);
+    const id = window.setInterval(() => loadBgScan(false), 1500);
     return () => window.clearInterval(id);
   }, [open, tab, bgScan?.status, loadBgScan]);
 
@@ -228,7 +314,7 @@ export function StorageManagerModal({
             exclude_dirs: recursive ? Array.from(excludedDirs) : [],
           });
       setBgScan(st);
-      setPrevBgRunning(true);
+      prevBgRunningRef.current = true;
       onNotify('ok', 'Varredura visual profunda iniciada em segundo plano.');
     } catch (e) {
       if (e instanceof ApiError && e.status === 423) {
@@ -296,6 +382,10 @@ export function StorageManagerModal({
     if (tab === 'storage' && !vaultOnly) {
       loadStorage(scope === 'folder' && Boolean(currentPath));
     } else {
+      if (skipNextDupFetchRef.current) {
+        skipNextDupFetchRef.current = false;
+        return;
+      }
       loadDuplicates(scope, includeVisual, recursive, excludedDirs);
     }
   }, [open, tab, scope, currentPath, vaultOnly, includeVisual, recursive, excludedDirs, loadStorage, loadDuplicates]);
@@ -367,8 +457,10 @@ export function StorageManagerModal({
         } (${formatBytes(totalSelectedBytes)})${failed > 0 ? ` · ${failed} erro(s)` : ''}.`
       );
       setConfirmDeleteOpen(false);
+      // Update state locally for instant (<50ms) feedback without re-scanning everything!
+      pruneDeletedPathsFromState(new Set(selectedDupPaths), false);
+      pruneDeletedPathsFromState(new Set(selectedVaultDupPaths), true);
       onChanged?.();
-      await loadDuplicates(scope);
     } catch (e) {
       if (e instanceof ApiError && e.status === 423) {
         onError?.(e);
@@ -392,19 +484,7 @@ export function StorageManagerModal({
           permanent || !trashEnabled ? 'apagado permanentemente' : 'movido para a Lixeira'
         }.`
       );
-      if (isVault) {
-        setSelectedVaultDupPaths((prev) => {
-          const next = new Set(prev);
-          next.delete(item.path);
-          return next;
-        });
-      } else {
-        setSelectedDupPaths((prev) => {
-          const next = new Set(prev);
-          next.delete(item.path);
-          return next;
-        });
-      }
+      pruneDeletedPathsFromState(new Set([item.path]), isVault);
       const remaining = compareState.group.files.filter((f) => f.path !== item.path);
       if (remaining.length < 2) {
         setCompareState(null);
@@ -417,7 +497,6 @@ export function StorageManagerModal({
         });
       }
       onChanged?.();
-      await loadDuplicates(scope);
     } catch (e) {
       if (e instanceof ApiError && e.status === 423) {
         onError?.(e);
@@ -551,7 +630,15 @@ export function StorageManagerModal({
                       </span>
                       {f.suggested_keep && (
                         <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-300">
-                          {isVisual ? f.quality_reason || 'Melhor qualidade' : 'Sugerido manter'}
+                          {f.quality_reason || (isVisual ? 'Melhor qualidade' : 'Sugerido manter')}
+                        </span>
+                      )}
+                      {f.corrupted && (
+                        <span
+                          className="rounded bg-red-500/25 border border-red-500/40 px-1.5 py-0.5 text-[9px] font-semibold text-red-200"
+                          title={f.integrity_error || 'Arquivo corrompido'}
+                        >
+                          ⚠ Corrompido
                         </span>
                       )}
                       {isClip && !f.suggested_keep && f.clip_offset_sec != null && (
@@ -1065,7 +1152,7 @@ export function StorageManagerModal({
                   </div>
                 )}
 
-                {bgScan && bgScan.status === 'completed' && bgScan.result && bgScan.groups_found >= 0 && (
+                {bgScan && bgScan.status === 'completed' && bgScan.groups_found >= 0 && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.07] px-3 py-2 text-xs">
                     <span className="text-emerald-200">
                       Varredura em 2º plano pronta ({bgScan.scope_label}):{' '}
@@ -1074,10 +1161,20 @@ export function StorageManagerModal({
                     </span>
                     <button
                       type="button"
-                      onClick={() => {
-                        if (bgScan.result) {
+                      onClick={async () => {
+                        const useVault = vaultOnly || scope === 'vault' || scope === 'vault_folder';
+                        let res = bgScan.result;
+                        if (!res) {
+                          const full = useVault
+                            ? await api.vaultGetDupBgScan(true)
+                            : await api.getDupBgScan(true);
+                          setBgScan(full);
+                          res = full.result;
+                        }
+                        if (res) {
+                          skipNextDupFetchRef.current = true;
                           setIncludeVisual(true);
-                          applyDuplicatesReport(bgScan.result);
+                          applyDuplicatesReport(res);
                         }
                       }}
                       className="btn-secondary py-1 px-2.5 text-[11px]"
@@ -1187,14 +1284,14 @@ export function StorageManagerModal({
                     </div>
                   ) : (
                     <div className="space-y-3">
-                      {dups.groups.map((g) => renderGroup(g, false))}
+                      {dups.groups.slice(0, visibleCount).map((g) => renderGroup(g, false))}
                       {(dups.visual_groups?.length || 0) > 0 && (
                         <div className="space-y-2 pt-2 border-t border-violet-500/20">
                           <div className="flex items-center gap-1.5 text-[11px] font-semibold text-violet-200">
                             <Sparkles className="h-3.5 w-3.5" />
                             Visualmente parecidos ({formatBytes(dups.visual_wasted_bytes || 0)})
                           </div>
-                          {dups.visual_groups!.map((g) => renderGroup(g, false))}
+                          {dups.visual_groups!.slice(0, visibleCount).map((g) => renderGroup(g, false))}
                         </div>
                       )}
                       {(dups.vault_groups.length > 0 ||
@@ -1208,8 +1305,29 @@ export function StorageManagerModal({
                             )}
                             )
                           </div>
-                          {dups.vault_groups.map((g) => renderGroup(g, true))}
-                          {(dups.vault_visual_groups || []).map((g) => renderGroup(g, true))}
+                          {dups.vault_groups.slice(0, visibleCount).map((g) => renderGroup(g, true))}
+                          {(dups.vault_visual_groups || []).slice(0, visibleCount).map((g) => renderGroup(g, true))}
+                        </div>
+                      )}
+                      {(dups.groups.length > visibleCount ||
+                        (dups.visual_groups?.length || 0) > visibleCount ||
+                        dups.vault_groups.length > visibleCount ||
+                        (dups.vault_visual_groups?.length || 0) > visibleCount) && (
+                        <div className="flex items-center justify-center gap-2 pt-2">
+                          <button
+                            type="button"
+                            onClick={() => setVisibleCount((c) => c + 25)}
+                            className="btn-secondary text-xs py-1.5 px-3"
+                          >
+                            Mostrar mais 25
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setVisibleCount(10000)}
+                            className="btn-secondary text-xs py-1.5 px-3"
+                          >
+                            Mostrar todos
+                          </button>
                         </div>
                       )}
                     </div>

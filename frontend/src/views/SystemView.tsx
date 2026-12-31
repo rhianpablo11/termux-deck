@@ -342,7 +342,7 @@ export function SystemView({
   const loadDupBgStatus = useCallback(async (src: 'server' | 'vault' = dupBgSource) => {
     if (!canAdvanced) return;
     try {
-      const st = src === 'vault' ? await api.vaultGetDupBgScan() : await api.getDupBgScan();
+      const st = src === 'vault' ? await api.vaultGetDupBgScan(false) : await api.getDupBgScan(false);
       setDupBgStatus(st);
     } catch (e) {
       if (src === 'vault') {
@@ -368,7 +368,7 @@ export function SystemView({
       setDupBgVaultUnlocked(true);
       const [dirs, st] = await Promise.all([
         api.vaultOpenDirs().catch(() => ['']),
-        api.vaultGetDupBgScan().catch(() => null),
+        api.vaultGetDupBgScan(false).catch(() => null),
       ]);
       setDupBgVaultDirs(dirs.length > 0 ? dirs : ['']);
       setDupBgStatus(st);

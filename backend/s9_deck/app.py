@@ -842,6 +842,28 @@ def files_trash_empty(
     )
 
 
+@app.get("/api/files/trash/{item_id}/media")
+def files_trash_media(
+    item_id: str,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+):
+    stored, entry = trash_manager.resolve_trash_file(
+        item_id,
+        is_vault=False,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
+    media_type = str(entry.get("mime") or guess_media_type(stored))
+    return FastFileResponse(
+        str(stored),
+        media_type=media_type,
+        headers={
+            "Cache-Control": "private, no-store",
+            "Accept-Ranges": "bytes",
+        },
+    )
+
+
 @app.post("/api/files/move-jobs")
 def files_move_jobs_start(
     body: MoveJobStartRequest,
@@ -1052,12 +1074,14 @@ def files_dup_bg_scan_start(
 
 @app.get("/api/files/duplicates/scan")
 def files_dup_bg_scan_status(
+    include_result: bool = Query(default=True),
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     return dup_jobs.get_scan_status(
         is_vault=False,
         owner=user["username"],
         is_admin=(user.get("role") == "admin"),
+        include_result=include_result,
     )
 
 
@@ -1113,6 +1137,7 @@ def vault_dup_bg_scan_start(
 @app.get("/api/vault/open/duplicates/scan")
 def vault_dup_bg_scan_status(
     request: Request,
+    include_result: bool = Query(default=True),
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
     vault.require_unlocked_key(user["username"], _vault_sid(request))
@@ -1120,6 +1145,7 @@ def vault_dup_bg_scan_status(
         is_vault=True,
         owner=user["username"],
         is_admin=(user.get("role") == "admin"),
+        include_result=include_result,
     )
 
 
@@ -1381,6 +1407,52 @@ def downloader_clear_history(
 @app.post("/api/downloader/update-engine", dependencies=[Depends(require_permission("downloader"))])
 def downloader_update_engine() -> Dict[str, Any]:
     return update_yt_dlp()
+
+
+@app.post("/api/downloader/verify-integrity")
+def downloader_verify_integrity(
+    request: Request,
+    job_id: Optional[str] = Query(default=None),
+    user: Dict[str, Any] = Depends(require_permission("downloader")),
+) -> Dict[str, Any]:
+    v_unlocked, _v_key = _passive_vault_context(request, user)
+    return download_manager.verify_history_integrity(
+        include_vault=v_unlocked,
+        job_id=job_id,
+    )
+
+
+@app.post("/api/downloader/jobs/{job_id}/redownload")
+def downloader_redownload_job(
+    job_id: str,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("downloader")),
+) -> Dict[str, Any]:
+    in_vault = download_manager.is_job_in_vault(job_id)
+    vault_key: Optional[bytes] = None
+    if in_vault:
+        if not has_permission(user, "vault"):
+            raise HTTPException(status_code=403, detail="Você não tem permissão para acessar o Cofre.")
+        vault_key = vault.require_unlocked_key(user["username"], _vault_sid(request))
+    spec = download_manager.prepare_redownload(
+        job_id,
+        allow_vault=in_vault,
+        owner=user["username"],
+    )
+    payload: Dict[str, Any] = {
+        "url": spec["url"],
+        "quality": spec["quality"],
+        "destination": None if spec.get("in_vault") else (spec.get("destination") or None),
+        "vault_mode": spec.get("in_vault") or "none",
+        "vault_subpath": spec.get("vault_subpath") or "",
+        "vault_auto_encrypt": bool(spec.get("vault_auto_encrypt")),
+    }
+    if not spec.get("in_vault"):
+        scope, root = _user_files_access(user)
+        if scope != "full":
+            resolved = _resolve_path(payload.get("destination"), scope=scope, custom_root=root)
+            payload["destination"] = str(resolved)
+    return download_manager.create_job(payload, vault_key=vault_key)
 
 
 # --- Torrents (Transmission RPC com controle de permissão e segurança da porta 9091) ---
@@ -1808,6 +1880,30 @@ def api_vault_open_trash_empty(
         is_vault=True,
         owner=user["username"],
         is_admin=(user.get("role") == "admin"),
+    )
+
+
+@app.get("/api/vault/open/trash/{item_id}/media")
+def api_vault_open_trash_media(
+    item_id: str,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+):
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    stored, entry = trash_manager.resolve_trash_file(
+        item_id,
+        is_vault=True,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
+    media_type = str(entry.get("mime") or guess_media_type(stored))
+    return FastFileResponse(
+        str(stored),
+        media_type=media_type,
+        headers={
+            "Cache-Control": "private, no-store",
+            "Accept-Ranges": "bytes",
+        },
     )
 
 

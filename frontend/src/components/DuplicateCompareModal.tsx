@@ -652,6 +652,14 @@ export function DuplicateCompareModal({
                 {item.quality_reason || 'Melhor qualidade'}
               </span>
             )}
+            {item.corrupted && (
+              <span
+                className="rounded bg-red-500/25 border border-red-500/40 px-1.5 py-0.5 text-[9px] font-semibold normal-case text-red-200"
+                title={item.integrity_error || 'Arquivo corrompido'}
+              >
+                ⚠ Corrompido
+              </span>
+            )}
           </span>
           {sizeDiffPct !== 0 && (
             <span className="font-mono text-[10px] text-zinc-400">
@@ -659,6 +667,11 @@ export function DuplicateCompareModal({
             </span>
           )}
         </div>
+        {item.corrupted && item.integrity_error && (
+          <div className="rounded-md bg-red-500/12 border border-red-500/25 px-2 py-1 text-[10px] text-red-200">
+            {item.integrity_error}
+          </div>
+        )}
 
         {group.files.length > 2 && (
           <select

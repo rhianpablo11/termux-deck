@@ -356,6 +356,8 @@ export const api = {
     request<{ ok: boolean; removed: number; freed_bytes: number }>('/api/files/trash', {
       method: 'DELETE',
     }),
+  trashMediaUrl: (itemId: string) =>
+    `/api/files/trash/${encodeURIComponent(itemId)}/media`,
   getFileMetadata: (path: string) =>
     request<MediaMetadata>(`/api/files/metadata?path=${encodeURIComponent(path)}`),
   analyzeStorage: (path?: string) =>
@@ -402,7 +404,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  getDupBgScan: () => request<DupBgScanStatus>('/api/files/duplicates/scan'),
+  getDupBgScan: (includeResult = true) =>
+    request<DupBgScanStatus>(
+      `/api/files/duplicates/scan${includeResult ? '' : '?include_result=false'}`
+    ),
   cancelDupBgScan: () =>
     request<DupBgScanStatus>('/api/files/duplicates/scan/cancel', { method: 'POST' }),
   clearDupBgScan: () =>
@@ -419,7 +424,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  vaultGetDupBgScan: () => request<DupBgScanStatus>('/api/vault/open/duplicates/scan'),
+  vaultGetDupBgScan: (includeResult = true) =>
+    request<DupBgScanStatus>(
+      `/api/vault/open/duplicates/scan${includeResult ? '' : '?include_result=false'}`
+    ),
   vaultCancelDupBgScan: () =>
     request<DupBgScanStatus>('/api/vault/open/duplicates/scan/cancel', { method: 'POST' }),
   vaultClearDupBgScan: () =>
@@ -537,6 +545,23 @@ export const api = {
     }),
   updateYtDlp: () =>
     request<DownloaderStatus>('/api/downloader/update-engine', { method: 'POST' }),
+  verifyDownloaderIntegrity: (jobId?: string) =>
+    request<{
+      ok: boolean;
+      checked: number;
+      ok_count: number;
+      corrupted_count: number;
+      missing_count: number;
+      encrypted_count: number;
+      corrupted_ids: string[];
+    }>(
+      `/api/downloader/verify-integrity${jobId ? `?job_id=${encodeURIComponent(jobId)}` : ''}`,
+      { method: 'POST' }
+    ),
+  redownloadCorruptedJob: (jobId: string) =>
+    request<DownloadJob>(`/api/downloader/jobs/${encodeURIComponent(jobId)}/redownload`, {
+      method: 'POST',
+    }),
 
   // Vault (Option A: open + Option B: encrypted AES-256-GCM)
   vaultStatus: () => request<VaultStatus>('/api/vault/status'),
@@ -661,6 +686,8 @@ export const api = {
     request<{ ok: boolean; removed: number; freed_bytes: number }>('/api/vault/open/trash', {
       method: 'DELETE',
     }),
+  vaultTrashMediaUrl: (itemId: string) =>
+    `/api/vault/open/trash/${encodeURIComponent(itemId)}/media`,
   vaultOpenBatchEncrypt: (sources: string[], deleteOriginal = true) =>
     request<BatchOpResult>('/api/vault/open/batch-encrypt', {
       method: 'POST',

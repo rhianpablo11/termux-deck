@@ -7,6 +7,7 @@ import {
   Loader2,
   Lock,
   Music,
+  Play,
   RefreshCw,
   RotateCcw,
   Search,
@@ -66,6 +67,7 @@ export function TrashModal({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [err, setErr] = useState('');
+  const [previewItem, setPreviewItem] = useState<TrashItem | null>(null);
   const [confirmState, setConfirmState] = useState<
     | { kind: 'one'; item: TrashItem }
     | { kind: 'empty' }
@@ -94,6 +96,7 @@ export function TrashModal({
     if (!open) return;
     setSearch('');
     setConfirmState(null);
+    setPreviewItem(null);
     loadTrash();
   }, [open, loadTrash]);
 
@@ -143,9 +146,11 @@ export function TrashModal({
           'ok',
           `Lixeira esvaziada: ${res.removed} item(ns) (${formatBytes(res.freed_bytes)}).`
         );
+        setPreviewItem(null);
       } else {
         if (isVault) await api.vaultDeleteTrashItem(confirmState.item.id);
         else await api.deleteTrashItem(confirmState.item.id);
+        if (previewItem?.id === confirmState.item.id) setPreviewItem(null);
         onNotify('ok', `'${confirmState.item.name}' apagado permanentemente.`);
       }
       setConfirmState(null);
@@ -311,6 +316,17 @@ export function TrashModal({
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0 justify-end">
+                      {!item.is_dir && (item.is_video || item.is_image || item.is_audio) && (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewItem(item)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/15 px-2.5 py-1.5 text-[11px] font-medium text-sky-200 hover:bg-sky-500/25"
+                          title={item.is_video ? 'Assistir vídeo da Lixeira' : 'Visualizar arquivo'}
+                        >
+                          <Play className="h-3 w-3" />
+                          {item.is_video ? 'Assistir' : item.is_audio ? 'Ouvir' : 'Ver'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={isBusy}
@@ -365,6 +381,103 @@ export function TrashModal({
           </div>
         </div>
       </div>
+
+      {previewItem && (
+        <div
+          className="fixed inset-0 z-[75] flex flex-col items-center justify-center bg-black/90 backdrop-blur-md p-3 sm:p-6 gap-3"
+          onClick={() => setPreviewItem(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.12] bg-[#0B0E14]/90 px-3.5 py-2.5"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-semibold text-zinc-100">{previewItem.name}</div>
+              <div className="truncate font-mono text-[10px] text-zinc-400">
+                {formatBytes(previewItem.size)} · De: {previewItem.original_path}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={busyId !== null}
+                onClick={async () => {
+                  const target = previewItem;
+                  setPreviewItem(null);
+                  await handleRestore(target);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/25"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Restaurar
+              </button>
+              <button
+                type="button"
+                disabled={busyId !== null}
+                onClick={() => setConfirmState({ kind: 'one', item: previewItem })}
+                className="inline-flex items-center gap-1 rounded-lg border border-red-500/35 bg-red-500/15 px-2.5 py-1.5 text-[11px] font-medium text-red-200 hover:bg-red-500/25"
+              >
+                <Trash2 className="h-3 w-3" />
+                Apagar
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewItem(null)}
+                className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.1] hover:text-zinc-100"
+                aria-label="Fechar pré-visualização"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl flex items-center justify-center"
+          >
+            {previewItem.is_video ? (
+              <video
+                src={
+                  isVault
+                    ? api.vaultTrashMediaUrl(previewItem.id)
+                    : api.trashMediaUrl(previewItem.id)
+                }
+                controls
+                autoPlay
+                playsInline
+                className="max-h-[72dvh] w-full rounded-xl bg-black border border-white/[0.1]"
+              />
+            ) : previewItem.is_image ? (
+              <img
+                src={
+                  isVault
+                    ? api.vaultTrashMediaUrl(previewItem.id)
+                    : api.trashMediaUrl(previewItem.id)
+                }
+                alt={previewItem.name}
+                className="max-h-[74dvh] max-w-full rounded-xl object-contain border border-white/[0.1] bg-black/50"
+              />
+            ) : (
+              <div className="w-full max-w-md rounded-xl border border-white/[0.12] bg-[#0B0E14] p-5 space-y-3">
+                <div className="flex items-center gap-2 text-xs text-zinc-300">
+                  <Music className="h-4 w-4 text-pink-300 shrink-0" />
+                  <span className="truncate">{previewItem.name}</span>
+                </div>
+                <audio
+                  src={
+                    isVault
+                      ? api.vaultTrashMediaUrl(previewItem.id)
+                      : api.trashMediaUrl(previewItem.id)
+                  }
+                  controls
+                  autoPlay
+                  className="w-full"
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       <ConfirmModal
         open={Boolean(confirmState)}

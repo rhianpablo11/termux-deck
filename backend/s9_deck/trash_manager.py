@@ -5,7 +5,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -207,9 +207,15 @@ def move_to_trash(
         raise HTTPException(status_code=500, detail=f"Erro ao mover para a Lixeira: {exc}")
 
     if is_vault:
-        from . import vault
+        if stored_path.is_dir():
+            from . import vault
 
-        vault._chmod_tree(stored_path, 0o700, 0o600)
+            vault._chmod_tree(stored_path, 0o700, 0o600)
+        else:
+            try:
+                os.chmod(stored_path, 0o600)
+            except OSError:
+                pass
 
     orig_parent = str(Path(original_path).parent).replace("\\", "/")
     if orig_parent == ".":
@@ -349,6 +355,29 @@ def delete_item_permanently(
         items = [x for x in items if x.get("id") != item_id]
         _save_index_unlocked(is_vault, items)
     return {"ok": True}
+
+
+def resolve_trash_file(
+    item_id: str,
+    *,
+    is_vault: bool,
+    owner: str = "admin",
+    is_admin: bool = True,
+) -> Tuple[Path, Dict[str, Any]]:
+    k = _key(is_vault)
+    with _LOCKS[k]:
+        items = _load_index_unlocked(is_vault)
+        entry = next((x for x in items if x.get("id") == item_id), None)
+        if not entry:
+            raise HTTPException(status_code=404, detail="Item não encontrado na Lixeira.")
+        if not is_admin and not is_vault and entry.get("owner") != owner:
+            raise HTTPException(status_code=403, detail="Sem permissão para acessar este item.")
+        if entry.get("is_dir"):
+            raise HTTPException(status_code=400, detail="Pastas não possuem pré-visualização direta.")
+        stored = _items_dir(is_vault) / item_id
+        if not stored.is_file():
+            raise HTTPException(status_code=404, detail="Arquivo não encontrado na Lixeira.")
+        return stored, dict(entry)
 
 
 def empty_trash(

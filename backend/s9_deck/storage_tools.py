@@ -1005,6 +1005,166 @@ def _fmt_offset_short(sec: float) -> str:
     return f"{m}:{r:02d}"
 
 
+def check_media_integrity(fp: Path) -> Dict[str, Any]:
+    """Verifica rapidamente se arquivo de imagem, vídeo ou áudio está íntegro e decodificável."""
+    if not fp.exists() or not fp.is_file():
+        return {"ok": False, "reason": "Arquivo não encontrado"}
+    try:
+        sz = int(fp.stat().st_size)
+    except OSError as exc:
+        return {"ok": False, "reason": f"Erro ao ler arquivo: {exc}"}
+    if sz <= 0:
+        return {"ok": False, "reason": "Arquivo vazio (0 bytes)"}
+
+    ext = fp.suffix.lower()
+    if ext in _IMAGE_EXTS:
+        try:
+            from PIL import Image
+
+            with Image.open(fp) as im:
+                im.load()
+            return {"ok": True, "reason": None}
+        except Exception:
+            return {"ok": False, "reason": "Imagem corrompida ou truncada"}
+
+    if ext in _VIDEO_EXTS:
+        if not shutil.which("ffprobe"):
+            return {"ok": True, "reason": None}
+        try:
+            res = subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration:stream=codec_type,codec_name,width,height",
+                    "-of",
+                    "json",
+                    str(fp),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+                check=False,
+            )
+            if res.returncode != 0 or not res.stdout.strip():
+                return {"ok": False, "reason": "Arquivo/cabeçalho de vídeo corrompido"}
+            obj = json.loads(res.stdout)
+            streams = obj.get("streams") or []
+            has_v = any(s.get("codec_type") == "video" for s in streams)
+            has_a = any(s.get("codec_type") == "audio" for s in streams)
+            if not has_v and not has_a:
+                return {"ok": False, "reason": "Sem trilha de vídeo ou áudio válida"}
+            dur = float((obj.get("format") or {}).get("duration") or 0.0)
+            if dur <= 0.0:
+                return {"ok": False, "reason": "Duração inválida (possível download incompleto)"}
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "reason": "Tempo esgotado ao ler metadados do vídeo"}
+        except Exception:
+            return {"ok": False, "reason": "Falha ao ler container de vídeo"}
+
+        if shutil.which("ffmpeg") and has_v:
+            start_ts = round(min(0.5, dur * 0.1), 2)
+            try:
+                r1 = subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-v",
+                        "error",
+                        "-ss",
+                        str(start_ts),
+                        "-i",
+                        str(fp),
+                        "-frames:v",
+                        "1",
+                        "-f",
+                        "null",
+                        "-",
+                    ],
+                    capture_output=True,
+                    timeout=3.5,
+                    check=False,
+                )
+                if r1.returncode != 0:
+                    return {"ok": False, "reason": "Falha ao decodificar início do vídeo"}
+            except subprocess.TimeoutExpired:
+                return {"ok": False, "reason": "Timeout ao decodificar início do vídeo"}
+
+            # Check tail for truncated downloads on videos up to 30 min (long films skip tail seek to avoid false timeouts)
+            if 3.0 <= dur <= 1800.0:
+                tail_ts = round(max(0.0, dur - 1.5), 2)
+                try:
+                    r2 = subprocess.run(
+                        [
+                            "ffmpeg",
+                            "-v",
+                            "error",
+                            "-ss",
+                            str(tail_ts),
+                            "-i",
+                            str(fp),
+                            "-frames:v",
+                            "1",
+                            "-f",
+                            "null",
+                            "-",
+                        ],
+                        capture_output=True,
+                        timeout=3.5,
+                        check=False,
+                    )
+                    if r2.returncode != 0:
+                        return {"ok": False, "reason": "Vídeo truncado/incompleto no final"}
+                except subprocess.TimeoutExpired:
+                    pass
+        return {"ok": True, "reason": None}
+
+    if ext in _AUDIO_EXTS:
+        if not shutil.which("ffprobe"):
+            return {"ok": True, "reason": None}
+        try:
+            res = subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration:stream=codec_type",
+                    "-of",
+                    "json",
+                    str(fp),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=3.5,
+                check=False,
+            )
+            if res.returncode != 0 or not res.stdout.strip():
+                return {"ok": False, "reason": "Arquivo de áudio corrompido"}
+            obj = json.loads(res.stdout)
+            if not any(s.get("codec_type") == "audio" for s in (obj.get("streams") or [])):
+                return {"ok": False, "reason": "Sem trilha de áudio válida"}
+            if float((obj.get("format") or {}).get("duration") or 0.0) <= 0.0:
+                return {"ok": False, "reason": "Duração de áudio inválida"}
+        except Exception:
+            return {"ok": False, "reason": "Falha ao validar áudio"}
+        if shutil.which("ffmpeg"):
+            try:
+                r = subprocess.run(
+                    ["ffmpeg", "-v", "error", "-t", "1", "-i", str(fp), "-f", "null", "-"],
+                    capture_output=True,
+                    timeout=3.5,
+                    check=False,
+                )
+                if r.returncode != 0:
+                    return {"ok": False, "reason": "Falha ao decodificar áudio"}
+            except subprocess.TimeoutExpired:
+                pass
+        return {"ok": True, "reason": None}
+
+    return {"ok": True, "reason": None}
+
+
 _DUP_CACHE_VERSION = 2
 _DUP_CACHE_PUBLIC = (DECK_DIR / "dup_index.json").resolve()
 _DUP_CACHE_VAULT = (VAULT_DIR / ".cache" / "dup_index.json").resolve()
@@ -1285,10 +1445,29 @@ def _scan_dup_root(
     exact_group_map: Dict[Path, str] = {}
     media_info_cache: Dict[Path, Dict[str, Any]] = {}
 
+    def _check_integrity_cached(fp: Path, st: os.stat_result) -> Tuple[bool, Optional[str]]:
+        nonlocal cache_dirty
+        _k, ce, _wh = _cache_entry(fp, st)
+        cached_ok = ce.get("int_ok")
+        if isinstance(cached_ok, bool):
+            return cached_ok, (str(ce.get("int_err")) if ce.get("int_err") else None)
+        res_i = check_media_integrity(fp)
+        ok_i = bool(res_i.get("ok", True))
+        err_i = res_i.get("reason")
+        ce["int_ok"] = ok_i
+        ce["int_err"] = err_i
+        cache_dirty = True
+        return ok_i, err_i
+
     for sha, items in by_full.items():
         if len(items) < 2:
             continue
-        items.sort(key=_keep_sort_key)
+        int_map: Dict[Path, Tuple[bool, Optional[str]]] = {
+            fp: _check_integrity_cached(fp, st) for fp, st in items
+        }
+        items.sort(key=lambda pair: (0 if int_map[pair[0]][0] else 1, _keep_sort_key(pair)))
+        any_healthy = any(v[0] for v in int_map.values())
+        any_corrupt = any(not v[0] for v in int_map.values())
         sz = int(items[0][1].st_size)
         wasted = sz * (len(items) - 1)
         wasted_total += wasted
@@ -1335,6 +1514,13 @@ def _scan_dup_root(
             exact_group_map[fp] = sha[:16]
             media_info_cache[fp] = rep_info
             disp_path = _display_path(fp)
+            ok_i, err_i = int_map[fp]
+            keep_flag = (idx == 0) and any_healthy
+            q_reason = (
+                "Cópia íntegra (outra corrompida)"
+                if (keep_flag and any_corrupt)
+                else None
+            )
             files_out.append(
                 {
                     "name": fp.name,
@@ -1342,7 +1528,10 @@ def _scan_dup_root(
                     "dir": str(Path(disp_path).parent).replace("\\", "/"),
                     "size": sz,
                     "modified": int(st.st_mtime),
-                    "suggested_keep": idx == 0,
+                    "suggested_keep": keep_flag,
+                    "quality_reason": q_reason,
+                    "corrupted": not ok_i,
+                    "integrity_error": err_i,
                     **rep_info,
                 }
             )
@@ -1627,21 +1816,34 @@ def _scan_dup_root(
                     _build_detailed_item(img_entries[idx][0], img_entries[idx][1], False, img_entries[idx][5], img_entries[idx][6])
                     for idx in idxs
                 ]
-                detailed.sort(key=_visual_keep_sort_key)
-                best_reason = _quality_reason(detailed[0], detailed[1:], False)
+                img_int_map: Dict[Path, Tuple[bool, Optional[str]]] = {
+                    item[0]: _check_integrity_cached(item[0], item[1]) for item in detailed
+                }
+                detailed.sort(key=lambda item: (0 if img_int_map[item[0]][0] else 1, _visual_keep_sort_key(item)))
+                any_healthy_img = any(v[0] for v in img_int_map.values())
+                any_corrupt_img = any(not v[0] for v in img_int_map.values())
+                best_reason = (
+                    "Cópia íntegra (outra corrompida)"
+                    if (any_healthy_img and any_corrupt_img)
+                    else _quality_reason(detailed[0], detailed[1:], False)
+                )
                 wasted = sum(int(item[1].st_size) for item in detailed[1:])
                 visual_wasted += wasted
                 files_out = []
                 for pos, (fp, st, w, h, dur, fps_v, br_v, vc_v) in enumerate(detailed):
                     disp_path = _display_path(fp)
+                    ok_i, err_i = img_int_map[fp]
+                    keep_flag = (pos == 0) and any_healthy_img
                     files_out.append({
                         "name": fp.name,
                         "path": disp_path,
                         "dir": str(Path(disp_path).parent).replace("\\", "/"),
                         "size": int(st.st_size),
                         "modified": int(st.st_mtime),
-                        "suggested_keep": pos == 0,
-                        "quality_reason": best_reason if pos == 0 else None,
+                        "suggested_keep": keep_flag,
+                        "quality_reason": best_reason if keep_flag else None,
+                        "corrupted": not ok_i,
+                        "integrity_error": err_i,
                         "ext": fp.suffix.lower().lstrip("."),
                         "is_image": True,
                         "is_video": False,
@@ -1834,21 +2036,34 @@ def _scan_dup_root(
                     _build_detailed_item(vid_entries[idx][0], vid_entries[idx][1], True)
                     for idx in idxs
                 ]
-                detailed.sort(key=_visual_keep_sort_key)
-                best_reason = _quality_reason(detailed[0], detailed[1:], True)
+                vid_int_map: Dict[Path, Tuple[bool, Optional[str]]] = {
+                    item[0]: _check_integrity_cached(item[0], item[1]) for item in detailed
+                }
+                detailed.sort(key=lambda item: (0 if vid_int_map[item[0]][0] else 1, _visual_keep_sort_key(item)))
+                any_healthy_vid = any(v[0] for v in vid_int_map.values())
+                any_corrupt_vid = any(not v[0] for v in vid_int_map.values())
+                best_reason = (
+                    "Cópia íntegra (outra corrompida)"
+                    if (any_healthy_vid and any_corrupt_vid)
+                    else _quality_reason(detailed[0], detailed[1:], True)
+                )
                 wasted = sum(int(item[1].st_size) for item in detailed[1:])
                 visual_wasted += wasted
                 files_out = []
                 for pos, (fp, st, w, h, dur, fps_v, br_v, vc_v) in enumerate(detailed):
                     disp_path = _display_path(fp)
+                    ok_i, err_i = vid_int_map[fp]
+                    keep_flag = (pos == 0) and any_healthy_vid
                     files_out.append({
                         "name": fp.name,
                         "path": disp_path,
                         "dir": str(Path(disp_path).parent).replace("\\", "/"),
                         "size": int(st.st_size),
                         "modified": int(st.st_mtime),
-                        "suggested_keep": pos == 0,
-                        "quality_reason": best_reason if pos == 0 else None,
+                        "suggested_keep": keep_flag,
+                        "quality_reason": best_reason if keep_flag else None,
+                        "corrupted": not ok_i,
+                        "integrity_error": err_i,
                         "ext": fp.suffix.lower().lstrip("."),
                         "is_image": False,
                         "is_video": True,
@@ -1889,6 +2104,7 @@ def _scan_dup_root(
                 long_disp = _display_path(long_fp)
                 long_dur_txt = _fmt_offset_short(long_dur or long_det[4] or 0.0)
 
+                long_ok, long_err = _check_integrity_cached(long_fp, long_st)
                 cuts.sort(key=lambda x: x[1])
                 best_cut = max(cuts, key=lambda x: x[2])
                 files_out = [{
@@ -1897,8 +2113,10 @@ def _scan_dup_root(
                     "dir": str(Path(long_disp).parent).replace("\\", "/"),
                     "size": int(long_st.st_size),
                     "modified": int(long_st.st_mtime),
-                    "suggested_keep": True,
-                    "quality_reason": f"Vídeo completo ({long_dur_txt})",
+                    "suggested_keep": long_ok,
+                    "quality_reason": f"Vídeo completo ({long_dur_txt})" if long_ok else None,
+                    "corrupted": not long_ok,
+                    "integrity_error": long_err,
                     "ext": long_fp.suffix.lower().lstrip("."),
                     "is_image": False,
                     "is_video": True,
@@ -1916,6 +2134,7 @@ def _scan_dup_root(
                     s_fp, s_st, _tl_s, _s_dur = vid_entries[short_idx]
                     s_det = _build_detailed_item(s_fp, s_st, True)
                     s_disp = _display_path(s_fp)
+                    s_ok, s_err = _check_integrity_cached(s_fp, s_st)
                     wasted += int(s_st.st_size)
                     files_out.append({
                         "name": s_fp.name,
@@ -1925,6 +2144,8 @@ def _scan_dup_root(
                         "modified": int(s_st.st_mtime),
                         "suggested_keep": False,
                         "quality_reason": None,
+                        "corrupted": not s_ok,
+                        "integrity_error": s_err,
                         "ext": s_fp.suffix.lower().lstrip("."),
                         "is_image": False,
                         "is_video": True,

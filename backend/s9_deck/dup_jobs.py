@@ -96,13 +96,17 @@ def get_scan_status(
     is_vault: bool = False,
     owner: str = "admin",
     is_admin: bool = True,
+    include_result: bool = True,
 ) -> Dict[str, Any]:
     k = _key(is_vault)
     with _LOCKS[k]:
         st = _load_unlocked(is_vault)
         if not is_admin and not is_vault and st.get("owner") and st.get("owner") != owner:
             return _empty_state()
-        return dict(st)
+        out = dict(st)
+        if not include_result:
+            out["result"] = None
+        return out
 
 
 def start_scan(

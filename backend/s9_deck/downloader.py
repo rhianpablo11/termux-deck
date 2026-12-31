@@ -1241,6 +1241,20 @@ def update_yt_dlp() -> Dict[str, Any]:
     return get_engine_status()
 
 
+def _check_downloaded_files_integrity(files: List[Path]) -> Tuple[str, Optional[str]]:
+    if not files:
+        return "unchecked", None
+    from . import storage_tools
+
+    for fp in files:
+        if not fp.is_file():
+            continue
+        res = storage_tools.check_media_integrity(fp)
+        if not res.get("ok", True):
+            return "corrupted", f"{fp.name}: {res.get('reason') or 'Arquivo corrompido'}"
+    return "ok", None
+
+
 class DownloadManager:
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -1716,6 +1730,32 @@ class DownloadManager:
                     last_save = now
 
             rc = proc.wait()
+            int_status = "unchecked"
+            int_err: Optional[str] = None
+            if job_id not in self._canceled and rc == 0 and downloaded_files:
+                int_status, int_err = _check_downloaded_files_integrity(downloaded_files)
+                if int_status == "corrupted":
+                    with self._lock:
+                        self._procs.pop(job_id, None)
+                        j = self._find_locked(job_id)
+                        if j:
+                            j["status"] = "done"
+                            j["progress"] = 100.0
+                            j["speed"] = None
+                            j["eta"] = None
+                            j["integrity"] = "corrupted"
+                            j["integrity_error"] = int_err
+                            j["integrity_checked_at"] = int(time.time())
+                            j["error"] = f"Arquivo corrompido detectado ({int_err}). Use 'Baixar de novo'."[:300]
+                            if in_vault:
+                                j["filepath"] = None
+                                j["vault_filename"] = downloaded_files[0].name
+                            else:
+                                j["filename"] = downloaded_files[0].name
+                            j["finished_at"] = int(time.time())
+                            self._save_locked()
+                    return
+
             if job_id not in self._canceled and rc == 0 and in_vault == "encrypted":
                 with self._lock:
                     j = self._find_locked(job_id)
@@ -1825,6 +1865,9 @@ class DownloadManager:
                     j["progress"] = 100.0
                     j["speed"] = None
                     j["eta"] = None
+                    j["integrity"] = int_status
+                    j["integrity_error"] = int_err
+                    j["integrity_checked_at"] = int(time.time())
                     j["downloaded_count"] = max(1, len(downloaded_files))
                     actual_parent = downloaded_files[0].parent.resolve() if downloaded_files else dest_dir.resolve()
                     if pl_folder and actual_parent != base_dest_dir.resolve():
@@ -2275,6 +2318,24 @@ class DownloadManager:
         total_bytes = sum(p.stat().st_size for p in downloaded_files if p.exists())
         size_label = _format_bytes(total_bytes)
 
+        batch_int_status, batch_int_err = _check_downloaded_files_integrity(downloaded_files)
+        if batch_int_status == "corrupted":
+            with self._lock:
+                j = self._find_locked(job_id)
+                if j:
+                    j["status"] = "done"
+                    j["progress"] = 100.0
+                    j["size"] = size_label
+                    j["integrity"] = "corrupted"
+                    j["integrity_error"] = batch_int_err
+                    j["integrity_checked_at"] = int(time.time())
+                    j["error"] = f"Arquivo corrompido no lote ({batch_int_err}). Use 'Baixar de novo'."[:300]
+                    j["filepath"] = None if in_vault else str(batch_dir)
+                    j["downloaded_count"] = len(downloaded_files)
+                    j["finished_at"] = int(time.time())
+                    self._save_locked()
+            return
+
         if in_vault == "encrypted":
             try:
                 with self._lock:
@@ -2462,6 +2523,33 @@ class DownloadManager:
                 os.replace(tmp_name, final_path)
                 tmp_name = None
 
+                direct_int_status, direct_int_err = _check_downloaded_files_integrity([final_path])
+                if direct_int_status == "corrupted":
+                    with self._lock:
+                        j = self._find_locked(job_id)
+                        if j:
+                            j["status"] = "done"
+                            j["progress"] = 100.0
+                            j["speed"] = None
+                            j["eta"] = None
+                            j["size"] = _format_bytes(downloaded)
+                            j["integrity"] = "corrupted"
+                            j["integrity_error"] = direct_int_err
+                            j["integrity_checked_at"] = int(time.time())
+                            j["error"] = f"Arquivo corrompido detectado ({direct_int_err}). Use 'Baixar de novo'."[:300]
+                            j["filepath"] = None if in_vault else str(final_path)
+                            if in_vault == "open":
+                                j["vault_filename"] = final_path.name
+                            elif not in_vault:
+                                j["filename"] = final_path.name
+                            j["downloaded_count"] = 1
+                            j["title"] = final_path.name
+                            j["finished_at"] = int(time.time())
+                            self._save_locked()
+                    return
+
+                if vault_key is None and in_vault == "encrypted":
+                    raise RuntimeError("Chave do Cofre indisponível em memória.")
                 if in_vault == "encrypted":
                     with self._lock:
                         j = self._find_locked(job_id)
@@ -2535,6 +2623,9 @@ class DownloadManager:
                         j["speed"] = None
                         j["eta"] = None
                         j["size"] = _format_bytes(downloaded)
+                        j["integrity"] = direct_int_status
+                        j["integrity_error"] = direct_int_err
+                        j["integrity_checked_at"] = int(time.time())
                         if probed_direct_res:
                             j["resolution"] = probed_direct_res
                         j["filepath"] = None if in_vault else str(final_path)
@@ -2919,6 +3010,166 @@ class DownloadManager:
             self._canceled.discard(job_id)
             self._save_locked()
         return {"deleted": True, "id": job_id}
+
+    def _resolve_job_disk_file(self, job: Dict[str, Any]) -> Optional[Path]:
+        in_v = job.get("in_vault")
+        if in_v == "encrypted":
+            return None
+        if in_v == "open":
+            from . import vault as vault_mod
+
+            sub = str(job.get("vault_subpath") or "").strip("/")
+            fname = str(job.get("vault_filename") or "")
+            if not fname:
+                return None
+            rel = f"{sub}/{fname}" if sub else fname
+            try:
+                p = vault_mod._resolve_open_path(rel)
+                return p if p.is_file() else None
+            except Exception:
+                try:
+                    p2 = vault_mod._resolve_open_path(fname)
+                    return p2 if p2.is_file() else None
+                except Exception:
+                    return None
+        fp_raw = job.get("filepath")
+        if fp_raw:
+            p = Path(str(fp_raw))
+            if p.is_file():
+                return p
+            if p.is_dir() and job.get("filename"):
+                cand = p / str(job["filename"])
+                if cand.is_file():
+                    return cand
+        dest = str(job.get("destination") or "")
+        fname = str(job.get("filename") or "")
+        if dest and fname:
+            cand = Path(dest) / fname
+            if cand.is_file():
+                return cand
+        return None
+
+    def verify_history_integrity(
+        self,
+        *,
+        include_vault: bool = False,
+        job_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        from . import storage_tools
+
+        with self._lock:
+            targets = [
+                dict(j)
+                for j in self._jobs
+                if j.get("status") == "done"
+                and (job_id is None or j.get("id") == job_id)
+                and (include_vault or not j.get("in_vault"))
+            ]
+
+        checked = 0
+        ok_count = 0
+        corrupted_count = 0
+        missing_count = 0
+        encrypted_count = 0
+        corrupted_ids: List[str] = []
+        now = int(time.time())
+
+        for snap in targets:
+            jid = str(snap.get("id") or "")
+            if snap.get("in_vault") == "encrypted":
+                encrypted_count += 1
+                with self._lock:
+                    j = self._find_locked(jid)
+                    if j:
+                        j["integrity"] = "encrypted"
+                        j["integrity_error"] = None
+                        j["integrity_checked_at"] = now
+                continue
+            checked += 1
+            fp = self._resolve_job_disk_file(snap)
+            if fp is None:
+                status_i = "missing"
+                err_i = "Arquivo não encontrado no destino"
+                missing_count += 1
+            else:
+                res = storage_tools.check_media_integrity(fp)
+                if res.get("ok", True):
+                    status_i = "ok"
+                    err_i = None
+                    ok_count += 1
+                else:
+                    status_i = "corrupted"
+                    err_i = str(res.get("reason") or "Arquivo corrompido")
+                    corrupted_count += 1
+                    corrupted_ids.append(jid)
+            with self._lock:
+                j = self._find_locked(jid)
+                if j:
+                    j["integrity"] = status_i
+                    j["integrity_error"] = err_i
+                    j["integrity_checked_at"] = now
+
+        with self._lock:
+            self._save_locked()
+
+        return {
+            "ok": True,
+            "checked": checked,
+            "ok_count": ok_count,
+            "corrupted_count": corrupted_count,
+            "missing_count": missing_count,
+            "encrypted_count": encrypted_count,
+            "corrupted_ids": corrupted_ids,
+        }
+
+    def prepare_redownload(
+        self,
+        job_id: str,
+        *,
+        allow_vault: bool = False,
+        owner: str = "admin",
+    ) -> Dict[str, Any]:
+        with self._lock:
+            job = self._find_locked(job_id)
+            if not job:
+                raise HTTPException(status_code=404, detail="Download não encontrado.")
+            snap = dict(job)
+        if snap.get("in_vault") and not allow_vault:
+            raise HTTPException(status_code=423, detail="Destranque o Cofre para rebaixar este item.")
+        src_url = str(snap.get("source_url") or snap.get("url") or "").strip()
+        if not src_url:
+            raise HTTPException(status_code=400, detail="Este registro não possui link salvo para rebaixar.")
+
+        # Move corrupted old file to Trash (or remove) before re-downloading
+        if snap.get("integrity") == "corrupted":
+            old_fp = self._resolve_job_disk_file(snap)
+            if old_fp is not None and old_fp.is_file():
+                from . import trash_manager
+
+                is_v = snap.get("in_vault") == "open"
+                try:
+                    if trash_manager.is_trash_enabled():
+                        orig_disp = str(snap.get("vault_filename") or old_fp.name) if is_v else str(old_fp)
+                        if is_v and snap.get("vault_subpath"):
+                            orig_disp = f"{str(snap['vault_subpath']).strip('/')}/{orig_disp}"
+                        trash_manager.move_to_trash(
+                            old_fp, is_vault=is_v, owner=owner, original_path=orig_disp
+                        )
+                    else:
+                        old_fp.unlink()
+                except Exception:
+                    try:
+                        old_fp.unlink()
+                    except OSError:
+                        pass
+        return {
+            "url": src_url,
+            "quality": str(snap.get("quality") or "best"),
+            "destination": str(snap.get("destination") or ""),
+            "in_vault": snap.get("in_vault"),
+            "vault_subpath": str(snap.get("vault_subpath") or ""),
+            "vault_auto_encrypt": bool(snap.get("vault_auto_encrypt")),
+        }
 
     def clear_history(self, include_vault: bool = True) -> Dict[str, Any]:
         with self._lock:

@@ -945,7 +945,7 @@ export function FilesView({
 
   const loadDupBgScan = useCallback(async () => {
     try {
-      const st = await api.getDupBgScan();
+      const st = await api.getDupBgScan(false);
       setDupBgScan(st);
     } catch {
       // ignore
