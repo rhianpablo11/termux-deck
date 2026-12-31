@@ -53,6 +53,8 @@ import {
   subscribeGridPrefs,
 } from '../lib/gridPrefs';
 import { ConfirmModal } from '../components/ConfirmModal';
+import { CompressModal } from '../components/CompressModal';
+import { DeckAudioPlayer } from '../components/DeckAudioPlayer';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
 import { ImageUpscaleModal } from '../components/ImageUpscaleModal';
 import { MediaMetadataModal } from '../components/MediaMetadataModal';
@@ -172,6 +174,12 @@ export function VaultView({
   const [upscaleSegment, setUpscaleSegment] = useState<{ start: number; end: number } | null>(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [compressTarget, setCompressTarget] = useState<{
+    paths: string[];
+    defaultName: string;
+    destDir?: string;
+  } | null>(null);
+  const [batchDownloading, setBatchDownloading] = useState(false);
   const [batchMoveOpen, setBatchMoveOpen] = useState(false);
   const [batchMoveDest, setBatchMoveDest] = useState('');
   const [batchMovePolicy, setBatchMovePolicy] = useState<MovePolicy>('review');
@@ -2168,6 +2176,33 @@ export function VaultView({
                                 </a>
                               </>
                             )}
+                            {e.is_dir && (
+                              <>
+                                <a
+                                  href={api.vaultOpenDownloadArchiveUrl(e.path)}
+                                  onClick={(ev) => ev.stopPropagation()}
+                                  className="rounded-md p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                                  title="Baixar pasta do Cofre (.zip)"
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                </a>
+                                <button
+                                  type="button"
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    setCompressTarget({
+                                      paths: [e.path],
+                                      defaultName: e.name,
+                                      destDir: openPath,
+                                    });
+                                  }}
+                                  className="rounded-md p-1 text-orange-300 hover:bg-orange-500/15"
+                                  title="Compactar pasta dentro do Cofre"
+                                >
+                                  <Archive className="h-3.5 w-3.5" />
+                                </button>
+                              </>
+                            )}
                             {canFiles && (
                               <button
                                 type="button"
@@ -2347,6 +2382,31 @@ export function VaultView({
                       >
                         <Download className="h-3.5 w-3.5" />
                       </a>
+                    </>
+                  )}
+                  {e.is_dir && (
+                    <>
+                      <a
+                        href={api.vaultOpenDownloadArchiveUrl(e.path)}
+                        className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                        title="Baixar pasta do Cofre (.zip)"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCompressTarget({
+                            paths: [e.path],
+                            defaultName: e.name,
+                            destDir: openPath,
+                          })
+                        }
+                        className="rounded-lg p-1.5 text-orange-300 hover:bg-orange-500/15"
+                        title="Compactar pasta dentro do Cofre"
+                      >
+                        <Archive className="h-3.5 w-3.5" />
+                      </button>
                     </>
                   )}
                   {canFiles && (
@@ -3008,10 +3068,16 @@ export function VaultView({
                 </div>
               )}
               {activeMedia.is_audio && (
-                <div className="flex w-full max-w-md flex-col items-center gap-4 rounded-2xl border border-white/[0.08] bg-[#0A0C12] p-8">
-                  <Music className="h-10 w-10 text-pink-300" />
-                  <audio key={activeMedia.key} src={activeMedia.inlineUrl} controls autoPlay className="w-full" />
-                </div>
+                <DeckAudioPlayer
+                  src={activeMedia.inlineUrl}
+                  title={activeMedia.name}
+                  subtitle={`${formatBytes(activeMedia.size)} · Cofre`}
+                  downloadUrl={activeMedia.downloadUrl}
+                  hasPrev={mediaItems.length > 1}
+                  hasNext={mediaItems.length > 1}
+                  onPrev={goPrev}
+                  onNext={goNext}
+                />
               )}
             </div>
           </div>
@@ -3117,6 +3183,24 @@ export function VaultView({
         onError={handleVaultErr}
       />
 
+      {/* Modal Compactar dentro do Cofre (Opção A) */}
+      <CompressModal
+        open={Boolean(compressTarget && status?.unlocked)}
+        source="vault"
+        paths={compressTarget?.paths || []}
+        defaultName={compressTarget?.defaultName || 'cofre'}
+        destinationDir={compressTarget?.destDir}
+        onClose={() => setCompressTarget(null)}
+        onSuccess={(res) => {
+          bumpTimer();
+          onNotify('ok', `Criado '${res.name}' (${formatBytes(res.size)} · ${res.files_count} arq.) no Cofre.`);
+          setSelectMode(false);
+          setSelectedKeys(new Set());
+          loadOpen(openPath);
+        }}
+        onError={handleVaultErr}
+      />
+
       {/* Barra Flutuante de Ações em Lote no Cofre */}
       {selectMode && status?.unlocked && (
         <div className="fixed bottom-20 md:bottom-5 left-1/2 md:left-[calc(50%+7.5rem)] z-[45] w-[calc(100%-1.5rem)] max-w-2xl -translate-x-1/2 glass-card border-amber-500/40 backdrop-blur-2xl px-3.5 py-2.5 shadow-2xl flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -3138,23 +3222,78 @@ export function VaultView({
               Todos
             </button>
             {mode === 'open' && (
-              <button
-                type="button"
-                disabled={selectedKeys.size === 0 || batchBusy}
-                onClick={async () => {
-                  try {
-                    const dirs = await api.vaultOpenDirs();
-                    setOpenDirs(dirs);
-                  } catch {
-                    // ignore
-                  }
-                  setBatchMoveDest(openPath);
-                  setBatchMoveOpen(true);
-                }}
-                className="btn-secondary py-1 px-2.5 text-[11px] text-sky-200 border-sky-500/35"
-              >
-                <FolderInput className="h-3.5 w-3.5" /> Mover
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={selectedKeys.size === 0 || batchBusy || batchDownloading}
+                  onClick={async () => {
+                    setBatchDownloading(true);
+                    try {
+                      const res = await api.vaultPrepareBatchDownload(Array.from(selectedKeys));
+                      const a = document.createElement('a');
+                      a.href = api.vaultBatchDownloadUrl(res.token);
+                      a.download = res.filename;
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      onNotify('ok', `Preparando download do Cofre: ${res.filename}`);
+                    } catch (e) {
+                      handleVaultErr(e);
+                    } finally {
+                      setBatchDownloading(false);
+                    }
+                  }}
+                  className="btn-secondary py-1 px-2.5 text-[11px] text-emerald-200 border-emerald-500/35"
+                  title="Baixar selecionados do Cofre em um .zip"
+                >
+                  {batchDownloading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}{' '}
+                  .zip
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedKeys.size === 0 || batchBusy}
+                  onClick={() => {
+                    const chosen = Array.from(selectedKeys);
+                    const first = openEntries.find((x) => x.path === chosen[0]);
+                    const defName =
+                      chosen.length === 1 && first
+                        ? first.is_dir
+                          ? first.name
+                          : first.name.replace(/\.[^.]+$/, '')
+                        : `cofre_${chosen.length}`;
+                    setCompressTarget({
+                      paths: chosen,
+                      defaultName: defName,
+                      destDir: openPath,
+                    });
+                  }}
+                  className="btn-secondary py-1 px-2.5 text-[11px] text-orange-200 border-orange-500/35"
+                  title="Compactar selecionados dentro do Cofre"
+                >
+                  <Archive className="h-3.5 w-3.5" /> Compactar
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedKeys.size === 0 || batchBusy}
+                  onClick={async () => {
+                    try {
+                      const dirs = await api.vaultOpenDirs();
+                      setOpenDirs(dirs);
+                    } catch {
+                      // ignore
+                    }
+                    setBatchMoveDest(openPath);
+                    setBatchMoveOpen(true);
+                  }}
+                  className="btn-secondary py-1 px-2.5 text-[11px] text-sky-200 border-sky-500/35"
+                >
+                  <FolderInput className="h-3.5 w-3.5" /> Mover
+                </button>
+              </>
             )}
             <button
               type="button"

@@ -438,6 +438,26 @@ class ArchiveExtractRequest(BaseModel):
         return val if val in ("subfolder", "here") else "subfolder"
 
 
+class ArchiveCompressRequest(BaseModel):
+    paths: List[str] = Field(..., min_items=1, max_items=500)
+    destination_dir: Optional[str] = Field(default=None, max_length=1000)
+    name: str = Field(..., min_length=1, max_length=180)
+    format: str = Field(default="zip")
+    password: Optional[str] = Field(default=None, max_length=256)
+
+    @validator("format")
+    def validate_format(cls, v: str) -> str:
+        val = (v or "zip").strip().lower()
+        if val not in ("zip", "7z", "tar.gz", "rar"):
+            raise ValueError("Formato inválido. Use zip, 7z, tar.gz ou rar.")
+        return val
+
+
+class BatchDownloadPrepareRequest(BaseModel):
+    paths: List[str] = Field(..., min_items=1, max_items=500)
+    name: Optional[str] = Field(default=None, max_length=180)
+
+
 class SubtitleSearchRequest(BaseModel):
     path: str = Field(..., min_length=1, max_length=1000)
     lang: str = Field(default="pob")

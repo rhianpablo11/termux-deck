@@ -472,6 +472,20 @@ def open_resolve_download(rel_path: str) -> Path:
     return target
 
 
+def open_resolve_existing(rel_path: str) -> Path:
+    target = _resolve_open_path(rel_path)
+    if not target.exists() or target.is_symlink():
+        raise HTTPException(status_code=404, detail="Item não encontrado no Cofre.")
+    return target
+
+
+def open_resolve_dir(rel_path: str) -> Path:
+    target = _resolve_open_path(rel_path or "")
+    if not target.exists() or not target.is_dir():
+        raise HTTPException(status_code=404, detail="Pasta não encontrada no Cofre.")
+    return target
+
+
 def open_read_content(rel_path: str) -> Dict[str, Any]:
     target = _resolve_open_path(rel_path)
     if not target.is_file():

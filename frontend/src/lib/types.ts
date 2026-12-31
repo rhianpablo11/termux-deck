@@ -534,6 +534,24 @@ export interface ArchiveExtractResult {
   skipped: number;
 }
 
+export interface ArchiveFormatInfo {
+  id: 'zip' | '7z' | 'tar.gz' | 'rar';
+  label: string;
+  ext: string;
+  available: boolean;
+  supports_password: boolean;
+  note: string;
+}
+
+export interface ArchiveCompressResult {
+  ok: boolean;
+  path: string;
+  name: string;
+  size: number;
+  format: string;
+  files_count: number;
+}
+
 export interface SubtitleTrack {
   id: string;
   source: 'sidecar' | 'embedded';
@@ -975,6 +993,7 @@ export interface DuplicateGroup {
 }
 
 export interface DuplicatesReport {
+  schema_version?: number;
   scan_root: string;
   scanned_files: number;
   group_count: number;

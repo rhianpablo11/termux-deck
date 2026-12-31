@@ -504,6 +504,28 @@ def resolve_download_path(
     return target
 
 
+def resolve_existing_entry(
+    path_str: str, scope: str = "full", custom_root: Optional[str] = None
+) -> Path:
+    target = _resolve_path(path_str, scope=scope, custom_root=custom_root)
+    if not target.exists() or target.is_symlink():
+        raise HTTPException(status_code=404, detail="Arquivo ou pasta não encontrado.")
+    if _is_forbidden(target):
+        raise HTTPException(status_code=403, detail="Acesso negado a este caminho.")
+    return target
+
+
+def resolve_existing_dir(
+    path_str: str, scope: str = "full", custom_root: Optional[str] = None
+) -> Path:
+    target = _resolve_path(path_str, scope=scope, custom_root=custom_root)
+    if not target.exists() or not target.is_dir():
+        raise HTTPException(status_code=404, detail="Pasta de destino não encontrada.")
+    if _is_forbidden(target):
+        raise HTTPException(status_code=403, detail="Acesso negado a esta pasta.")
+    return target
+
+
 def build_etag(path: Path) -> str:
     st = path.stat()
     return f'"{st.st_mtime_ns}-{st.st_size}"'

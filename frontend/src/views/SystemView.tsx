@@ -310,6 +310,7 @@ export function SystemView({
   const [dupBgVaultFilter, setDupBgVaultFilter] = useState('');
   const [dupBgVaultPath, setDupBgVaultPath] = useState('');
   const [dupBgRecursive, setDupBgRecursive] = useState(true);
+  const [dupBgForceRefresh, setDupBgForceRefresh] = useState(false);
   const [dupBgStatus, setDupBgStatus] = useState<DupBgScanStatus | null>(null);
   const [dupBgStarting, setDupBgStarting] = useState(false);
   const [dupBgMsg, setDupBgMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -420,10 +421,12 @@ export function SystemView({
           ? await api.vaultStartDupBgScan({
               vault_subpath: dupBgVaultPath || undefined,
               recursive: dupBgRecursive,
+              force_refresh: dupBgForceRefresh,
             })
           : await api.startDupBgScan({
               path: dupBgPath.trim() || undefined,
               recursive: dupBgRecursive,
+              force_refresh: dupBgForceRefresh,
             });
       setDupBgStatus(st);
       setDupBgMsg({ type: 'ok', text: 'Varredura visual iniciada em segundo plano!' });
@@ -3137,19 +3140,37 @@ export function SystemView({
                 )}
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={dupBgRecursive}
-                      disabled={
-                        dupBgStatus?.status === 'running' ||
-                        (dupBgSource === 'vault' && dupBgVaultUnlocked !== true)
-                      }
-                      onChange={(e) => setDupBgRecursive(e.target.checked)}
-                      className="accent-emerald-500"
-                    />
-                    Incluir subpastas
-                  </label>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={dupBgRecursive}
+                        disabled={
+                          dupBgStatus?.status === 'running' ||
+                          (dupBgSource === 'vault' && dupBgVaultUnlocked !== true)
+                        }
+                        onChange={(e) => setDupBgRecursive(e.target.checked)}
+                        className="accent-emerald-500"
+                      />
+                      Incluir subpastas
+                    </label>
+                    <label
+                      className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer"
+                      title="Recalcula hashes SHA-256, dHash 128-bit, timeline de vídeo e integridade do zero"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={dupBgForceRefresh}
+                        disabled={
+                          dupBgStatus?.status === 'running' ||
+                          (dupBgSource === 'vault' && dupBgVaultUnlocked !== true)
+                        }
+                        onChange={(e) => setDupBgForceRefresh(e.target.checked)}
+                        className="accent-sky-500"
+                      />
+                      Ignorar cache (novo scan)
+                    </label>
+                  </div>
                   {dupBgStatus?.status === 'running' &&
                   (dupBgSource === 'server' || dupBgVaultUnlocked === true) ? (
                     <button
@@ -3177,7 +3198,7 @@ export function SystemView({
                       ) : (
                         <Play className="h-3.5 w-3.5" />
                       )}
-                      Iniciar análise
+                      {dupBgStatus?.status === 'completed' ? 'Refazer análise' : 'Iniciar análise'}
                     </button>
                   )}
                 </div>

@@ -63,6 +63,8 @@ import {
   subscribeGridPrefs,
 } from '../lib/gridPrefs';
 import { ConfirmModal } from '../components/ConfirmModal';
+import { CompressModal } from '../components/CompressModal';
+import { DeckAudioPlayer } from '../components/DeckAudioPlayer';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
 import { ImageUpscaleModal } from '../components/ImageUpscaleModal';
 import { MediaMetadataModal } from '../components/MediaMetadataModal';
@@ -233,6 +235,12 @@ export function FilesView({
   const [upscaleSegment, setUpscaleSegment] = useState<{ start: number; end: number } | null>(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
+  const [compressTarget, setCompressTarget] = useState<{
+    paths: string[];
+    defaultName: string;
+    destDir?: string;
+  } | null>(null);
+  const [batchDownloading, setBatchDownloading] = useState(false);
   const [batchMoveOpen, setBatchMoveOpen] = useState(false);
   const [batchMoveDest, setBatchMoveDest] = useState('');
   const [batchMovePolicy, setBatchMovePolicy] = useState<MovePolicy>('review');
@@ -1964,6 +1972,33 @@ export function FilesView({
                               <Download className="h-3.5 w-3.5" />
                             </a>
                           )}
+                          {entry.is_dir && !entry.protected && (
+                            <a
+                              href={api.downloadArchiveUrl(entry.path)}
+                              onClick={(e) => e.stopPropagation()}
+                              className="rounded-md p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                              title="Baixar pasta (.zip)"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </a>
+                          )}
+                          {!entry.protected && entry.is_dir && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setCompressTarget({
+                                  paths: [entry.path],
+                                  defaultName: entry.name,
+                                  destDir: currentPath,
+                                });
+                              }}
+                              className="rounded-md p-1 text-orange-300 hover:bg-orange-500/15"
+                              title="Compactar pasta (.zip / .7z / .tar.gz)"
+                            >
+                              <Archive className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                           {!entry.protected ? (
                             <>
                               {!entry.is_dir && entry.is_video && (
@@ -2158,6 +2193,31 @@ export function FilesView({
                         >
                           <Download className="h-3.5 w-3.5" />
                         </a>
+                      )}
+                      {entry.is_dir && !entry.protected && (
+                        <>
+                          <a
+                            href={api.downloadArchiveUrl(entry.path)}
+                            className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+                            title="Baixar pasta (.zip)"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCompressTarget({
+                                paths: [entry.path],
+                                defaultName: entry.name,
+                                destDir: currentPath,
+                              })
+                            }
+                            className="rounded-lg p-1.5 text-orange-300 hover:bg-orange-500/15"
+                            title="Compactar pasta (.zip / .7z / .tar.gz)"
+                          >
+                            <Archive className="h-3.5 w-3.5" />
+                          </button>
+                        </>
                       )}
                       {!entry.protected && (
                         <>
@@ -2398,6 +2458,23 @@ export function FilesView({
         onError={handleError}
       />
 
+      {/* Modal Compactar (.zip / .7z / .tar.gz) */}
+      <CompressModal
+        open={Boolean(compressTarget)}
+        source="files"
+        paths={compressTarget?.paths || []}
+        defaultName={compressTarget?.defaultName || 'arquivo'}
+        destinationDir={compressTarget?.destDir}
+        onClose={() => setCompressTarget(null)}
+        onSuccess={(res) => {
+          onNotify('ok', `Criado '${res.name}' (${formatBytes(res.size)} · ${res.files_count} arq.).`);
+          setSelectMode(false);
+          setSelectedPaths(new Set());
+          if (currentPath) loadDir(currentPath);
+        }}
+        onError={handleError}
+      />
+
       {/* Barra Flutuante de Ações em Lote */}
       {selectMode && (
         <div className="fixed bottom-20 md:bottom-5 left-1/2 md:left-[calc(50%+7.5rem)] z-[45] w-[calc(100%-1.5rem)] max-w-xl -translate-x-1/2 glass-card border-emerald-500/40 backdrop-blur-2xl px-3.5 py-2.5 shadow-2xl flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -2426,6 +2503,59 @@ export function FilesView({
               {selectedPaths.size === selectableEntries.length && selectableEntries.length > 0
                 ? 'Nenhum'
                 : 'Todos'}
+            </button>
+            <button
+              type="button"
+              disabled={selectedPaths.size === 0 || batchBusy || batchDownloading}
+              onClick={async () => {
+                setBatchDownloading(true);
+                try {
+                  const res = await api.prepareBatchDownload(Array.from(selectedPaths));
+                  const a = document.createElement('a');
+                  a.href = api.batchDownloadUrl(res.token);
+                  a.download = res.filename;
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                  onNotify('ok', `Preparando download: ${res.filename}`);
+                } catch (e) {
+                  handleError(e);
+                } finally {
+                  setBatchDownloading(false);
+                }
+              }}
+              className="btn-secondary py-1 px-2.5 text-[11px] text-emerald-200 border-emerald-500/35"
+              title="Baixar itens selecionados em um .zip"
+            >
+              {batchDownloading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}{' '}
+              .zip
+            </button>
+            <button
+              type="button"
+              disabled={selectedPaths.size === 0 || batchBusy}
+              onClick={() => {
+                const chosen = Array.from(selectedPaths);
+                const firstEntry = entries.find((e) => e.path === chosen[0]);
+                const defName =
+                  chosen.length === 1 && firstEntry
+                    ? firstEntry.is_dir
+                      ? firstEntry.name
+                      : firstEntry.name.replace(/\.[^.]+$/, '')
+                    : `arquivos_${chosen.length}`;
+                setCompressTarget({
+                  paths: chosen,
+                  defaultName: defName,
+                  destDir: currentPath,
+                });
+              }}
+              className="btn-secondary py-1 px-2.5 text-[11px] text-orange-200 border-orange-500/35"
+              title="Compactar selecionados em .zip / .7z / .tar.gz"
+            >
+              <Archive className="h-3.5 w-3.5" /> Compactar
             </button>
             <button
               type="button"
@@ -3302,21 +3432,16 @@ export function FilesView({
               )}
 
               {activeMedia.is_audio && (
-                <div className="flex w-full max-w-md flex-col items-center gap-5 rounded-2xl border border-white/[0.08] bg-[#0A0C12]/80 p-8">
-                  <div className="flex h-20 w-20 items-center justify-center rounded-3xl bg-pink-500/15 border border-pink-500/25">
-                    <Music className="h-9 w-9 text-pink-300" />
-                  </div>
-                  <div className="text-center text-sm font-medium text-zinc-100 break-all">
-                    {activeMedia.name}
-                  </div>
-                  <audio
-                    key={activeMedia.path}
-                    src={api.downloadUrl(activeMedia.path, true)}
-                    controls
-                    autoPlay
-                    className="w-full"
-                  />
-                </div>
+                <DeckAudioPlayer
+                  src={api.downloadUrl(activeMedia.path, true)}
+                  title={activeMedia.name}
+                  subtitle={formatBytes(activeMedia.size)}
+                  downloadUrl={api.downloadUrl(activeMedia.path)}
+                  hasPrev={mediaEntries.length > 1}
+                  hasNext={mediaEntries.length > 1}
+                  onPrev={goPrev}
+                  onNext={goNext}
+                />
               )}
             </div>
 

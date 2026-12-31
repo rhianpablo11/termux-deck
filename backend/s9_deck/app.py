@@ -1,5 +1,6 @@
 import hashlib
 import os
+import secrets
 import threading
 import time
 from pathlib import Path
@@ -9,6 +10,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, W
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 
 from . import __version__
 from .auth import (
@@ -34,6 +36,7 @@ from .auth import (
     verify_credentials,
 )
 from .config import (
+    DECK_DIR,
     ensure_dirs,
     find_frontend_dist,
     load_media_settings,
@@ -72,6 +75,8 @@ from .file_manager import (
     move_entry,
     read_file_content,
     resolve_download_path,
+    resolve_existing_dir,
+    resolve_existing_entry,
     scan_recent_media_for_auto_cache,
     start_media_cache_prewarm,
     stream_compat_video,
@@ -81,9 +86,11 @@ from .file_manager import (
 )
 from .log_manager import append_log_line, clear_log, read_tail, stream_log_sse
 from .models import (
+    ArchiveCompressRequest,
     ArchiveExtractRequest,
     AuthStatusResponse,
     AutostartPatch,
+    BatchDownloadPrepareRequest,
     BatchMoveRequest,
     BatchPathsRequest,
     CachePrewarmRequest,
@@ -267,9 +274,67 @@ def _auto_encrypt_worker() -> None:
                 pass
 
 
+_PUBLIC_DL_TMP = (DECK_DIR / ".tmp_dl").resolve()
+_VAULT_DL_TMP = (vault.VAULT_DIR / ".cache" / ".tmp_dl").resolve()
+_BATCH_DL_LOCK = threading.Lock()
+_BATCH_DL_TOKENS: Dict[str, Dict[str, Any]] = {}
+_BATCH_DL_TTL = 120.0
+
+
+def _prune_batch_dl_tokens_unlocked() -> None:
+    now = time.monotonic()
+    stale = [k for k, v in _BATCH_DL_TOKENS.items() if (now - v["ts"]) > _BATCH_DL_TTL]
+    for k in stale:
+        _BATCH_DL_TOKENS.pop(k, None)
+
+
+def _create_batch_dl_token(
+    username: str,
+    is_vault: bool,
+    vault_sid: str,
+    paths: List[str],
+    filename: str,
+) -> str:
+    tok = secrets.token_urlsafe(24)
+    with _BATCH_DL_LOCK:
+        _prune_batch_dl_tokens_unlocked()
+        _BATCH_DL_TOKENS[tok] = {
+            "ts": time.monotonic(),
+            "username": username,
+            "is_vault": is_vault,
+            "vault_sid": vault_sid,
+            "paths": paths,
+            "filename": filename,
+        }
+    return tok
+
+
+def _consume_batch_dl_token(
+    token: str,
+    username: str,
+    is_vault: bool,
+    vault_sid: str,
+) -> Dict[str, Any]:
+    with _BATCH_DL_LOCK:
+        _prune_batch_dl_tokens_unlocked()
+        entry = _BATCH_DL_TOKENS.pop(token, None)
+    if not entry:
+        raise HTTPException(status_code=404, detail="Link de download expirado ou inválido.")
+    if (
+        entry["username"] != username
+        or entry["is_vault"] != is_vault
+        or (is_vault and entry["vault_sid"] != vault_sid)
+    ):
+        raise HTTPException(status_code=403, detail="Este link de download não pertence à sua sessão.")
+    return entry
+
+
 @app.on_event("startup")
 def on_startup() -> None:
     ensure_dirs()
+    for tmp_root in (_PUBLIC_DL_TMP, _VAULT_DL_TMP):
+        if tmp_root.exists():
+            archives.cleanup_temp_dir(tmp_root)
     append_log_line("s9-deck", f"[s9-deck] S9 Deck v{__version__} iniciado")
     process_manager.run_autostart()
     upscaler.start_worker()
@@ -1191,6 +1256,108 @@ def files_extract(
     )
 
 
+@app.get("/api/archives/formats", dependencies=[Depends(get_current_user)])
+def archives_formats() -> Dict[str, Any]:
+    return {"formats": archives.get_compress_formats()}
+
+
+@app.post("/api/files/compress")
+def files_compress(
+    body: ArchiveCompressRequest,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    targets = [resolve_existing_entry(p, scope=scope, custom_root=root) for p in body.paths]
+    dest_dir = (
+        resolve_existing_dir(body.destination_dir, scope=scope, custom_root=root)
+        if body.destination_dir and body.destination_dir.strip()
+        else targets[0].parent
+    )
+    skip = {str(DECK_DIR.resolve()), str(vault.VAULT_DIR.resolve())}
+    return archives.compress_paths(
+        targets,
+        dest_dir=dest_dir,
+        archive_name=body.name,
+        fmt=body.format,
+        password=body.password or None,
+        file_mode=0o644,
+        skip_dirs=skip,
+    )
+
+
+@app.get("/api/files/download-archive")
+def files_download_archive(
+    path: str = Query(...),
+    user: Dict[str, Any] = Depends(require_permission("files")),
+):
+    scope, root = _user_files_access(user)
+    target = resolve_existing_entry(path, scope=scope, custom_root=root)
+    skip = {str(DECK_DIR.resolve()), str(vault.VAULT_DIR.resolve())}
+    dl_name = f"{target.name}.zip" if target.is_dir() else f"{target.stem}.zip"
+    tmp_dir, zip_path, clean_name = archives.build_download_zip(
+        [target],
+        archive_name=dl_name,
+        skip_dirs=skip,
+        temp_parent=_PUBLIC_DL_TMP,
+        file_mode=0o600,
+    )
+    return FastFileResponse(
+        str(zip_path),
+        filename=clean_name,
+        media_type="application/zip",
+        headers={"Cache-Control": "private, no-store"},
+        background=BackgroundTask(archives.cleanup_temp_dir, tmp_dir),
+    )
+
+
+@app.post("/api/files/download-batch")
+def files_download_batch_prepare(
+    body: BatchDownloadPrepareRequest,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    targets = [resolve_existing_entry(p, scope=scope, custom_root=root) for p in body.paths]
+    default_label = (
+        targets[0].name
+        if len(targets) == 1
+        else f"selecao_{len(targets)}_itens"
+    )
+    dl_name = archives._sanitize_archive_name(body.name or default_label, ".zip")
+    tok = _create_batch_dl_token(
+        username=user["username"],
+        is_vault=False,
+        vault_sid="",
+        paths=[str(t) for t in targets],
+        filename=dl_name,
+    )
+    return {"token": tok, "filename": dl_name}
+
+
+@app.get("/api/files/download-batch/{token}")
+def files_download_batch_stream(
+    token: str,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+):
+    entry = _consume_batch_dl_token(token, username=user["username"], is_vault=False, vault_sid="")
+    scope, root = _user_files_access(user)
+    targets = [resolve_existing_entry(p, scope=scope, custom_root=root) for p in entry["paths"]]
+    skip = {str(DECK_DIR.resolve()), str(vault.VAULT_DIR.resolve())}
+    tmp_dir, zip_path, clean_name = archives.build_download_zip(
+        targets,
+        archive_name=entry["filename"],
+        skip_dirs=skip,
+        temp_parent=_PUBLIC_DL_TMP,
+        file_mode=0o600,
+    )
+    return FastFileResponse(
+        str(zip_path),
+        filename=clean_name,
+        media_type="application/zip",
+        headers={"Cache-Control": "private, no-store"},
+        background=BackgroundTask(archives.cleanup_temp_dir, tmp_dir),
+    )
+
+
 @app.get("/api/files/subtitles")
 def files_subtitles_list(
     path: str = Query(...),
@@ -2034,6 +2201,123 @@ def api_vault_open_extract(
     except Exception:
         pass
     return res
+
+
+@app.post("/api/vault/open/compress")
+def api_vault_open_compress(
+    body: ArchiveCompressRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    targets = [vault.open_resolve_existing(p) for p in body.paths]
+    dest_dir = (
+        vault.open_resolve_dir(body.destination_dir)
+        if body.destination_dir is not None and body.destination_dir.strip() != ""
+        else targets[0].parent
+    )
+    skip = {
+        str((vault.VAULT_DIR / ".cache").resolve()),
+        str((vault.VAULT_DIR / ".trash").resolve()),
+    }
+    res = archives.compress_paths(
+        targets,
+        dest_dir=dest_dir,
+        archive_name=body.name,
+        fmt=body.format,
+        password=body.password or None,
+        file_mode=0o600,
+        skip_dirs=skip,
+    )
+    try:
+        res["path"] = vault._to_rel(Path(res["path"]))
+    except Exception:
+        res["path"] = res["name"]
+    return res
+
+
+@app.get("/api/vault/open/download-archive")
+def api_vault_open_download_archive(
+    request: Request,
+    path: str = Query(...),
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+):
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    target = vault.open_resolve_existing(path)
+    skip = {
+        str((vault.VAULT_DIR / ".cache").resolve()),
+        str((vault.VAULT_DIR / ".trash").resolve()),
+    }
+    dl_name = f"{target.name}.zip" if target.is_dir() else f"{target.stem}.zip"
+    tmp_dir, zip_path, clean_name = archives.build_download_zip(
+        [target],
+        archive_name=dl_name,
+        skip_dirs=skip,
+        temp_parent=_VAULT_DL_TMP,
+        file_mode=0o600,
+    )
+    return FastFileResponse(
+        str(zip_path),
+        filename=clean_name,
+        media_type="application/zip",
+        headers={"Cache-Control": "private, no-store"},
+        background=BackgroundTask(archives.cleanup_temp_dir, tmp_dir),
+    )
+
+
+@app.post("/api/vault/open/download-batch")
+def api_vault_open_download_batch_prepare(
+    body: BatchDownloadPrepareRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    sid = _vault_sid(request)
+    vault.require_unlocked_key(user["username"], sid)
+    targets = [vault.open_resolve_existing(p) for p in body.paths]
+    default_label = (
+        targets[0].name
+        if len(targets) == 1
+        else f"cofre_{len(targets)}_itens"
+    )
+    dl_name = archives._sanitize_archive_name(body.name or default_label, ".zip")
+    tok = _create_batch_dl_token(
+        username=user["username"],
+        is_vault=True,
+        vault_sid=sid,
+        paths=[vault._to_rel(t) for t in targets],
+        filename=dl_name,
+    )
+    return {"token": tok, "filename": dl_name}
+
+
+@app.get("/api/vault/open/download-batch/{token}")
+def api_vault_open_download_batch_stream(
+    token: str,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+):
+    sid = _vault_sid(request)
+    vault.require_unlocked_key(user["username"], sid)
+    entry = _consume_batch_dl_token(token, username=user["username"], is_vault=True, vault_sid=sid)
+    targets = [vault.open_resolve_existing(p) for p in entry["paths"]]
+    skip = {
+        str((vault.VAULT_DIR / ".cache").resolve()),
+        str((vault.VAULT_DIR / ".trash").resolve()),
+    }
+    tmp_dir, zip_path, clean_name = archives.build_download_zip(
+        targets,
+        archive_name=entry["filename"],
+        skip_dirs=skip,
+        temp_parent=_VAULT_DL_TMP,
+        file_mode=0o600,
+    )
+    return FastFileResponse(
+        str(zip_path),
+        filename=clean_name,
+        media_type="application/zip",
+        headers={"Cache-Control": "private, no-store"},
+        background=BackgroundTask(archives.cleanup_temp_dir, tmp_dir),
+    )
 
 
 @app.get("/api/vault/open/subtitles")

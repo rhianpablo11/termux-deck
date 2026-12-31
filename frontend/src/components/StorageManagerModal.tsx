@@ -296,7 +296,7 @@ export function StorageManagerModal({
     return () => window.clearInterval(id);
   }, [open, tab, bgScan?.status, loadBgScan]);
 
-  const handleStartBgScan = async () => {
+  const handleStartBgScan = async (forceRefresh = false) => {
     const isVaultScope = vaultOnly || scope === 'vault' || scope === 'vault_folder';
     setBgStarting(true);
     setErr('');
@@ -307,15 +307,22 @@ export function StorageManagerModal({
               scope === 'vault_folder' && vaultCurrentPath ? vaultCurrentPath : undefined,
             recursive,
             exclude_dirs: recursive ? Array.from(excludedDirs) : [],
+            force_refresh: forceRefresh,
           })
         : await api.startDupBgScan({
             path: scope === 'folder' && currentPath ? currentPath : undefined,
             recursive,
             exclude_dirs: recursive ? Array.from(excludedDirs) : [],
+            force_refresh: forceRefresh,
           });
       setBgScan(st);
       prevBgRunningRef.current = true;
-      onNotify('ok', 'Varredura visual profunda iniciada em segundo plano.');
+      onNotify(
+        'ok',
+        forceRefresh
+          ? 'Nova varredura visual (ignorando cache) iniciada em segundo plano.'
+          : 'Varredura visual profunda iniciada em segundo plano.'
+      );
     } catch (e) {
       if (e instanceof ApiError && e.status === 423) {
         onError?.(e);
@@ -1104,7 +1111,7 @@ export function StorageManagerModal({
                     <button
                       type="button"
                       disabled={bgStarting || bgScan?.status === 'running'}
-                      onClick={handleStartBgScan}
+                      onClick={() => handleStartBgScan(false)}
                       className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50 transition"
                       title="Análise visual profunda (incluindo cortes/trechos) em segundo plano sem travar a tela"
                     >
@@ -1154,33 +1161,54 @@ export function StorageManagerModal({
 
                 {bgScan && bgScan.status === 'completed' && bgScan.groups_found >= 0 && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.07] px-3 py-2 text-xs">
-                    <span className="text-emerald-200">
-                      Varredura em 2º plano pronta ({bgScan.scope_label}):{' '}
-                      <strong>{bgScan.groups_found} grupo(s)</strong>
-                      {bgScan.clip_groups_found > 0 ? ` · ${bgScan.clip_groups_found} corte(s)` : ''}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const useVault = vaultOnly || scope === 'vault' || scope === 'vault_folder';
-                        let res = bgScan.result;
-                        if (!res) {
-                          const full = useVault
-                            ? await api.vaultGetDupBgScan(true)
-                            : await api.getDupBgScan(true);
-                          setBgScan(full);
-                          res = full.result;
-                        }
-                        if (res) {
-                          skipNextDupFetchRef.current = true;
-                          setIncludeVisual(true);
-                          applyDuplicatesReport(res);
-                        }
-                      }}
-                      className="btn-secondary py-1 px-2.5 text-[11px]"
-                    >
-                      Carregar resultado
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      <span className="text-emerald-200">
+                        Varredura em 2º plano pronta ({bgScan.scope_label}):{' '}
+                        <strong>{bgScan.groups_found} grupo(s)</strong>
+                        {bgScan.clip_groups_found > 0 ? ` · ${bgScan.clip_groups_found} corte(s)` : ''}
+                      </span>
+                      {bgScan.result && !bgScan.result.schema_version && (
+                        <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-200">
+                          Sem checagem de integridade — clique em Refazer
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {bgEnabled && (
+                        <button
+                          type="button"
+                          disabled={bgStarting}
+                          onClick={() => handleStartBgScan(true)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50 transition"
+                          title="Refazer varredura ignorando todo o cache (hashes, dHash e integridade)"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          Refazer (novo scan)
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const useVault = vaultOnly || scope === 'vault' || scope === 'vault_folder';
+                          let res = bgScan.result;
+                          if (!res) {
+                            const full = useVault
+                              ? await api.vaultGetDupBgScan(true)
+                              : await api.getDupBgScan(true);
+                            setBgScan(full);
+                            res = full.result;
+                          }
+                          if (res) {
+                            skipNextDupFetchRef.current = true;
+                            setIncludeVisual(true);
+                            applyDuplicatesReport(res);
+                          }
+                        }}
+                        className="btn-secondary py-1 px-2.5 text-[11px]"
+                      >
+                        Carregar resultado
+                      </button>
+                    </div>
                   </div>
                 )}
 

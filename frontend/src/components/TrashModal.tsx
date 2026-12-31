@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { ConfirmModal } from './ConfirmModal';
+import { DeckAudioPlayer } from './DeckAudioPlayer';
 import { ApiError, api } from '../lib/api';
 import { formatBytes } from '../lib/format';
 import type { TrashItem, TrashListResponse } from '../lib/types';
@@ -458,22 +459,16 @@ export function TrashModal({
                 className="max-h-[74dvh] max-w-full rounded-xl object-contain border border-white/[0.1] bg-black/50"
               />
             ) : (
-              <div className="w-full max-w-md rounded-xl border border-white/[0.12] bg-[#0B0E14] p-5 space-y-3">
-                <div className="flex items-center gap-2 text-xs text-zinc-300">
-                  <Music className="h-4 w-4 text-pink-300 shrink-0" />
-                  <span className="truncate">{previewItem.name}</span>
-                </div>
-                <audio
-                  src={
-                    isVault
-                      ? api.vaultTrashMediaUrl(previewItem.id)
-                      : api.trashMediaUrl(previewItem.id)
-                  }
-                  controls
-                  autoPlay
-                  className="w-full"
-                />
-              </div>
+              <DeckAudioPlayer
+                src={
+                  isVault
+                    ? api.vaultTrashMediaUrl(previewItem.id)
+                    : api.trashMediaUrl(previewItem.id)
+                }
+                title={previewItem.name}
+                subtitle={formatBytes(previewItem.size)}
+                compact
+              />
             )}
           </div>
         </div>

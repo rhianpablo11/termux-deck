@@ -465,6 +465,48 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ path, mode, password: password || undefined }),
     }),
+  getArchiveFormats: () =>
+    request<{ formats: import('./types').ArchiveFormatInfo[] }>('/api/archives/formats'),
+  compressFiles: (body: {
+    paths: string[];
+    destination_dir?: string;
+    name: string;
+    format: 'zip' | '7z' | 'tar.gz' | 'rar';
+    password?: string;
+  }) =>
+    request<import('./types').ArchiveCompressResult>('/api/files/compress', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  downloadArchiveUrl: (path: string) =>
+    `/api/files/download-archive?path=${encodeURIComponent(path)}`,
+  prepareBatchDownload: (paths: string[], name?: string) =>
+    request<{ token: string; filename: string }>('/api/files/download-batch', {
+      method: 'POST',
+      body: JSON.stringify({ paths, name: name || undefined }),
+    }),
+  batchDownloadUrl: (token: string) =>
+    `/api/files/download-batch/${encodeURIComponent(token)}`,
+  vaultOpenCompress: (body: {
+    paths: string[];
+    destination_dir?: string;
+    name: string;
+    format: 'zip' | '7z' | 'tar.gz' | 'rar';
+    password?: string;
+  }) =>
+    request<import('./types').ArchiveCompressResult>('/api/vault/open/compress', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  vaultOpenDownloadArchiveUrl: (relPath: string) =>
+    `/api/vault/open/download-archive?path=${encodeURIComponent(relPath)}`,
+  vaultPrepareBatchDownload: (paths: string[], name?: string) =>
+    request<{ token: string; filename: string }>('/api/vault/open/download-batch', {
+      method: 'POST',
+      body: JSON.stringify({ paths, name: name || undefined }),
+    }),
+  vaultBatchDownloadUrl: (token: string) =>
+    `/api/vault/open/download-batch/${encodeURIComponent(token)}`,
   listFileSubtitles: (path: string) =>
     request<SubtitleTrack[]>(`/api/files/subtitles?path=${encodeURIComponent(path)}`),
   fileSubtitleVttUrl: (path: string, source: string, ref: string, offsetMs = 0) =>

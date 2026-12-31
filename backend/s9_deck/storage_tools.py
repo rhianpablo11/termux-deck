@@ -1328,10 +1328,18 @@ def _scan_dup_root(
                 "ph": None,
                 "fh": None,
                 "dh": None,
+                "dv": None,
+                "col": None,
                 "dhs": None,
+                "vtl": None,
                 "w": None,
                 "h": None,
                 "dur": None,
+                "fps": None,
+                "br": None,
+                "vc": None,
+                "int_ok": None,
+                "int_err": None,
             }
             dup_cache[key] = fresh_forced
             return key, fresh_forced, False
@@ -1462,6 +1470,15 @@ def _scan_dup_root(
     for sha, items in by_full.items():
         if len(items) < 2:
             continue
+        if progress_cb is not None:
+            progress_cb({
+                "phase": "Verificando integridade dos duplicados",
+                "processed": 0,
+                "total": len(all_visual_candidates) or 1,
+                "current_file": items[0][0].name,
+                "cache_hits": cache_hits,
+                "computed": cache_computed,
+            })
         int_map: Dict[Path, Tuple[bool, Optional[str]]] = {
             fp: _check_integrity_cached(fp, st) for fp, st in items
         }
@@ -2334,6 +2351,7 @@ def find_duplicates(
         disp_root = str(scan_root.resolve())
 
     return {
+        "schema_version": 2,
         "scan_root": disp_root,
         "scanned_files": v_scanned if vault_only else scanned,
         "group_count": len(groups),
