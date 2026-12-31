@@ -62,11 +62,13 @@ import {
   saveGridPrefs,
   subscribeGridPrefs,
 } from '../lib/gridPrefs';
+import { ConfirmModal } from '../components/ConfirmModal';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
 import { ImageUpscaleModal } from '../components/ImageUpscaleModal';
 import { MediaMetadataModal } from '../components/MediaMetadataModal';
 import { MoveJobsModal } from '../components/MoveJobsModal';
 import { StorageManagerModal } from '../components/StorageManagerModal';
+import { TrashModal } from '../components/TrashModal';
 import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
 import { VideoHoverThumb } from '../components/VideoHoverThumb';
 import type {
@@ -242,6 +244,16 @@ export function FilesView({
   const [metadataTarget, setMetadataTarget] = useState<{ path: string; name: string } | null>(null);
   const [storageOpen, setStorageOpen] = useState(false);
   const [storageTab, setStorageTab] = useState<'storage' | 'duplicates'>('storage');
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [trashCount, setTrashCount] = useState(0);
+  const [trashEnabled, setTrashEnabled] = useState(true);
+  const [trashDays, setTrashDays] = useState(30);
+  const [confirmDelete, setConfirmDelete] = useState<
+    | { kind: 'one'; entry: FileEntry }
+    | { kind: 'batch'; paths: string[]; bytes: number }
+    | null
+  >(null);
+  const [confirmDeleting, setConfirmDeleting] = useState(false);
   const [upscaleStatus, setUpscaleStatus] = useState<UpscaleStatus | null>(null);
   const [upscalePreviews, setUpscalePreviews] = useState<UpscalePreviewStatus[]>([]);
   const prevActiveUpscaleRef = useRef<Set<string>>(new Set());
@@ -973,31 +985,31 @@ export function FilesView({
     }
   };
 
-  const handleBatchDelete = async () => {
-    if (selectedPaths.size === 0) return;
-    if (
-      !window.confirm(
-        `Apagar permanentemente ${selectedPaths.size} item(ns) selecionado(s) (${formatBytes(selectedBytes)})?`
-      )
-    ) {
-      return;
-    }
-    setBatchBusy(true);
+  const loadTrashSummary = useCallback(async () => {
     try {
-      const res = await api.batchDeleteFiles(Array.from(selectedPaths));
-      onNotify(
-        res.failed > 0 ? 'err' : 'ok',
-        `${res.deleted || 0} item(ns) apagado(s)${res.failed > 0 ? ` · ${res.failed} falha(s)` : ''}.`
-      );
-      setSelectMode(false);
-      setSelectedPaths(new Set());
-      invalidateAllDirs();
-      await loadDir(currentPath, undefined, { force: true });
-    } catch (err) {
-      handleError(err);
-    } finally {
-      setBatchBusy(false);
+      const [tr, cfg] = await Promise.all([
+        api.listTrash(),
+        api.getMediaSettings().catch(() => null),
+      ]);
+      setTrashCount(tr.count);
+      setTrashEnabled(tr.enabled);
+      setTrashDays(cfg?.trash_retention_days || tr.retention_days || 30);
+    } catch {
+      // ignore
     }
+  }, []);
+
+  useEffect(() => {
+    loadTrashSummary();
+  }, [loadTrashSummary]);
+
+  const handleBatchDelete = () => {
+    if (selectedPaths.size === 0) return;
+    setConfirmDelete({
+      kind: 'batch',
+      paths: Array.from(selectedPaths),
+      bytes: selectedBytes,
+    });
   };
 
   const openUpscalePreviewItem = (pv: UpscalePreviewStatus) => {
@@ -1035,16 +1047,42 @@ export function FilesView({
     }
   };
 
-  const handleDelete = async (entry: FileEntry) => {
-    const label = entry.is_dir ? `a pasta '${entry.name}' e todo o conteúdo` : `'${entry.name}'`;
-    if (!window.confirm(`Tem certeza que deseja excluir ${label}?`)) return;
+  const handleDelete = (entry: FileEntry) => {
+    setConfirmDelete({ kind: 'one', entry });
+  };
+
+  const executeConfirmDelete = async (permanent: boolean) => {
+    if (!confirmDelete) return;
+    setConfirmDeleting(true);
     try {
-      await api.deleteFile(entry.path);
-      onNotify('ok', `Excluído: ${entry.name}`);
-      invalidateDir(currentPath);
-      loadDir(currentPath, undefined, { force: true });
+      if (confirmDelete.kind === 'batch') {
+        const res = await api.batchDeleteFiles(confirmDelete.paths, permanent);
+        onNotify(
+          res.failed > 0 ? 'err' : 'ok',
+          `${res.deleted || 0} item(ns) ${
+            permanent || !trashEnabled ? 'apagado(s) definitivamente' : 'movido(s) para a Lixeira'
+          }${res.failed > 0 ? ` · ${res.failed} falha(s)` : ''}.`
+        );
+        setSelectMode(false);
+        setSelectedPaths(new Set());
+        invalidateAllDirs();
+      } else {
+        const res = await api.deleteFile(confirmDelete.entry.path, permanent);
+        onNotify(
+          'ok',
+          res.trashed
+            ? `Movido para a Lixeira: ${confirmDelete.entry.name}`
+            : `Excluído permanentemente: ${confirmDelete.entry.name}`
+        );
+        invalidateDir(currentPath);
+      }
+      setConfirmDelete(null);
+      loadTrashSummary();
+      await loadDir(currentPath, undefined, { force: true });
     } catch (err) {
       handleError(err);
+    } finally {
+      setConfirmDeleting(false);
     }
   };
 
@@ -1667,6 +1705,23 @@ export function FilesView({
           >
             <HardDrive className="h-3.5 w-3.5" />
             <span className="hidden lg:inline">Espaço</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTrashOpen(true)}
+            className={`btn-secondary py-1.5 px-2.5 text-xs ${
+              trashCount > 0 ? 'border-red-500/30 text-red-200' : ''
+            }`}
+            title={`Lixeira (${trashCount} item(ns) · retenção ${trashDays}d)`}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Lixeira</span>
+            {trashCount > 0 && (
+              <span className="rounded-full bg-red-500/25 px-1.5 py-0.5 font-mono text-[10px] leading-none text-red-200">
+                {trashCount}
+              </span>
+            )}
           </button>
 
           {dupBgScan && dupBgScan.status === 'running' && (
@@ -2514,6 +2569,64 @@ export function FilesView({
         onClose={() => setMoveJobsOpen(false)}
         onNotify={onNotify}
         onError={handleError}
+      />
+
+      {/* Modal Lixeira */}
+      <TrashModal
+        open={trashOpen}
+        source="files"
+        onClose={() => setTrashOpen(false)}
+        onCountChange={setTrashCount}
+        onChanged={() => {
+          invalidateAllDirs();
+          loadDir(currentPath, undefined, { force: true });
+        }}
+        onNotify={onNotify}
+        onError={handleError}
+      />
+
+      {/* Modal Confirmação de Exclusão */}
+      <ConfirmModal
+        open={Boolean(confirmDelete)}
+        variant="danger"
+        title={
+          confirmDelete?.kind === 'batch'
+            ? trashEnabled
+              ? `Remover ${confirmDelete.paths.length} item(ns)?`
+              : `Apagar ${confirmDelete.paths.length} item(ns)?`
+            : confirmDelete?.entry.is_dir
+            ? 'Excluir pasta?'
+            : 'Excluir arquivo?'
+        }
+        description={
+          trashEnabled
+            ? 'Os itens irão para a Lixeira e poderão ser restaurados antes da expiração.'
+            : 'A Lixeira está desativada. A exclusão será permanente.'
+        }
+        details={
+          confirmDelete?.kind === 'batch'
+            ? [
+                { label: 'Quantidade', value: `${confirmDelete.paths.length} item(ns)` },
+                { label: 'Tamanho total', value: formatBytes(confirmDelete.bytes) },
+              ]
+            : confirmDelete?.kind === 'one'
+            ? [
+                { label: 'Nome', value: confirmDelete.entry.name },
+                {
+                  label: 'Tipo',
+                  value: confirmDelete.entry.is_dir ? 'Pasta (com conteúdo)' : formatBytes(confirmDelete.entry.size),
+                },
+                { label: 'Caminho', value: confirmDelete.entry.path },
+              ]
+            : []
+        }
+        showPermanentOption={trashEnabled}
+        defaultPermanent={!trashEnabled}
+        trashDays={trashDays}
+        confirmLabel={trashEnabled ? 'Mover para a Lixeira' : 'Excluir agora'}
+        loading={confirmDeleting}
+        onConfirm={({ permanent }) => executeConfirmDelete(permanent)}
+        onCancel={() => !confirmDeleting && setConfirmDelete(null)}
       />
 
       {/* Modal Metadados */}

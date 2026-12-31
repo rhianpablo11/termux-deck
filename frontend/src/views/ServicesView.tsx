@@ -11,6 +11,7 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
+import { ConfirmModal } from '../components/ConfirmModal';
 import { StatusBadge } from '../components/StatusBadge';
 import { ServiceModal } from '../components/ServiceModal';
 import { categoryLabel, formatMb } from '../lib/format';
@@ -47,6 +48,7 @@ export function ServicesView({
   const [category, setCategory] = useState('all');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ServiceItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ServiceItem | null>(null);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -251,11 +253,7 @@ export function ServicesView({
                   {!svc.protected && (
                     <button
                       type="button"
-                      onClick={() => {
-                        if (window.confirm(`Remover o serviço '${svc.name}' do painel?`)) {
-                          onDeleteService(svc.id);
-                        }
-                      }}
+                      onClick={() => setDeleteTarget(svc)}
                       title="Remover"
                       className="btn-danger py-2 px-2.5 text-xs"
                     >
@@ -280,6 +278,27 @@ export function ServicesView({
         editing={editing}
         onClose={() => setModalOpen(false)}
         onSave={onSaveService}
+      />
+
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        variant="danger"
+        title="Remover serviço do painel?"
+        description="O processo em si não será desinstalado; apenas o cadastro neste painel será removido."
+        details={
+          deleteTarget
+            ? [
+                { label: 'Serviço', value: deleteTarget.name },
+                ...(deleteTarget.port ? [{ label: 'Porta', value: `:${deleteTarget.port}` }] : []),
+              ]
+            : []
+        }
+        confirmLabel="Remover serviço"
+        onConfirm={() => {
+          if (deleteTarget) onDeleteService(deleteTarget.id);
+          setDeleteTarget(null);
+        }}
+        onCancel={() => setDeleteTarget(null)}
       />
     </div>
   );

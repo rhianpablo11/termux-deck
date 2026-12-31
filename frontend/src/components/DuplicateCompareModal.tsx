@@ -30,6 +30,7 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
+import { ConfirmModal } from './ConfirmModal';
 import { api } from '../lib/api';
 import { formatBytes, formatVideoDuration } from '../lib/format';
 import type { DuplicateGroup, DuplicateItem } from '../lib/types';
@@ -71,6 +72,9 @@ interface Props {
   readOnlyDecisions?: boolean;
   leftLabel?: string;
   rightLabel?: string;
+  onDeleteNow?: (item: DuplicateItem, permanent: boolean) => Promise<void>;
+  trashEnabled?: boolean;
+  trashDays?: number;
   onChangeSideIdx: (side: 'left' | 'right', idx: number) => void;
   onTogglePath: (path: string) => void;
   onClose: () => void;
@@ -85,6 +89,9 @@ export function DuplicateCompareModal({
   readOnlyDecisions = false,
   leftLabel = 'ESQ.',
   rightLabel = 'DIR.',
+  onDeleteNow,
+  trashEnabled = true,
+  trashDays = 30,
   onChangeSideIdx,
   onTogglePath,
   onClose,
@@ -126,6 +133,8 @@ export function DuplicateCompareModal({
   const [rightMeta, setRightMeta] = useState<{ w?: number; h?: number; dur?: number }>({});
   const [leftErr, setLeftErr] = useState(false);
   const [rightErr, setRightErr] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<DuplicateItem | null>(null);
+  const [deletingNow, setDeletingNow] = useState(false);
 
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const draggingCurtainRef = useRef(false);
@@ -692,35 +701,47 @@ export function DuplicateCompareModal({
         </div>
 
         {!readOnlyDecisions && (
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                if (checked) onTogglePath(item.path);
-              }}
-              className={`inline-flex items-center justify-center gap-1 rounded-lg border py-1.5 text-[11px] font-medium transition ${
-                !checked
-                  ? 'border-emerald-500/45 bg-emerald-500/20 text-emerald-300'
-                  : 'border-white/[0.08] bg-white/[0.04] text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              <Check className="h-3.5 w-3.5" />
-              Manter
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (!checked) onTogglePath(item.path);
-              }}
-              className={`inline-flex items-center justify-center gap-1 rounded-lg border py-1.5 text-[11px] font-medium transition ${
-                checked
-                  ? 'border-red-500/45 bg-red-500/20 text-red-300'
-                  : 'border-white/[0.08] bg-white/[0.04] text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Apagar
-            </button>
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (checked) onTogglePath(item.path);
+                }}
+                className={`inline-flex items-center justify-center gap-1 rounded-lg border py-1.5 text-[11px] font-medium transition ${
+                  !checked
+                    ? 'border-emerald-500/45 bg-emerald-500/20 text-emerald-300'
+                    : 'border-white/[0.08] bg-white/[0.04] text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                <Check className="h-3.5 w-3.5" />
+                Manter
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!checked) onTogglePath(item.path);
+                }}
+                className={`inline-flex items-center justify-center gap-1 rounded-lg border py-1.5 text-[11px] font-medium transition ${
+                  checked
+                    ? 'border-red-500/45 bg-red-500/20 text-red-300'
+                    : 'border-white/[0.08] bg-white/[0.04] text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {onDeleteNow ? 'Marcar' : 'Apagar'}
+              </button>
+            </div>
+            {onDeleteNow && (
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(item)}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/12 py-1.5 text-[11px] font-semibold text-red-200 hover:bg-red-500/22 transition"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Apagar agora
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -1406,8 +1427,66 @@ export function DuplicateCompareModal({
     </div>
   );
 
+  const confirmModalEl = (
+    <ConfirmModal
+      open={Boolean(deleteTarget)}
+      variant="danger"
+      title={trashEnabled ? 'Remover arquivo duplicado?' : 'Apagar arquivo duplicado?'}
+      description={
+        trashEnabled
+          ? 'Você pode enviá-lo para a Lixeira (recuperável) ou apagar permanentemente agora.'
+          : 'A Lixeira está desativada. Este arquivo será removido permanentemente.'
+      }
+      details={
+        deleteTarget
+          ? [
+              { label: 'Nome', value: deleteTarget.name },
+              { label: 'Tamanho', value: formatBytes(deleteTarget.size) },
+              ...(deleteTarget.width && deleteTarget.height
+                ? [
+                    {
+                      label: 'Resolução',
+                      value: `${deleteTarget.width}×${deleteTarget.height}${
+                        deleteTarget.fps ? ` · ${Math.round(deleteTarget.fps)} fps` : ''
+                      }`,
+                    },
+                  ]
+                : []),
+              { label: 'Caminho', value: deleteTarget.path },
+            ]
+          : []
+      }
+      showPermanentOption={trashEnabled}
+      defaultPermanent={!trashEnabled}
+      trashDays={trashDays}
+      confirmLabel={trashEnabled ? 'Mover para a Lixeira' : 'Apagar agora'}
+      loading={deletingNow}
+      onConfirm={async ({ permanent }) => {
+        if (!deleteTarget || !onDeleteNow) return;
+        setDeletingNow(true);
+        try {
+          await onDeleteNow(deleteTarget, permanent);
+          setDeleteTarget(null);
+        } finally {
+          setDeletingNow(false);
+        }
+      }}
+      onCancel={() => !deletingNow && setDeleteTarget(null)}
+    />
+  );
+
   if (pseudoFs && typeof document !== 'undefined') {
-    return createPortal(modalBody, document.body);
+    return (
+      <>
+        {createPortal(modalBody, document.body)}
+        {confirmModalEl}
+      </>
+    );
   }
-  return modalBody;
+  return (
+    <>
+      {modalBody}
+      {confirmModalEl}
+    </>
+  );
 }

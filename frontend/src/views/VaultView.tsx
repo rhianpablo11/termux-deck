@@ -52,11 +52,13 @@ import {
   saveGridPrefs,
   subscribeGridPrefs,
 } from '../lib/gridPrefs';
+import { ConfirmModal } from '../components/ConfirmModal';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
 import { ImageUpscaleModal } from '../components/ImageUpscaleModal';
 import { MediaMetadataModal } from '../components/MediaMetadataModal';
 import { MoveJobsModal } from '../components/MoveJobsModal';
 import { StorageManagerModal } from '../components/StorageManagerModal';
+import { TrashModal } from '../components/TrashModal';
 import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
 import { clearVaultPreviewCache, VideoHoverThumb } from '../components/VideoHoverThumb';
 import type { DupBgScanStatus, FileBookmark, FileEntry, MoveJobsResponse, MovePolicy, SubtitleTrack, UpscalePreviewStatus, UpscaleStatus, VaultEncryptedEntry, VaultNavTarget, VaultStatus } from '../lib/types';
@@ -180,6 +182,17 @@ export function VaultView({
   const [dupBgScan, setDupBgScan] = useState<DupBgScanStatus | null>(null);
   const [metadataTarget, setMetadataTarget] = useState<{ path: string; name: string } | null>(null);
   const [storageOpen, setStorageOpen] = useState(false);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [trashCount, setTrashCount] = useState(0);
+  const [trashEnabled, setTrashEnabled] = useState(true);
+  const [trashDays, setTrashDays] = useState(30);
+  const [confirmDelete, setConfirmDelete] = useState<
+    | { kind: 'open_one'; entry: FileEntry }
+    | { kind: 'enc_one'; entry: VaultEncryptedEntry }
+    | { kind: 'batch'; keys: string[]; mode: VaultMode }
+    | null
+  >(null);
+  const [confirmDeleting, setConfirmDeleting] = useState(false);
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | 'dirs' | 'video' | 'image' | 'audio' | 'archive' | 'other'>('all');
   const [sortBy, setSortBy] = useState<'name' | 'modified' | 'size' | 'duration' | 'type'>(() => {
@@ -278,6 +291,9 @@ export function VaultView({
     prevMoveActiveRef.current = 0;
     setMetadataTarget(null);
     setStorageOpen(false);
+    setTrashOpen(false);
+    setTrashCount(0);
+    setConfirmDelete(null);
     setUpscaleStatus(null);
     setUpscalePreviews([]);
     setMkdirOpen(false);
@@ -521,29 +537,78 @@ export function VaultView({
     }
   };
 
-  const handleVaultBatchDelete = async () => {
-    if (selectedKeys.size === 0) return;
-    if (!window.confirm(`Apagar permanentemente ${selectedKeys.size} item(ns) do Cofre?`)) return;
-    setBatchBusy(true);
+  const loadVaultTrashSummary = useCallback(async () => {
+    if (!status?.unlocked) return;
     try {
-      const keys = Array.from(selectedKeys);
-      const res =
-        mode === 'open'
-          ? await api.vaultOpenBatchDelete(keys)
-          : await api.vaultEncBatchDelete(keys);
-      bumpTimer();
-      onNotify(
-        res.failed > 0 ? 'err' : 'ok',
-        `${res.deleted || 0} item(ns) apagado(s)${res.failed > 0 ? ` · ${res.failed} falha(s)` : ''}.`
-      );
-      setSelectMode(false);
-      setSelectedKeys(new Set());
-      if (mode === 'open') await loadOpen(openPath);
-      else await loadEncrypted();
+      const [tr, cfg] = await Promise.all([
+        api.vaultListTrash(),
+        api.getMediaSettings().catch(() => null),
+      ]);
+      setTrashCount(tr.count);
+      setTrashEnabled(tr.enabled);
+      setTrashDays(cfg?.trash_retention_days || tr.retention_days || 30);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 423) {
+        setTrashCount(0);
+        setTrashOpen(false);
+      }
+    }
+  }, [status?.unlocked]);
+
+  useEffect(() => {
+    if (!status?.unlocked) return;
+    loadVaultTrashSummary();
+  }, [status?.unlocked, loadVaultTrashSummary]);
+
+  const handleVaultBatchDelete = () => {
+    if (selectedKeys.size === 0) return;
+    setConfirmDelete({ kind: 'batch', keys: Array.from(selectedKeys), mode });
+  };
+
+  const executeVaultConfirmDelete = async (permanent: boolean) => {
+    if (!confirmDelete) return;
+    setConfirmDeleting(true);
+    try {
+      if (confirmDelete.kind === 'batch') {
+        const res =
+          confirmDelete.mode === 'open'
+            ? await api.vaultOpenBatchDelete(confirmDelete.keys, permanent)
+            : await api.vaultEncBatchDelete(confirmDelete.keys);
+        bumpTimer();
+        onNotify(
+          res.failed > 0 ? 'err' : 'ok',
+          `${res.deleted || 0} item(ns) ${
+            confirmDelete.mode === 'open' && !permanent && trashEnabled
+              ? 'movido(s) para a Lixeira do Cofre'
+              : 'apagado(s) definitivamente'
+          }${res.failed > 0 ? ` · ${res.failed} falha(s)` : ''}.`
+        );
+        setSelectMode(false);
+        setSelectedKeys(new Set());
+        if (confirmDelete.mode === 'open') await loadOpen(openPath);
+        else await loadEncrypted();
+      } else if (confirmDelete.kind === 'open_one') {
+        const res = await api.vaultOpenDelete(confirmDelete.entry.path, permanent);
+        bumpTimer();
+        onNotify(
+          'ok',
+          res.trashed
+            ? `Movido para a Lixeira do Cofre: ${confirmDelete.entry.name}`
+            : `Excluído do Cofre: ${confirmDelete.entry.name}`
+        );
+        loadOpen(openPath);
+      } else {
+        await api.vaultEncDelete(confirmDelete.entry.id);
+        bumpTimer();
+        onNotify('ok', `Excluído permanentemente: ${confirmDelete.entry.name}`);
+        loadEncrypted();
+      }
+      setConfirmDelete(null);
+      if (confirmDelete.kind !== 'enc_one') loadVaultTrashSummary();
     } catch (err) {
       handleVaultErr(err);
     } finally {
-      setBatchBusy(false);
+      setConfirmDeleting(false);
     }
   };
 
@@ -1393,6 +1458,23 @@ export function VaultView({
             <span className="hidden sm:inline">Espaço & Duplicados</span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => setTrashOpen(true)}
+            className={`btn-secondary py-1.5 px-2.5 text-xs ${
+              trashCount > 0 ? 'border-amber-500/35 text-amber-200' : ''
+            }`}
+            title={`Lixeira do Cofre (${trashCount} item(ns) · retenção ${trashDays}d)`}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Lixeira</span>
+            {trashCount > 0 && (
+              <span className="rounded-full bg-amber-500/25 px-1.5 py-0.5 font-mono text-[10px] leading-none text-amber-200">
+                {trashCount}
+              </span>
+            )}
+          </button>
+
           {dupBgScan && dupBgScan.status === 'running' && (
             <button
               type="button"
@@ -2113,16 +2195,9 @@ export function VaultView({
                             </button>
                             <button
                               type="button"
-                              onClick={async (ev) => {
+                              onClick={(ev) => {
                                 ev.stopPropagation();
-                                if (!window.confirm(`Excluir '${e.name}' do Cofre?`)) return;
-                                try {
-                                  await api.vaultOpenDelete(e.path);
-                                  bumpTimer();
-                                  loadOpen(openPath);
-                                } catch (err) {
-                                  handleVaultErr(err);
-                                }
+                                setConfirmDelete({ kind: 'open_one', entry: e });
                               }}
                               className="rounded-md p-1 text-zinc-400 hover:bg-red-500/15 hover:text-red-300"
                               title="Excluir"
@@ -2297,16 +2372,7 @@ export function VaultView({
                   </button>
                   <button
                     type="button"
-                    onClick={async () => {
-                      if (!window.confirm(`Excluir '${e.name}' do Cofre?`)) return;
-                      try {
-                        await api.vaultOpenDelete(e.path);
-                        bumpTimer();
-                        loadOpen(openPath);
-                      } catch (err) {
-                        handleVaultErr(err);
-                      }
-                    }}
+                    onClick={() => setConfirmDelete({ kind: 'open_one', entry: e })}
                     className="rounded-lg p-1.5 text-zinc-400 hover:bg-red-500/15 hover:text-red-300"
                     title="Excluir"
                   >
@@ -2597,16 +2663,9 @@ export function VaultView({
                             </button>
                             <button
                               type="button"
-                              onClick={async (ev) => {
+                              onClick={(ev) => {
                                 ev.stopPropagation();
-                                if (!window.confirm(`Excluir permanentemente '${e.name}'?`)) return;
-                                try {
-                                  await api.vaultEncDelete(e.id);
-                                  bumpTimer();
-                                  loadEncrypted();
-                                } catch (err) {
-                                  handleVaultErr(err);
-                                }
+                                setConfirmDelete({ kind: 'enc_one', entry: e });
                               }}
                               className="rounded-md p-1 text-zinc-400 hover:bg-red-500/15 hover:text-red-300"
                               title="Excluir"
@@ -2712,16 +2771,7 @@ export function VaultView({
                   </button>
                   <button
                     type="button"
-                    onClick={async () => {
-                      if (!window.confirm(`Excluir permanentemente '${e.name}'?`)) return;
-                      try {
-                        await api.vaultEncDelete(e.id);
-                        bumpTimer();
-                        loadEncrypted();
-                      } catch (err) {
-                        handleVaultErr(err);
-                      }
-                    }}
+                    onClick={() => setConfirmDelete({ kind: 'enc_one', entry: e })}
                     className="rounded-lg p-1.5 text-zinc-400 hover:bg-red-500/15 hover:text-red-300"
                     title="Excluir"
                   >
@@ -3218,6 +3268,83 @@ export function VaultView({
         onClose={() => setMoveJobsOpen(false)}
         onNotify={onNotify}
         onError={handleVaultErr}
+      />
+
+      {/* Modal Lixeira do Cofre (somente destrancado) */}
+      <TrashModal
+        open={Boolean(trashOpen && status?.unlocked)}
+        source="vault"
+        onClose={() => setTrashOpen(false)}
+        onCountChange={setTrashCount}
+        onChanged={() => loadOpen(openPath)}
+        onNotify={onNotify}
+        onError={handleVaultErr}
+      />
+
+      {/* Modal Confirmação de Exclusão (Cofre) */}
+      <ConfirmModal
+        open={Boolean(confirmDelete && status?.unlocked)}
+        variant="danger"
+        title={
+          confirmDelete?.kind === 'batch'
+            ? `Remover ${confirmDelete.keys.length} item(ns) do Cofre?`
+            : confirmDelete?.kind === 'enc_one'
+            ? 'Excluir arquivo criptografado?'
+            : confirmDelete?.entry.is_dir
+            ? 'Excluir pasta do Cofre?'
+            : 'Excluir arquivo do Cofre?'
+        }
+        description={
+          confirmDelete?.kind === 'enc_one' ||
+          (confirmDelete?.kind === 'batch' && confirmDelete.mode === 'encrypted')
+            ? 'Arquivos da Opção B (AES-256) são apagados permanentemente e não passam pela Lixeira.'
+            : trashEnabled
+            ? 'O item irá para a Lixeira isolada do Cofre (invisível enquanto trancado).'
+            : 'A Lixeira está desativada. A exclusão será permanente.'
+        }
+        details={
+          confirmDelete?.kind === 'open_one'
+            ? [
+                { label: 'Nome', value: confirmDelete.entry.name },
+                {
+                  label: 'Tipo',
+                  value: confirmDelete.entry.is_dir
+                    ? 'Pasta (com conteúdo)'
+                    : formatBytes(confirmDelete.entry.size),
+                },
+                { label: 'Caminho', value: `cofre://isolado/${confirmDelete.entry.path}` },
+              ]
+            : confirmDelete?.kind === 'enc_one'
+            ? [
+                { label: 'Nome', value: confirmDelete.entry.name },
+                { label: 'Tamanho', value: formatBytes(confirmDelete.entry.size) },
+                { label: 'Modo', value: 'AES-256-GCM (Permanente)' },
+              ]
+            : confirmDelete?.kind === 'batch'
+            ? [{ label: 'Quantidade', value: `${confirmDelete.keys.length} item(ns)` }]
+            : []
+        }
+        showPermanentOption={
+          trashEnabled &&
+          confirmDelete?.kind !== 'enc_one' &&
+          !(confirmDelete?.kind === 'batch' && confirmDelete.mode === 'encrypted')
+        }
+        defaultPermanent={
+          !trashEnabled ||
+          confirmDelete?.kind === 'enc_one' ||
+          (confirmDelete?.kind === 'batch' && confirmDelete.mode === 'encrypted')
+        }
+        trashDays={trashDays}
+        confirmLabel={
+          confirmDelete?.kind === 'enc_one' ||
+          (confirmDelete?.kind === 'batch' && confirmDelete.mode === 'encrypted') ||
+          !trashEnabled
+            ? 'Apagar permanentemente'
+            : 'Mover para a Lixeira'
+        }
+        loading={confirmDeleting}
+        onConfirm={({ permanent }) => executeVaultConfirmDelete(permanent)}
+        onCancel={() => !confirmDeleting && setConfirmDelete(null)}
       />
 
       {/* Modal Metadados (Cofre Opção A) */}

@@ -127,6 +127,7 @@ flowchart TB
 - **Localizador de Duplicados em 4 estágios + cortes de vídeo + varredura em 2º plano:** agrupa por tamanho exato → hash parcial (64 KB iniciais + finais) → **`SHA-256` completo** → **4ª etapa visual 128-bit (`dHash` horizontal + vertical) + assinatura de cor RGB 2×2** com filtro de quadros pretos. Detecta **fotos/vídeos re-encodados ou upscaled** e **cortes/trechos de vídeo** (ex.: um clipe de 2 min retirado de um vídeo de 10 min, confirmado em 2 etapas com verificação cirúrgica em 3 pontos e `offset` exato!). Mostra **percentuais detalhados** (*Estrutura % · Cor %*), recomenda a melhor cópia por **Resolução → FPS → Bitrate → Tamanho**, possui **escopo isolado no Cofre (`Apenas Cofre` / `Pasta atual`)**, **cache persistente separado** (`dup_index.json` e `vault/.cache/dup_index.json`, `chmod 600`) e **varredura profunda em segundo plano com barra de progresso**.
 - **Comparador sincronizado avançado (`DuplicateCompareModal`):** alterna entre **Cortina deslizável** e **Lado a lado** para vídeos e imagens, **Zoom sincronizado `1×–6×`** (roda do mouse, pinça no celular e arrastar), **quadro a quadro (`-0.1s/+0.1s`)**, **velocidade (`1×/0.5×/0.25×`)**, **Segurar Esq. (A/B)**, **Tela cheia**, seletor de áudio (`Mudo` / `Esq.` / `Dir.`), ajuste de vinheta e **auto-alinhamento no segundo exato do corte detectado**.
 - **Movimentação em lote em 2º plano & caixa persistente de conflitos:** mover centenas de arquivos continua rodando mesmo se você fechar a aba; arquivos em conflito ficam intactos na origem com **análise automática `SHA-256` + visual/qualidade** para decidir (*Substituir*, *Renomear*, *Apagar origem* ou *Ignorar*, individual ou em lote). Estado do Cofre fica isolado em `vault/.cache/move_jobs.json` (`chmod 600`) e protegido por `HTTP 423`. Por padrão no Linux/Cofre, `abc.mp4` e `ABC.mp4` coexistem (com opção *case-insensitive* em **Configurações Avançadas**).
+- **Lixeira com retenção configurável (Arquivos & Cofre isolado):** exclusões (individuais, em lote ou direto pelo botão **`Apagar agora`** dentro do comparador de duplicados) passam por modais translúcidos com detalhes do item e opção de pular a Lixeira. Arquivos ficam em `~/.s9-deck/trash` e itens do Cofre (Opção A) ficam isolados em `~/.s9-deck/vault/.trash` (`chmod 600`, HTTP `423` e invisíveis quando trancado), com restauração segura (sem sobrescrever) e auto-limpeza configurável de **1 a 365 dias** (padrão: 30 dias).
 - **Metadados de mídia completos:** exibe codecs, perfil, FPS, bitrate, pixel format, rotação, trilhas de áudio/legendas e dados EXIF/câmera/GPS (para imagens).
 - **Landing page interativa via GitHub Pages:** basta ativar em `Settings → Pages → Branch: main → Folder: /docs` no GitHub para publicar [docs/index.html](docs/index.html) com demos interativas (toggle ao vivo do Jellyfin no Dashboard, panorama VR 360°/180° SBS/Modo Óculos em Canvas, modo furtivo do Cofre e cortina Antes/Depois de IA com estimativas de tempo).
 
@@ -282,8 +283,8 @@ O `deploy.sh` compila `frontend/dist`, sincroniza via `rsync`, garante pacotes n
 ```text
 .
 ├── backend/
-│   ├── s9_deck/                 # API FastAPI (auth, vault, files, move_jobs, storage_tools,
-│   │                            # dup_jobs, archives, subtitles, upscaler, ai_models, image_upscaler,
+│   ├── s9_deck/                 # API FastAPI (auth, vault, files, move_jobs, trash_manager,
+│   │                            # storage_tools, dup_jobs, archives, subtitles, upscaler, ai_models,
 │   │                            # downloader, torrents, terminal, log_manager, process_manager, telemetry)
 │   ├── requirements.txt         # Dependências Python (compatível com Python 3.10–3.14)
 │   ├── deck-restart             # CLI de reinício seguro
@@ -296,8 +297,8 @@ O `deploy.sh` compila `frontend/dist`, sincroniza via `rsync`, garante pacotes n
 │   ├── src/
 │   │   ├── components/          # DeckVideoPlayer, UpscaleModal, UpscalePreviewCompare,
 │   │   │                        # ImageUpscaleModal, StorageManagerModal, DuplicateCompareModal,
-│   │   │                        # MoveJobsModal, MediaMetadataModal, VideoHoverThumb,
-│   │   │                        # LoginScreen, WelcomeGuideModal, LogDrawer
+│   │   │                        # MoveJobsModal, TrashModal, ConfirmModal, MediaMetadataModal,
+│   │   │                        # VideoHoverThumb, LoginScreen, WelcomeGuideModal, LogDrawer
 │   │   ├── lib/                 # api.ts, types.ts, format.ts, theme.ts
 │   │   └── views/               # Dashboard, Services, Cinema, Downloader, Torrents,
 │   │                            # Files, Vault, Terminal, Logs, System

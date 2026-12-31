@@ -2188,7 +2188,11 @@ def move_entry(
 
 
 def delete_entry(
-    path_str: str, scope: str = "full", custom_root: Optional[str] = None
+    path_str: str,
+    scope: str = "full",
+    custom_root: Optional[str] = None,
+    permanent: bool = False,
+    owner: str = "admin",
 ) -> Dict[str, Any]:
     root = _effective_root(scope, custom_root)
     target = _resolve_path(path_str, scope=scope, custom_root=custom_root)
@@ -2196,6 +2200,20 @@ def delete_entry(
         raise HTTPException(status_code=403, detail="Pasta protegida não pode ser excluída.")
     if not target.exists() and not target.is_symlink():
         raise HTTPException(status_code=404, detail="Item não encontrado.")
+    if not permanent and not target.is_symlink():
+        from . import trash_manager
+
+        if trash_manager.is_trash_enabled():
+            entry = trash_manager.move_to_trash(
+                target, is_vault=False, owner=owner, original_path=str(target)
+            )
+            return {
+                "ok": True,
+                "deleted": str(target),
+                "trashed": True,
+                "trash_id": entry["id"],
+                "expires_at": entry["expires_at"],
+            }
     try:
         if target.is_symlink() or target.is_file():
             target.unlink()
@@ -2205,7 +2223,7 @@ def delete_entry(
         raise HTTPException(status_code=403, detail="Sem permissão para excluir este item.")
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Erro ao excluir: {exc}")
-    return {"ok": True, "deleted": str(target)}
+    return {"ok": True, "deleted": str(target), "trashed": False}
 
 
 def batch_move_entries(
@@ -2249,8 +2267,11 @@ def batch_delete_entries(
     paths: List[str],
     scope: str = "full",
     custom_root: Optional[str] = None,
+    permanent: bool = False,
+    owner: str = "admin",
 ) -> Dict[str, Any]:
     deleted = 0
+    trashed_count = 0
     errors: List[Dict[str, str]] = []
     seen = set()
     for raw_p in paths:
@@ -2258,8 +2279,16 @@ def batch_delete_entries(
             continue
         seen.add(raw_p)
         try:
-            delete_entry(raw_p, scope=scope, custom_root=custom_root)
+            res = delete_entry(
+                raw_p,
+                scope=scope,
+                custom_root=custom_root,
+                permanent=permanent,
+                owner=owner,
+            )
             deleted += 1
+            if res.get("trashed"):
+                trashed_count += 1
         except HTTPException as exc:
             errors.append({"path": raw_p, "error": str(exc.detail)})
         except Exception as exc:
@@ -2267,6 +2296,8 @@ def batch_delete_entries(
     return {
         "ok": len(errors) == 0,
         "deleted": deleted,
+        "trashed": trashed_count > 0,
+        "trashed_count": trashed_count,
         "failed": len(errors),
         "errors": errors[:20],
     }

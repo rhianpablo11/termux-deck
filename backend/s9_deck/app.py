@@ -142,7 +142,7 @@ from .models import (
 from .process_manager import process_manager
 from .telemetry import collect_telemetry
 from .terminal import terminal_websocket
-from . import archives, dup_jobs, image_upscaler, move_jobs, storage_tools, subtitles, torrents, upscaler, vault
+from . import archives, dup_jobs, image_upscaler, move_jobs, storage_tools, subtitles, torrents, trash_manager, upscaler, vault
 
 ensure_dirs()
 
@@ -757,10 +757,13 @@ def files_move(
 @app.delete("/api/files/delete")
 def files_delete(
     path: str = Query(...),
+    permanent: bool = Query(default=False),
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root = _user_files_access(user)
-    return delete_entry(path, scope=scope, custom_root=root)
+    return delete_entry(
+        path, scope=scope, custom_root=root, permanent=permanent, owner=user["username"]
+    )
 
 
 @app.post("/api/files/batch-move")
@@ -778,7 +781,65 @@ def files_batch_delete(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root = _user_files_access(user)
-    return batch_delete_entries(body.paths, scope=scope, custom_root=root)
+    return batch_delete_entries(
+        body.paths,
+        scope=scope,
+        custom_root=root,
+        permanent=body.permanent,
+        owner=user["username"],
+    )
+
+
+@app.get("/api/files/trash")
+def files_trash_list(
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    trash_manager.start_auto_purge_loop()
+    return trash_manager.list_trash(
+        is_vault=False,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
+
+
+@app.post("/api/files/trash/{item_id}/restore")
+def files_trash_restore(
+    item_id: str,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    return trash_manager.restore_item(
+        item_id,
+        is_vault=False,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+        scope=scope,
+        custom_root=root,
+    )
+
+
+@app.delete("/api/files/trash/{item_id}")
+def files_trash_delete_one(
+    item_id: str,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    return trash_manager.delete_item_permanently(
+        item_id,
+        is_vault=False,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
+
+
+@app.delete("/api/files/trash")
+def files_trash_empty(
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    return trash_manager.empty_trash(
+        is_vault=False,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
 
 
 @app.post("/api/files/move-jobs")
@@ -1653,10 +1714,11 @@ def api_vault_open_move(
 def api_vault_open_delete(
     request: Request,
     path: str = Query(...),
+    permanent: bool = Query(default=False),
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
     vault.require_unlocked_key(user["username"], _vault_sid(request))
-    return vault.open_delete(path)
+    return vault.open_delete(path, permanent=permanent, owner=user["username"])
 
 
 @app.get("/api/vault/open/metadata")
@@ -1687,7 +1749,66 @@ def api_vault_open_batch_delete(
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
     vault.require_unlocked_key(user["username"], _vault_sid(request))
-    return vault.open_batch_delete(body.paths)
+    return vault.open_batch_delete(
+        body.paths, permanent=body.permanent, owner=user["username"]
+    )
+
+
+@app.get("/api/vault/open/trash")
+def api_vault_open_trash_list(
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    trash_manager.start_auto_purge_loop()
+    return trash_manager.list_trash(
+        is_vault=True,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
+
+
+@app.post("/api/vault/open/trash/{item_id}/restore")
+def api_vault_open_trash_restore(
+    item_id: str,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    return trash_manager.restore_item(
+        item_id,
+        is_vault=True,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
+
+
+@app.delete("/api/vault/open/trash/{item_id}")
+def api_vault_open_trash_delete_one(
+    item_id: str,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    return trash_manager.delete_item_permanently(
+        item_id,
+        is_vault=True,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
+
+
+@app.delete("/api/vault/open/trash")
+def api_vault_open_trash_empty(
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    return trash_manager.empty_trash(
+        is_vault=True,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
 
 
 @app.post("/api/vault/open/move-jobs")

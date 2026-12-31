@@ -34,6 +34,8 @@ DEFAULT_MEDIA_SETTINGS: Dict[str, Any] = {
     "dup_detect_clips": True,
     "dup_visual_sensitivity": "balanced", # "strict" | "balanced" | "broad"
     "dup_bg_scan_enabled": True,
+    "trash_enabled": True,
+    "trash_retention_days": 30,           # 1..365
 }
 
 _MEDIA_SETTINGS_LOCK = threading.Lock()
@@ -162,6 +164,13 @@ def normalize_media_settings(raw: Any) -> Dict[str, Any]:
     if dup_sens not in ("strict", "balanced", "broad"):
         dup_sens = "balanced"
     dup_bg = bool(src.get("dup_bg_scan_enabled", DEFAULT_MEDIA_SETTINGS["dup_bg_scan_enabled"]))
+    trash_en = bool(src.get("trash_enabled", DEFAULT_MEDIA_SETTINGS["trash_enabled"]))
+    trash_days = _clamp_int(
+        src.get("trash_retention_days"),
+        DEFAULT_MEDIA_SETTINGS["trash_retention_days"],
+        1,
+        365,
+    )
     return {
         "frames_mode": mode,
         "min_frames": min_f,
@@ -182,6 +191,8 @@ def normalize_media_settings(raw: Any) -> Dict[str, Any]:
         "dup_detect_clips": dup_clips,
         "dup_visual_sensitivity": dup_sens,
         "dup_bg_scan_enabled": dup_bg,
+        "trash_enabled": trash_en,
+        "trash_retention_days": trash_days,
     }
 
 

@@ -16,6 +16,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { ConfirmModal } from '../components/ConfirmModal';
 import { InlineVaultUnlock } from '../components/InlineVaultUnlock';
 import { api, ApiError } from '../lib/api';
 import { formatBytes, formatDuration } from '../lib/format';
@@ -67,6 +68,11 @@ export function TorrentsView({
   const [showSecAdvanced, setShowSecAdvanced] = useState(false);
   const [vaultDirs, setVaultDirs] = useState<string[]>(['']);
   const [adding, setAdding] = useState(false);
+  const [confirmTorrent, setConfirmTorrent] = useState<{
+    t: TorrentItem;
+    action: 'remove' | 'remove_data';
+  } | null>(null);
+  const [removingTorrent, setRemovingTorrent] = useState(false);
 
   // Limites
   const [limits, setLimits] = useState<TorrentLimits | null>(null);
@@ -226,16 +232,29 @@ export function TorrentsView({
     t: TorrentItem,
     action: 'start' | 'stop' | 'remove' | 'remove_data'
   ) => {
-    if (action === 'remove_data') {
-      if (!window.confirm(`Remover '${t.name}' E apagar os arquivos baixados do disco?`)) return;
-    } else if (action === 'remove') {
-      if (!window.confirm(`Remover '${t.name}' da lista (mantendo os arquivos)?`)) return;
+    if (action === 'remove_data' || action === 'remove') {
+      setConfirmTorrent({ t, action });
+      return;
     }
     try {
       await api.torrentAction(t.id, action);
       await refresh();
     } catch (err) {
       handleErr(err);
+    }
+  };
+
+  const executeRemoveTorrent = async () => {
+    if (!confirmTorrent) return;
+    setRemovingTorrent(true);
+    try {
+      await api.torrentAction(confirmTorrent.t.id, confirmTorrent.action);
+      setConfirmTorrent(null);
+      await refresh();
+    } catch (err) {
+      handleErr(err);
+    } finally {
+      setRemovingTorrent(false);
     }
   };
 
@@ -721,6 +740,35 @@ export function TorrentsView({
           </div>
         )}
       </div>
+
+      <ConfirmModal
+        open={Boolean(confirmTorrent)}
+        variant={confirmTorrent?.action === 'remove_data' ? 'danger' : 'warning'}
+        title={
+          confirmTorrent?.action === 'remove_data'
+            ? 'Remover torrent e apagar arquivos?'
+            : 'Remover torrent da lista?'
+        }
+        description={
+          confirmTorrent?.action === 'remove_data'
+            ? 'O torrent e todos os arquivos baixados no disco serão apagados permanentemente.'
+            : 'O torrent sairá da lista do Transmission, mas os arquivos baixados continuarão intactos.'
+        }
+        details={
+          confirmTorrent
+            ? [
+                { label: 'Nome', value: confirmTorrent.t.name },
+                { label: 'Tamanho', value: formatBytes(confirmTorrent.t.total_size) },
+              ]
+            : []
+        }
+        confirmLabel={
+          confirmTorrent?.action === 'remove_data' ? 'Remover e apagar dados' : 'Remover da lista'
+        }
+        loading={removingTorrent}
+        onConfirm={executeRemoveTorrent}
+        onCancel={() => !removingTorrent && setConfirmTorrent(null)}
+      />
     </div>
   );
 }

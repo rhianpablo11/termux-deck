@@ -16,6 +16,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { ConfirmModal } from './ConfirmModal';
 import { DuplicateCompareModal } from './DuplicateCompareModal';
 import { ApiError, api } from '../lib/api';
 import { formatBytes, formatVideoDuration } from '../lib/format';
@@ -108,6 +109,9 @@ export function StorageManagerModal({
     rightIdx: number;
   } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [trashEnabled, setTrashEnabled] = useState(true);
+  const [trashDays, setTrashDays] = useState(30);
   const [err, setErr] = useState('');
   const [bgScan, setBgScan] = useState<DupBgScanStatus | null>(null);
   const [bgStarting, setBgStarting] = useState(false);
@@ -191,7 +195,11 @@ export function StorageManagerModal({
     if (!open || tab !== 'duplicates') return;
     api
       .getMediaSettings()
-      .then((c) => setBgEnabled(c.dup_bg_scan_enabled !== false))
+      .then((c) => {
+        setBgEnabled(c.dup_bg_scan_enabled !== false);
+        setTrashEnabled(c.trash_enabled !== false);
+        setTrashDays(c.trash_retention_days || 30);
+      })
       .catch(() => {});
     loadBgScan();
   }, [open, tab, scope, loadBgScan]);
@@ -332,35 +340,33 @@ export function StorageManagerModal({
     }
   };
 
-  const handleDeleteSelected = async () => {
+  const handleDeleteSelected = () => {
     if (totalSelectedCount === 0) return;
-    if (
-      !window.confirm(
-        `Apagar permanentemente ${totalSelectedCount} cópia(s) duplicada(s) (${formatBytes(totalSelectedBytes)})?`
-      )
-    ) {
-      return;
-    }
+    setConfirmDeleteOpen(true);
+  };
+
+  const executeDeleteSelected = async (permanent: boolean) => {
     setDeleting(true);
     try {
       let deleted = 0;
       let failed = 0;
       if (selectedDupPaths.size > 0) {
-        const res = await api.batchDeleteFiles(Array.from(selectedDupPaths));
+        const res = await api.batchDeleteFiles(Array.from(selectedDupPaths), permanent);
         deleted += res.deleted || 0;
         failed += res.failed || 0;
       }
       if (selectedVaultDupPaths.size > 0) {
-        const res = await api.vaultOpenBatchDelete(Array.from(selectedVaultDupPaths));
+        const res = await api.vaultOpenBatchDelete(Array.from(selectedVaultDupPaths), permanent);
         deleted += res.deleted || 0;
         failed += res.failed || 0;
       }
       onNotify(
         failed > 0 ? 'err' : 'ok',
-        `${deleted} duplicado(s) removido(s) (${formatBytes(totalSelectedBytes)})${
-          failed > 0 ? ` · ${failed} erro(s)` : ''
-        }.`
+        `${deleted} duplicado(s) ${
+          permanent || !trashEnabled ? 'apagado(s) definitivamente' : 'movido(s) para a Lixeira'
+        } (${formatBytes(totalSelectedBytes)})${failed > 0 ? ` · ${failed} erro(s)` : ''}.`
       );
+      setConfirmDeleteOpen(false);
       onChanged?.();
       await loadDuplicates(scope);
     } catch (e) {
@@ -371,6 +377,54 @@ export function StorageManagerModal({
       onNotify('err', e instanceof Error ? e.message : 'Erro ao remover duplicados.');
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handleDeleteFromCompare = async (item: DuplicateItem, permanent: boolean) => {
+    if (!compareState) return;
+    const { isVault } = compareState;
+    try {
+      if (isVault) await api.vaultOpenDelete(item.path, permanent);
+      else await api.deleteFile(item.path, permanent);
+      onNotify(
+        'ok',
+        `'${item.name}' ${
+          permanent || !trashEnabled ? 'apagado permanentemente' : 'movido para a Lixeira'
+        }.`
+      );
+      if (isVault) {
+        setSelectedVaultDupPaths((prev) => {
+          const next = new Set(prev);
+          next.delete(item.path);
+          return next;
+        });
+      } else {
+        setSelectedDupPaths((prev) => {
+          const next = new Set(prev);
+          next.delete(item.path);
+          return next;
+        });
+      }
+      const remaining = compareState.group.files.filter((f) => f.path !== item.path);
+      if (remaining.length < 2) {
+        setCompareState(null);
+      } else {
+        setCompareState({
+          ...compareState,
+          group: { ...compareState.group, files: remaining, count: remaining.length },
+          leftIdx: 0,
+          rightIdx: Math.min(1, remaining.length - 1),
+        });
+      }
+      onChanged?.();
+      await loadDuplicates(scope);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 423) {
+        onError?.(e);
+        return;
+      }
+      onNotify('err', e instanceof Error ? e.message : 'Erro ao excluir arquivo.');
+      throw e;
     }
   };
 
@@ -1214,9 +1268,38 @@ export function StorageManagerModal({
           )
         }
         onTogglePath={(p) => toggleDup(compareState.isVault, p)}
+        onDeleteNow={handleDeleteFromCompare}
+        trashEnabled={trashEnabled}
+        trashDays={trashDays}
         onClose={() => setCompareState(null)}
       />
     )}
+
+    <ConfirmModal
+      open={confirmDeleteOpen}
+      variant="danger"
+      title={
+        trashEnabled
+          ? `Remover ${totalSelectedCount} cópia(s) duplicada(s)?`
+          : `Apagar ${totalSelectedCount} cópia(s) duplicada(s)?`
+      }
+      description={
+        trashEnabled
+          ? 'As cópias selecionadas serão enviadas para a Lixeira (você pode restaurá-las depois).'
+          : 'A Lixeira está desativada. Os arquivos serão apagados permanentemente.'
+      }
+      details={[
+        { label: 'Quantidade', value: `${totalSelectedCount} arquivo(s)` },
+        { label: 'Espaço a liberar', value: formatBytes(totalSelectedBytes) },
+      ]}
+      showPermanentOption={trashEnabled}
+      defaultPermanent={!trashEnabled}
+      trashDays={trashDays}
+      confirmLabel={trashEnabled ? 'Mover para a Lixeira' : 'Apagar permanentemente'}
+      loading={deleting}
+      onConfirm={({ permanent }) => executeDeleteSelected(permanent)}
+      onCancel={() => !deleting && setConfirmDeleteOpen(false)}
+    />
     </>
   );
 }

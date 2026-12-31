@@ -687,7 +687,17 @@ def resolve_conflicts(
                     continue
 
                 if eff_action == "keep_dest_delete_src":
-                    _remove_path(src)
+                    from . import trash_manager
+
+                    if trash_manager.is_trash_enabled() and not src.is_symlink():
+                        trash_manager.move_to_trash(
+                            src,
+                            is_vault=is_vault,
+                            owner=owner,
+                            original_path=src_raw,
+                        )
+                    else:
+                        _remove_path(src)
                 elif eff_action == "rename":
                     final_dst = _unique_dest(dest_dir, src.name, src.is_dir(), case_ins)
                     shutil.move(str(src), str(final_dst))

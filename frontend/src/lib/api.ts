@@ -30,6 +30,7 @@ import type {
   TorrentLimits,
   TorrentOverview,
   TorrentSecurityStatus,
+  TrashListResponse,
   ImageUpscaleApplyResult,
   ImageUpscaleEstimate,
   ImageUpscaleFormat,
@@ -304,9 +305,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ source, destination }),
     }),
-  deleteFile: (path: string) =>
-    request<{ ok: boolean; deleted: string }>(
-      `/api/files/delete?path=${encodeURIComponent(path)}`,
+  deleteFile: (path: string, permanent = false) =>
+    request<{ ok: boolean; deleted: string; trashed?: boolean; trash_id?: string; expires_at?: number }>(
+      `/api/files/delete?path=${encodeURIComponent(path)}${permanent ? '&permanent=true' : ''}`,
       { method: 'DELETE' }
     ),
   batchMoveFiles: (sources: string[], destination: string) =>
@@ -336,10 +337,24 @@ export const api = {
     request<{ ok: boolean; removed: number }>('/api/files/move-jobs', {
       method: 'DELETE',
     }),
-  batchDeleteFiles: (paths: string[]) =>
-    request<BatchOpResult>('/api/files/batch-delete', {
+  batchDeleteFiles: (paths: string[], permanent = false) =>
+    request<BatchOpResult & { trashed?: boolean; trashed_count?: number }>('/api/files/batch-delete', {
       method: 'POST',
-      body: JSON.stringify({ paths }),
+      body: JSON.stringify({ paths, permanent }),
+    }),
+  listTrash: () => request<TrashListResponse>('/api/files/trash'),
+  restoreTrashItem: (itemId: string) =>
+    request<{ ok: boolean; path: string; name: string; renamed: boolean }>(
+      `/api/files/trash/${encodeURIComponent(itemId)}/restore`,
+      { method: 'POST' }
+    ),
+  deleteTrashItem: (itemId: string) =>
+    request<{ ok: boolean }>(`/api/files/trash/${encodeURIComponent(itemId)}`, {
+      method: 'DELETE',
+    }),
+  emptyTrash: () =>
+    request<{ ok: boolean; removed: number; freed_bytes: number }>('/api/files/trash', {
+      method: 'DELETE',
     }),
   getFileMetadata: (path: string) =>
     request<MediaMetadata>(`/api/files/metadata?path=${encodeURIComponent(path)}`),
@@ -590,9 +605,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ source, destination }),
     }),
-  vaultOpenDelete: (path: string) =>
-    request<{ ok: boolean }>(
-      `/api/vault/open/delete?path=${encodeURIComponent(path)}`,
+  vaultOpenDelete: (path: string, permanent = false) =>
+    request<{ ok: boolean; trashed?: boolean; trash_id?: string; expires_at?: number }>(
+      `/api/vault/open/delete?path=${encodeURIComponent(path)}${permanent ? '&permanent=true' : ''}`,
       { method: 'DELETE' }
     ),
   vaultOpenMetadata: (path: string) =>
@@ -624,10 +639,27 @@ export const api = {
     request<{ ok: boolean; removed: number }>('/api/vault/open/move-jobs', {
       method: 'DELETE',
     }),
-  vaultOpenBatchDelete: (paths: string[]) =>
-    request<BatchOpResult>('/api/vault/open/batch-delete', {
-      method: 'POST',
-      body: JSON.stringify({ paths }),
+  vaultOpenBatchDelete: (paths: string[], permanent = false) =>
+    request<BatchOpResult & { trashed?: boolean; trashed_count?: number }>(
+      '/api/vault/open/batch-delete',
+      {
+        method: 'POST',
+        body: JSON.stringify({ paths, permanent }),
+      }
+    ),
+  vaultListTrash: () => request<TrashListResponse>('/api/vault/open/trash'),
+  vaultRestoreTrashItem: (itemId: string) =>
+    request<{ ok: boolean; path: string; name: string; renamed: boolean }>(
+      `/api/vault/open/trash/${encodeURIComponent(itemId)}/restore`,
+      { method: 'POST' }
+    ),
+  vaultDeleteTrashItem: (itemId: string) =>
+    request<{ ok: boolean }>(`/api/vault/open/trash/${encodeURIComponent(itemId)}`, {
+      method: 'DELETE',
+    }),
+  vaultEmptyTrash: () =>
+    request<{ ok: boolean; removed: number; freed_bytes: number }>('/api/vault/open/trash', {
+      method: 'DELETE',
     }),
   vaultOpenBatchEncrypt: (sources: string[], deleteOriginal = true) =>
     request<BatchOpResult>('/api/vault/open/batch-encrypt', {

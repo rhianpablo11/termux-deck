@@ -443,6 +443,32 @@ export interface MediaSettings {
   dup_detect_clips?: boolean;
   dup_visual_sensitivity?: 'strict' | 'balanced' | 'broad';
   dup_bg_scan_enabled?: boolean;
+  trash_enabled?: boolean;
+  trash_retention_days?: number;
+}
+
+export interface TrashItem {
+  id: string;
+  name: string;
+  original_path: string;
+  original_dir: string;
+  is_dir: boolean;
+  size: number;
+  owner: string;
+  deleted_at: number;
+  expires_at: number;
+  mime: string;
+  is_image: boolean;
+  is_video: boolean;
+  is_audio: boolean;
+}
+
+export interface TrashListResponse {
+  items: TrashItem[];
+  count: number;
+  total_bytes: number;
+  retention_days: number;
+  enabled: boolean;
 }
 
 export type MovePolicy = 'review' | 'rename' | 'overwrite';

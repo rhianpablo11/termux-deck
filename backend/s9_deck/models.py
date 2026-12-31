@@ -178,6 +178,7 @@ class MoveRequest(BaseModel):
 
 class BatchPathsRequest(BaseModel):
     paths: List[str] = Field(..., min_items=1, max_items=200)
+    permanent: bool = False
 
 
 class BatchMoveRequest(BaseModel):
@@ -388,6 +389,8 @@ class MediaSettingsUpdate(BaseModel):
     dup_detect_clips: Optional[bool] = None
     dup_visual_sensitivity: Optional[str] = None
     dup_bg_scan_enabled: Optional[bool] = None
+    trash_enabled: Optional[bool] = None
+    trash_retention_days: Optional[int] = Field(default=None, ge=1, le=365)
 
 
 class DupBgScanStartRequest(BaseModel):

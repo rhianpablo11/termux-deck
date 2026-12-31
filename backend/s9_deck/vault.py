@@ -525,17 +525,32 @@ def open_move(source_rel: str, dest_rel: str) -> Dict[str, Any]:
     return {"ok": True, "path": _to_rel(final_dst)}
 
 
-def open_delete(rel_path: str) -> Dict[str, Any]:
+def open_delete(
+    rel_path: str, permanent: bool = False, owner: str = "admin"
+) -> Dict[str, Any]:
     target = _resolve_open_path(rel_path)
     if target == VAULT_OPEN_DIR:
         raise HTTPException(status_code=403, detail="Não é permitido excluir a raiz do Cofre.")
     if not target.exists() and not target.is_symlink():
         raise HTTPException(status_code=404, detail="Item não encontrado.")
+    if not permanent and not target.is_symlink():
+        from . import trash_manager
+
+        if trash_manager.is_trash_enabled():
+            entry = trash_manager.move_to_trash(
+                target, is_vault=True, owner=owner, original_path=_to_rel(target)
+            )
+            return {
+                "ok": True,
+                "trashed": True,
+                "trash_id": entry["id"],
+                "expires_at": entry["expires_at"],
+            }
     if target.is_symlink() or target.is_file():
         target.unlink()
     else:
         shutil.rmtree(target)
-    return {"ok": True}
+    return {"ok": True, "trashed": False}
 
 
 def open_batch_move(sources: List[str], dest_dir_rel: str = "") -> Dict[str, Any]:
@@ -564,8 +579,11 @@ def open_batch_move(sources: List[str], dest_dir_rel: str = "") -> Dict[str, Any
     return {"ok": len(errors) == 0, "moved": moved, "failed": len(errors), "errors": errors[:20]}
 
 
-def open_batch_delete(paths: List[str]) -> Dict[str, Any]:
+def open_batch_delete(
+    paths: List[str], permanent: bool = False, owner: str = "admin"
+) -> Dict[str, Any]:
     deleted = 0
+    trashed_count = 0
     errors: List[Dict[str, str]] = []
     seen = set()
     for raw_p in paths:
@@ -573,13 +591,22 @@ def open_batch_delete(paths: List[str]) -> Dict[str, Any]:
             continue
         seen.add(raw_p)
         try:
-            open_delete(raw_p)
+            res = open_delete(raw_p, permanent=permanent, owner=owner)
             deleted += 1
+            if res.get("trashed"):
+                trashed_count += 1
         except HTTPException as exc:
             errors.append({"path": raw_p, "error": str(exc.detail)})
         except Exception as exc:
             errors.append({"path": raw_p, "error": str(exc)[:180]})
-    return {"ok": len(errors) == 0, "deleted": deleted, "failed": len(errors), "errors": errors[:20]}
+    return {
+        "ok": len(errors) == 0,
+        "deleted": deleted,
+        "trashed": trashed_count > 0,
+        "trashed_count": trashed_count,
+        "failed": len(errors),
+        "errors": errors[:20],
+    }
 
 
 # --- Option B: Criptografado AES-256-GCM em blocos (~/.s9-deck/vault/encrypted) ---

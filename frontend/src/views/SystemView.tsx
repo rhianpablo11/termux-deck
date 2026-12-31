@@ -41,6 +41,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { ConfirmModal } from '../components/ConfirmModal';
 import { api, ApiError } from '../lib/api';
 import { clearDeviceCache, getClientCacheStats } from '../lib/clientCache';
 import { formatBytes } from '../lib/format';
@@ -1021,6 +1022,9 @@ export function SystemView({
   const [dirSuggestions, setDirSuggestions] = useState<string[]>([]);
   const [uErr, setUErr] = useState('');
   const [uSaving, setUSaving] = useState(false);
+  const [deleteUserTarget, setDeleteUserTarget] = useState<UserAccount | null>(null);
+  const [deleteUserBusy, setDeleteUserBusy] = useState(false);
+  const [userActionMsg, setUserActionMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
     if (!userModalOpen || uRole === 'admin' || !uPerms.files || uPerms.files_scope !== 'custom') {
@@ -1166,13 +1170,25 @@ export function SystemView({
     }
   };
 
-  const handleDeleteUser = async (u: UserAccount) => {
-    if (!window.confirm(`Excluir o usuário '${u.username}'?`)) return;
+  const handleDeleteUser = (u: UserAccount) => {
+    setDeleteUserTarget(u);
+  };
+
+  const confirmDeleteUser = async () => {
+    if (!deleteUserTarget) return;
+    setDeleteUserBusy(true);
     try {
-      await api.deleteUser(u.username);
+      await api.deleteUser(deleteUserTarget.username);
+      setUserActionMsg({ type: 'ok', text: `Usuário '${deleteUserTarget.username}' excluído.` });
+      setDeleteUserTarget(null);
       await loadUsers();
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'Erro ao excluir usuário.');
+      setUserActionMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao excluir usuário.',
+      });
+    } finally {
+      setDeleteUserBusy(false);
     }
   };
 
@@ -2653,6 +2669,70 @@ export function SystemView({
                 className="mt-1 h-4 w-4 accent-emerald-500 shrink-0"
               />
             </label>
+          </div>
+
+          {/* Lixeira (Arquivos & Cofre) */}
+          <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 p-4 space-y-3">
+            <label className="flex items-start justify-between gap-3 cursor-pointer">
+              <div className="space-y-0.5">
+                <div className="text-xs font-medium text-zinc-200">
+                  Lixeira (Arquivos &amp; Cofre Opção A)
+                </div>
+                <p className="text-[11px] text-zinc-500">
+                  Envia itens excluídos para uma Lixeira com exclusão automática após o prazo abaixo. A Lixeira do Cofre fica isolada e totalmente invisível enquanto ele estiver trancado.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={mediaCfg.trash_enabled !== false}
+                onChange={(e) =>
+                  quickSaveMediaPatch(
+                    { trash_enabled: e.target.checked },
+                    e.target.checked
+                      ? 'Lixeira ativada para Arquivos e Cofre (Opção A).'
+                      : 'Lixeira desativada: exclusões serão permanentes.'
+                  )
+                }
+                className="mt-1 h-4 w-4 accent-emerald-500 shrink-0"
+              />
+            </label>
+            {mediaCfg.trash_enabled !== false && (
+              <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-white/[0.06]">
+                <span className="text-[11px] text-zinc-400">Apagar automaticamente após:</span>
+                {[7, 15, 30, 60, 90].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() =>
+                      quickSaveMediaPatch(
+                        { trash_retention_days: d },
+                        `Lixeira configurada para apagar após ${d} dias.`
+                      )
+                    }
+                    className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] transition ${
+                      (mediaCfg.trash_retention_days || 30) === d
+                        ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                        : 'border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    {d}d
+                  </button>
+                ))}
+                <input
+                  type="number"
+                  min={1}
+                  max={365}
+                  value={mediaCfg.trash_retention_days || 30}
+                  onChange={(e) => {
+                    const n = Math.max(1, Math.min(365, Number(e.target.value) || 30));
+                    setMediaCfg({ ...mediaCfg, trash_retention_days: n });
+                  }}
+                  className="input-glass w-20 py-1 px-2 text-center font-mono text-xs"
+                  aria-label="Dias de retenção na Lixeira"
+                />
+                <span className="text-[11px] text-zinc-500">dias</span>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -4565,6 +4645,43 @@ export function SystemView({
               </button>
             </div>
           </form>
+        </div>
+      )}
+      {/* Modal Confirmação Exclusão de Usuário */}
+      <ConfirmModal
+        open={Boolean(deleteUserTarget)}
+        variant="danger"
+        title="Excluir usuário?"
+        description="Esta conta perderá o acesso ao painel imediatamente."
+        details={
+          deleteUserTarget
+            ? [
+                { label: 'Usuário', value: deleteUserTarget.username },
+                { label: 'Perfil', value: deleteUserTarget.role === 'admin' ? 'Administrador' : 'Padrão' },
+              ]
+            : []
+        }
+        confirmLabel="Excluir usuário"
+        loading={deleteUserBusy}
+        onConfirm={confirmDeleteUser}
+        onCancel={() => !deleteUserBusy && setDeleteUserTarget(null)}
+      />
+      {userActionMsg && (
+        <div
+          className={`fixed bottom-4 right-4 z-[90] rounded-xl border px-3.5 py-2.5 text-xs shadow-xl backdrop-blur-md flex items-center gap-2 ${
+            userActionMsg.type === 'ok'
+              ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-200'
+              : 'border-red-500/35 bg-red-500/15 text-red-200'
+          }`}
+        >
+          <span>{userActionMsg.text}</span>
+          <button
+            type="button"
+            onClick={() => setUserActionMsg(null)}
+            className="opacity-70 hover:opacity-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
     </div>
