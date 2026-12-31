@@ -320,10 +320,14 @@ export const api = {
     request<StorageAnalysis>(
       `/api/files/storage${path ? `?path=${encodeURIComponent(path)}` : ''}`
     ),
-  findDuplicates: (path?: string) =>
-    request<DuplicatesReport>(
-      `/api/files/duplicates${path ? `?path=${encodeURIComponent(path)}` : ''}`
-    ),
+  findDuplicates: (path?: string, opts?: { includeVisual?: boolean; vaultOnly?: boolean }) => {
+    const params = new URLSearchParams();
+    if (path) params.set('path', path);
+    if (opts?.includeVisual) params.set('include_visual', 'true');
+    if (opts?.vaultOnly) params.set('vault_only', 'true');
+    const qs = params.toString();
+    return request<DuplicatesReport>(`/api/files/duplicates${qs ? `?${qs}` : ''}`);
+  },
   downloadUrl: (path: string, inline = false, sig?: string) =>
     `/api/files/download?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}${
       inline && sig ? `&m=${encodeURIComponent(sig)}${_ceSuffix()}` : ''
@@ -421,6 +425,20 @@ export const api = {
     ),
   clearDownloadHistory: () =>
     request<{ removed: number }>('/api/downloader/jobs', { method: 'DELETE' }),
+  probeSiteImages: (url: string) =>
+    request<import('./types').ImageProbeResult>('/api/downloader/probe-images', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
+  imagePreviewProxyUrl: (url: string, referer?: string | null) =>
+    `/api/downloader/image-preview?url=${encodeURIComponent(url)}${
+      referer ? `&referer=${encodeURIComponent(referer)}` : ''
+    }`,
+  createImageBatchJob: (body: import('./types').DownloadImagesBatchPayload) =>
+    request<DownloadJob>('/api/downloader/images-batch', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   updateYtDlp: () =>
     request<DownloaderStatus>('/api/downloader/update-engine', { method: 'POST' }),
 

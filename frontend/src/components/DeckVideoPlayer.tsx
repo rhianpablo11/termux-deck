@@ -1578,13 +1578,13 @@ export function DeckVideoPlayer({
         )}
 
         {/* Botões de controle */}
-        <div className="flex items-center justify-between gap-2 text-white">
-          <div className="flex items-center gap-1 sm:gap-2 min-w-0">
+        <div className="relative flex items-center justify-between gap-1 sm:gap-2 text-white">
+          <div className="flex items-center gap-0.5 sm:gap-2 min-w-0">
             <button
               type="button"
               onClick={togglePlay}
               aria-label={playing ? 'Pausar' : 'Reproduzir'}
-              className="rounded-lg p-1.5 hover:bg-white/15 active:scale-95"
+              className="rounded-lg p-1 sm:p-1.5 hover:bg-white/15 active:scale-95"
             >
               {playing ? <Pause className="h-4 w-4 sm:h-5 sm:w-5 fill-current" /> : <Play className="h-4 w-4 sm:h-5 sm:w-5 fill-current" />}
             </button>
@@ -1607,13 +1607,13 @@ export function DeckVideoPlayer({
               <RotateCw className="h-4 w-4" />
             </button>
 
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-0.5 sm:gap-1">
               <button
                 type="button"
                 onClick={toggleMute}
                 aria-label={muted || volume === 0 ? 'Ativar som' : 'Silenciar'}
                 title="Silenciar (M)"
-                className="rounded-lg p-1.5 hover:bg-white/15 active:scale-95"
+                className="rounded-lg p-1 sm:p-1.5 hover:bg-white/15 active:scale-95"
               >
                 {muted || volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
               </button>
@@ -1629,7 +1629,7 @@ export function DeckVideoPlayer({
               />
             </div>
 
-            <span className="ml-0.5 sm:ml-1 shrink-0 whitespace-nowrap font-mono text-[11px] sm:text-xs text-zinc-200">
+            <span className="ml-0.5 sm:ml-1 truncate font-mono text-[10px] sm:text-xs text-zinc-200">
               {formatTime(dragging && hoverPct !== null ? hoverSec : currentTime)}
               {duration > 0 ? ` / ${formatTime(duration)}` : ''}
             </span>
@@ -1637,20 +1637,20 @@ export function DeckVideoPlayer({
 
           <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
             {/* Realce de Imagem / Nitidez HD+ */}
-            <div className="relative">
+            <div className="sm:relative">
               <button
                 type="button"
                 onClick={() => setOpenMenu((m) => (m === 'enhance' ? null : 'enhance'))}
                 title="Realce de imagem / Nitidez HD+"
                 aria-label="Realce de imagem"
-                className={`rounded-lg p-1.5 hover:bg-white/15 active:scale-95 ${
+                className={`rounded-lg p-1 sm:p-1.5 hover:bg-white/15 active:scale-95 ${
                   enhance !== 'off' ? 'text-emerald-300' : 'text-white'
                 }`}
               >
                 <Sparkles className="h-4 w-4" />
               </button>
               {openMenu === 'enhance' && (
-                <div className="absolute bottom-9 right-0 z-30 w-52 rounded-xl border border-white/15 bg-[#0C0F16]/95 p-1.5 shadow-2xl backdrop-blur-md space-y-0.5">
+                <div className="absolute bottom-11 left-1 right-1 sm:left-auto sm:right-0 sm:w-56 z-30 max-h-[58vh] overflow-y-auto rounded-xl border border-white/15 bg-[#0C0F16]/95 p-1.5 shadow-2xl backdrop-blur-md space-y-0.5">
                   <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-zinc-400">
                     Realce HD+ (GPU)
                   </div>
@@ -1737,20 +1737,20 @@ export function DeckVideoPlayer({
 
             {/* Legendas (CC) + Sincronização + Busca Online */}
             {(subtitles.length > 0 || onSearchOnlineSubtitles) && (
-              <div className="relative">
+              <div className="sm:relative">
                 <button
                   type="button"
                   onClick={() => setOpenMenu((m) => (m === 'subtitles' ? null : 'subtitles'))}
                   title="Legendas (CC)"
                   aria-label="Legendas"
-                  className={`rounded-lg p-1.5 hover:bg-white/15 active:scale-95 ${
+                  className={`rounded-lg p-1 sm:p-1.5 hover:bg-white/15 active:scale-95 ${
                     activeSubTrack ? 'text-emerald-300' : 'text-white'
                   }`}
                 >
                   <Subtitles className="h-4 w-4" />
                 </button>
                 {openMenu === 'subtitles' && (
-                  <div className="absolute bottom-9 right-0 z-30 w-72 max-h-[60vh] overflow-y-auto rounded-xl border border-white/15 bg-[#0C0F16]/95 p-2 shadow-2xl backdrop-blur-md space-y-2.5">
+                  <div className="absolute bottom-11 left-1 right-1 sm:left-auto sm:right-0 sm:w-72 z-30 max-h-[58vh] overflow-y-auto rounded-xl border border-white/15 bg-[#0C0F16]/95 p-2 shadow-2xl backdrop-blur-md space-y-2.5">
                     <div className="flex items-center justify-between px-1">
                       <span className="text-[10px] font-medium uppercase tracking-wider text-zinc-400">
                         Legendas
@@ -1944,13 +1944,13 @@ export function DeckVideoPlayer({
             )}
 
             {/* Ajuste / Zoom (Popover estilo Velocidade) */}
-            <div className="relative">
+            <div className="sm:relative">
               <button
                 type="button"
                 onClick={() => setOpenMenu((m) => (m === 'zoom' ? null : 'zoom'))}
                 aria-label="Ajuste de tela e zoom"
                 title="Ajustar / Preencher tela / Zoom (Z)"
-                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium hover:bg-white/15 active:scale-95 ${
+                className={`inline-flex items-center gap-1 rounded-lg px-1.5 sm:px-2 py-1 text-[11px] font-medium hover:bg-white/15 active:scale-95 ${
                   fitMode === 'cover' || zoom > 1.05 ? 'text-emerald-300' : 'text-white'
                 }`}
               >
@@ -1960,7 +1960,7 @@ export function DeckVideoPlayer({
                 </span>
               </button>
               {openMenu === 'zoom' && (
-                <div className="absolute bottom-9 right-0 z-30 w-44 rounded-xl border border-white/15 bg-[#0C0F16]/95 p-1 shadow-2xl backdrop-blur-md">
+                <div className="absolute bottom-11 right-1 sm:right-0 w-48 max-w-[calc(100%-0.5rem)] z-30 rounded-xl border border-white/15 bg-[#0C0F16]/95 p-1 shadow-2xl backdrop-blur-md">
                   <div className="px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-zinc-400">
                     Tela & Zoom
                   </div>
@@ -2005,17 +2005,17 @@ export function DeckVideoPlayer({
             </div>
 
             {/* Velocidade */}
-            <div className="relative">
+            <div className="sm:relative">
               <button
                 type="button"
                 onClick={() => setOpenMenu((m) => (m === 'speed' ? null : 'speed'))}
                 title="Velocidade de reprodução"
-                className="rounded-lg px-2 py-1 font-mono text-[11px] font-medium hover:bg-white/15 active:scale-95"
+                className="rounded-lg px-1.5 sm:px-2 py-1 font-mono text-[11px] font-medium hover:bg-white/15 active:scale-95"
               >
                 {speed}×
               </button>
               {openMenu === 'speed' && (
-                <div className="absolute bottom-9 right-0 z-30 flex flex-col rounded-xl border border-white/15 bg-[#0C0F16]/95 p-1 shadow-2xl backdrop-blur-md">
+                <div className="absolute bottom-11 right-1 sm:right-0 w-32 z-30 flex flex-col rounded-xl border border-white/15 bg-[#0C0F16]/95 p-1 shadow-2xl backdrop-blur-md">
                   {SPEEDS.map((sp) => (
                     <button
                       key={sp}

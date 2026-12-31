@@ -685,7 +685,7 @@ export function VideoHoverThumb({
       )}
 
       {vrBadge && (
-        <span className="pointer-events-none absolute top-1.5 right-1.5 rounded-md border border-violet-400/35 bg-violet-950/75 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wide text-violet-200 backdrop-blur-sm">
+        <span className="preserve-dark pointer-events-none absolute top-1.5 right-1.5 rounded-md border border-violet-400/35 bg-violet-950/75 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wide text-violet-200 backdrop-blur-sm">
           {vrBadge}
         </span>
       )}
@@ -697,7 +697,7 @@ export function VideoHoverThumb({
       )}
 
       {sizeLabel && (
-        <span className="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-zinc-100 backdrop-blur-sm">
+        <span className="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-white backdrop-blur-sm">
           {sizeLabel}
         </span>
       )}

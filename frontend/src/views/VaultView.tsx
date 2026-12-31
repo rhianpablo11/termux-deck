@@ -1860,7 +1860,7 @@ export function VaultView({
                                 onError={() => setFailedThumbs((p) => ({ ...p, [thumbKey]: true }))}
                                 className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
                               />
-                              <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-zinc-100 backdrop-blur-sm">
+                              <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-white backdrop-blur-sm">
                                 {formatBytes(e.size)}
                               </span>
                             </>
@@ -1868,7 +1868,7 @@ export function VaultView({
                             <>
                               {iconEl}
                               {!e.is_dir && (
-                                <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-zinc-100 backdrop-blur-sm">
+                                <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-white backdrop-blur-sm">
                                   {formatBytes(e.size)}
                                 </span>
                               )}
@@ -2417,7 +2417,7 @@ export function VaultView({
                             <ShieldCheck className="h-2.5 w-2.5" />
                             AES
                           </span>
-                          <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-zinc-100 backdrop-blur-sm">
+                          <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-white backdrop-blur-sm">
                             {formatBytes(e.size)}
                           </span>
                         </button>
@@ -3072,7 +3072,12 @@ export function VaultView({
       {/* Modal Gerenciador de Espaço & Duplicados (Cofre destrancado) */}
       <StorageManagerModal
         open={Boolean(storageOpen && status?.unlocked)}
+        vaultOnly={!canFiles}
         onClose={() => setStorageOpen(false)}
+        onNavigateVaultFolder={(rel) => {
+          setStorageOpen(false);
+          loadOpen(rel);
+        }}
         onChanged={() => loadOpen(openPath)}
         onNotify={onNotify}
         onError={handleVaultErr}

@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import os
 import re
@@ -645,15 +646,173 @@ def _keep_sort_key(item: Tuple[Path, os.stat_result]) -> Tuple[int, int, int, st
     return (is_copy, len(fp.name), int(st.st_mtime), fp.name.lower())
 
 
+def _quick_media_info(fp: Path, st: Optional[os.stat_result] = None) -> Dict[str, Any]:
+    """Obtém extensão, tipo, resolução e duração sem decodificar o arquivo inteiro."""
+    ext = fp.suffix.lower().lstrip(".")
+    is_img = fp.suffix.lower() in _IMAGE_EXTS
+    is_vid = fp.suffix.lower() in _VIDEO_EXTS
+    width: Optional[int] = None
+    height: Optional[int] = None
+    duration: Optional[float] = None
+    if is_img:
+        try:
+            from PIL import Image
+
+            with Image.open(fp) as im:
+                w, h = im.size
+                try:
+                    orient = im.getexif().get(274)
+                    if orient in (5, 6, 7, 8):
+                        w, h = h, w
+                except Exception:
+                    pass
+                width, height = int(w), int(h)
+        except Exception:
+            pass
+    elif is_vid and shutil.which("ffprobe"):
+        try:
+            res = subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=width,height:format=duration",
+                    "-of",
+                    "json",
+                    str(fp),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                obj = json.loads(res.stdout)
+                streams = obj.get("streams") or []
+                if streams:
+                    width = int(streams[0].get("width") or 0) or None
+                    height = int(streams[0].get("height") or 0) or None
+                fmt = obj.get("format") or {}
+                d_raw = fmt.get("duration")
+                if d_raw is not None:
+                    duration = round(float(d_raw), 1)
+        except Exception:
+            pass
+    return {
+        "ext": ext,
+        "is_image": is_img,
+        "is_video": is_vid,
+        "width": width,
+        "height": height,
+        "duration": duration,
+    }
+
+
+def _dhash_image_64(img: Any) -> int:
+    """Computa hash perceptual dHash de 64 bits (9×8 grayscale)."""
+    from PIL import Image, ImageOps
+
+    try:
+        img = ImageOps.exif_transpose(img)
+    except Exception:
+        pass
+    gray = img.convert("L").resize((9, 8), Image.Resampling.BILINEAR)
+    px = list(gray.getdata())
+    bits = 0
+    for row in range(8):
+        off = row * 9
+        for col in range(8):
+            bits = (bits << 1) | (1 if px[off + col] > px[off + col + 1] else 0)
+    return bits
+
+
+def _hamming64(a: int, b: int) -> int:
+    return (a ^ b).bit_count()
+
+
+def _compute_image_dhash(fp: Path) -> Optional[Tuple[int, Optional[int], Optional[int]]]:
+    try:
+        from PIL import Image
+
+        with Image.open(fp) as im:
+            w, h = im.size
+            try:
+                orient = im.getexif().get(274)
+                if orient in (5, 6, 7, 8):
+                    w, h = h, w
+            except Exception:
+                pass
+            dh = _dhash_image_64(im)
+            return dh, int(w), int(h)
+    except Exception:
+        return None
+
+
+def _compute_video_dhash(fp: Path, st: os.stat_result, cache_dir: Optional[Path], allow_ffmpeg: bool) -> Optional[int]:
+    try:
+        from PIL import Image
+
+        if cache_dir is not None:
+            key = hashlib.sha256(f"thumb2|{fp}|{st.st_mtime_ns}|{st.st_size}|480".encode("utf-8")).hexdigest()[:24]
+            cp = cache_dir / f"{key}.jpg"
+            if cp.is_file() and cp.stat().st_size > 0:
+                with Image.open(cp) as im:
+                    return _dhash_image_64(im)
+        if not allow_ffmpeg or not shutil.which("ffmpeg"):
+            return None
+        res = subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-ss",
+                "1",
+                "-i",
+                str(fp),
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=32:32",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "png",
+                "-",
+            ],
+            capture_output=True,
+            timeout=2.5,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout:
+            with Image.open(io.BytesIO(res.stdout)) as im:
+                return _dhash_image_64(im)
+    except Exception:
+        pass
+    return None
+
+
+def _visual_keep_sort_key(item: Tuple[Path, os.stat_result, Optional[int], Optional[int], Optional[float]]):
+    fp, st, w, h, _dur = item
+    pixels = (w or 0) * (h or 0)
+    is_copy = 1 if _COPY_HINT_RE.search(fp.stem) else 0
+    return (-pixels, -int(st.st_size), is_copy, len(fp.name), int(st.st_mtime))
+
+
 def _scan_dup_root(
     root_dir: Path,
     is_vault: bool,
     min_size: int = 1024,
     max_groups: int = 100,
-) -> Tuple[List[Dict[str, Any]], int, int]:
+    include_visual: bool = False,
+    max_distance: int = 8,
+) -> Tuple[List[Dict[str, Any]], int, int, List[Dict[str, Any]], int, int]:
     if not root_dir.exists() or not root_dir.is_dir():
-        return [], 0, 0
+        return [], 0, 0, [], 0, 0
     by_size: Dict[int, List[Tuple[Path, os.stat_result]]] = defaultdict(list)
+    all_visual_candidates: List[Tuple[Path, os.stat_result]] = []
     deck_s = str(DECK_DIR.resolve())
     vault_s = str(VAULT_DIR)
     scanned = 0
@@ -696,6 +855,10 @@ def _scan_dup_root(
                 continue
             scanned += 1
             by_size[sz].append((fp, st))
+            if include_visual:
+                suf = fp.suffix.lower()
+                if suf in _IMAGE_EXTS or suf in _VIDEO_EXTS:
+                    all_visual_candidates.append((fp, st))
 
     # Stage 2: partial SHA-256 on colliding sizes
     by_partial: Dict[Tuple[int, str], List[Tuple[Path, os.stat_result]]] = defaultdict(list)
@@ -717,8 +880,19 @@ def _scan_dup_root(
             if fh:
                 by_full[fh].append((fp, st))
 
+    def _display_path(fp: Path) -> str:
+        if is_vault:
+            try:
+                return str(fp.relative_to(VAULT_OPEN_DIR)).replace("\\", "/")
+            except ValueError:
+                return fp.name
+        return str(fp)
+
     groups: List[Dict[str, Any]] = []
     wasted_total = 0
+    exact_group_map: Dict[Path, str] = {}
+    media_info_cache: Dict[Path, Dict[str, Any]] = {}
+
     for sha, items in by_full.items():
         if len(items) < 2:
             continue
@@ -727,14 +901,12 @@ def _scan_dup_root(
         wasted = sz * (len(items) - 1)
         wasted_total += wasted
         files_out = []
+        # Identical bytes share identical media metadata — probe only first file!
+        rep_info = _quick_media_info(items[0][0], items[0][1])
         for idx, (fp, st) in enumerate(items):
-            if is_vault:
-                try:
-                    disp_path = str(fp.relative_to(VAULT_OPEN_DIR)).replace("\\", "/")
-                except ValueError:
-                    disp_path = fp.name
-            else:
-                disp_path = str(fp)
+            exact_group_map[fp] = sha[:16]
+            media_info_cache[fp] = rep_info
+            disp_path = _display_path(fp)
             files_out.append(
                 {
                     "name": fp.name,
@@ -743,6 +915,7 @@ def _scan_dup_root(
                     "size": sz,
                     "modified": int(st.st_mtime),
                     "suggested_keep": idx == 0,
+                    **rep_info,
                 }
             )
         groups.append(
@@ -752,35 +925,207 @@ def _scan_dup_root(
                 "count": len(items),
                 "wasted_bytes": wasted,
                 "category": _classify_ext(items[0][0].suffix),
+                "match_type": "exact",
+                "similarity_pct": 100,
                 "files": files_out,
             }
         )
 
     groups.sort(key=lambda g: g["wasted_bytes"], reverse=True)
-    return groups[:max_groups], wasted_total, scanned
+    exact_groups_out = groups[:max_groups]
+
+    # Stage 4: Visual similarity (64-bit dHash perceptual clustering)
+    visual_groups_out: List[Dict[str, Any]] = []
+    visual_wasted = 0
+    visual_scanned = 0
+
+    if include_visual and all_visual_candidates:
+        from .file_manager import THUMB_CACHE_DIR
+
+        cache_dir = (VAULT_DIR / ".cache" / "thumbs") if is_vault else THUMB_CACHE_DIR
+        img_entries: List[Tuple[Path, os.stat_result, int, Optional[int], Optional[int]]] = []
+        vid_entries: List[Tuple[Path, os.stat_result, int]] = []
+        # Representative per exact SHA-256 group avoids re-clustering exact twins
+        seen_exact_rep = set()
+        img_limit = 600
+        vid_limit = 150
+        ffmpeg_budget = 60
+        for fp, st in all_visual_candidates:
+            eg = exact_group_map.get(fp)
+            if eg is not None:
+                if eg in seen_exact_rep:
+                    continue
+                seen_exact_rep.add(eg)
+            suf = fp.suffix.lower()
+            if suf in _IMAGE_EXTS and len(img_entries) < img_limit:
+                res = _compute_image_dhash(fp)
+                if res is not None:
+                    dh, w, h = res
+                    img_entries.append((fp, st, dh, w, h))
+                    visual_scanned += 1
+            elif suf in _VIDEO_EXTS and len(vid_entries) < vid_limit:
+                allow_ff = ffmpeg_budget > 0
+                dh = _compute_video_dhash(fp, st, cache_dir=cache_dir, allow_ffmpeg=allow_ff)
+                if allow_ff and dh is not None:
+                    # Only decrement budget softly for uncached videos
+                    ffmpeg_budget -= 1
+                if dh is not None:
+                    vid_entries.append((fp, st, dh))
+                    visual_scanned += 1
+
+        def _cluster_by_dhash(
+            entries: List[Tuple[Path, os.stat_result, int, Optional[int], Optional[int]]],
+            kind_label: str,
+        ) -> None:
+            nonlocal visual_wasted
+            n = len(entries)
+            if n < 2:
+                return
+            parent = list(range(n))
+            min_dist_seen: Dict[Tuple[int, int], int] = {}
+
+            def _find(x: int) -> int:
+                while parent[x] != x:
+                    parent[x] = parent[parent[x]]
+                    x = parent[x]
+                return x
+
+            for i in range(n):
+                hi = entries[i][2]
+                for j in range(i + 1, n):
+                    d = _hamming64(hi, entries[j][2])
+                    if d <= max_distance:
+                        min_dist_seen[(i, j)] = d
+                        ri, rj = _find(i), _find(j)
+                        if ri != rj:
+                            parent[ri] = rj
+
+            clusters: Dict[int, List[int]] = defaultdict(list)
+            for idx in range(n):
+                clusters[_find(idx)].append(idx)
+
+            for idxs in clusters.values():
+                if len(idxs) < 2:
+                    continue
+                dists = [
+                    min_dist_seen[(a, b)]
+                    for ii, a in enumerate(idxs)
+                    for b in idxs[ii + 1 :]
+                    if (a, b) in min_dist_seen
+                ]
+                avg_dist = (sum(dists) / len(dists)) if dists else 0.0
+                sim_pct = max(0, min(99, round((1.0 - avg_dist / 64.0) * 100)))
+
+                detailed: List[Tuple[Path, os.stat_result, Optional[int], Optional[int], Optional[float]]] = []
+                for idx in idxs:
+                    fp, st, _dh, w, h = entries[idx]
+                    info = media_info_cache.get(fp)
+                    if info is None:
+                        info = _quick_media_info(fp, st) if kind_label == "videos" else {
+                            "ext": fp.suffix.lower().lstrip("."),
+                            "is_image": True,
+                            "is_video": False,
+                            "width": w,
+                            "height": h,
+                            "duration": None,
+                        }
+                        media_info_cache[fp] = info
+                    detailed.append((fp, st, info.get("width"), info.get("height"), info.get("duration")))
+
+                detailed.sort(key=_visual_keep_sort_key)
+                wasted = sum(int(item[1].st_size) for item in detailed[1:])
+                visual_wasted += wasted
+                files_out = []
+                for pos, (fp, st, w, h, dur) in enumerate(detailed):
+                    disp_path = _display_path(fp)
+                    files_out.append(
+                        {
+                            "name": fp.name,
+                            "path": disp_path,
+                            "dir": str(Path(disp_path).parent).replace("\\", "/"),
+                            "size": int(st.st_size),
+                            "modified": int(st.st_mtime),
+                            "suggested_keep": pos == 0,
+                            "ext": fp.suffix.lower().lstrip("."),
+                            "is_image": kind_label == "images",
+                            "is_video": kind_label == "videos",
+                            "width": w,
+                            "height": h,
+                            "duration": dur,
+                        }
+                    )
+                gid = hashlib.sha256("|".join(sorted(f["path"] for f in files_out)).encode("utf-8")).hexdigest()[:14]
+                visual_groups_out.append(
+                    {
+                        "hash": f"vis-{gid}",
+                        "size": int(detailed[0][1].st_size),
+                        "count": len(files_out),
+                        "wasted_bytes": wasted,
+                        "category": kind_label,
+                        "match_type": "visual",
+                        "similarity_pct": sim_pct,
+                        "files": files_out,
+                    }
+                )
+
+        _cluster_by_dhash(img_entries, "images")
+        _cluster_by_dhash([(fp, st, dh, None, None) for fp, st, dh in vid_entries], "videos")
+        visual_groups_out.sort(key=lambda g: g["wasted_bytes"], reverse=True)
+        visual_groups_out = visual_groups_out[:50]
+
+    return exact_groups_out, wasted_total, scanned, visual_groups_out, visual_wasted, visual_scanned
 
 
 def find_duplicates(
     scan_root: Path,
     vault_unlocked: bool = False,
+    include_visual: bool = False,
+    vault_only: bool = False,
     min_size_bytes: int = 1024,
     max_groups: int = 100,
 ) -> Dict[str, Any]:
-    groups, wasted, scanned = _scan_dup_root(
-        scan_root.resolve(), is_vault=False, min_size=min_size_bytes, max_groups=max_groups
-    )
+    groups: List[Dict[str, Any]] = []
+    wasted = 0
+    scanned = 0
+    vis_groups: List[Dict[str, Any]] = []
+    vis_wasted = 0
+    vis_scanned = 0
+
+    if not vault_only:
+        groups, wasted, scanned, vis_groups, vis_wasted, vis_scanned = _scan_dup_root(
+            scan_root.resolve(),
+            is_vault=False,
+            min_size=min_size_bytes,
+            max_groups=max_groups,
+            include_visual=include_visual,
+        )
+
     v_groups: List[Dict[str, Any]] = []
     v_wasted = 0
+    v_scanned = 0
+    v_vis_groups: List[Dict[str, Any]] = []
+    v_vis_wasted = 0
+    v_vis_scanned = 0
     if vault_unlocked:
-        v_groups, v_wasted, _v_scanned = _scan_dup_root(
-            VAULT_OPEN_DIR, is_vault=True, min_size=min_size_bytes, max_groups=max_groups
+        v_groups, v_wasted, v_scanned, v_vis_groups, v_vis_wasted, v_vis_scanned = _scan_dup_root(
+            VAULT_OPEN_DIR,
+            is_vault=True,
+            min_size=min_size_bytes,
+            max_groups=max_groups,
+            include_visual=include_visual,
         )
+
     return {
-        "scan_root": str(scan_root.resolve()),
-        "scanned_files": scanned,
+        "scan_root": "cofre://isolado" if vault_only else str(scan_root.resolve()),
+        "scanned_files": v_scanned if vault_only else scanned,
         "group_count": len(groups),
         "wasted_bytes": wasted,
         "groups": groups,
         "vault_wasted_bytes": v_wasted,
         "vault_groups": v_groups,
+        "visual_scanned": (v_vis_scanned if vault_only else (vis_scanned + v_vis_scanned)),
+        "visual_wasted_bytes": vis_wasted,
+        "visual_groups": vis_groups,
+        "vault_visual_wasted_bytes": v_vis_wasted,
+        "vault_visual_groups": v_vis_groups,
     }

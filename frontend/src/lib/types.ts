@@ -254,6 +254,36 @@ export interface DownloadProbeResult {
   media_items: ScrapedMediaItem[];
 }
 
+export interface ScrapedImageItem {
+  url: string;
+  filename: string;
+  ext: string;
+  alt?: string;
+  width?: number | null;
+  height?: number | null;
+  referer?: string | null;
+}
+
+export interface ImageProbeResult {
+  url: string;
+  title: string;
+  suggested_subfolder: string;
+  total: number;
+  images: ScrapedImageItem[];
+}
+
+export interface DownloadImagesBatchPayload {
+  source_url: string;
+  images: string[];
+  referer?: string | null;
+  subfolder?: string;
+  title?: string | null;
+  destination?: string;
+  vault_mode?: 'none' | 'open' | 'encrypted';
+  vault_subpath?: string;
+  vault_auto_encrypt?: boolean;
+}
+
 export interface DownloadJob {
   id: string;
   url: string;
@@ -261,7 +291,7 @@ export interface DownloadJob {
   title: string;
   thumbnail?: string | null;
   extractor: string;
-  engine: 'yt-dlp' | 'direct' | 'scraper' | 'scraper_all';
+  engine: 'yt-dlp' | 'direct' | 'scraper' | 'scraper_all' | 'images_batch';
   quality: string;
   resolution?: string | null;
   filename?: string | null;
@@ -826,6 +856,12 @@ export interface DuplicateItem {
   size: number;
   modified: number;
   suggested_keep: boolean;
+  ext?: string;
+  is_image?: boolean;
+  is_video?: boolean;
+  width?: number | null;
+  height?: number | null;
+  duration?: number | null;
 }
 
 export interface DuplicateGroup {
@@ -834,6 +870,8 @@ export interface DuplicateGroup {
   count: number;
   wasted_bytes: number;
   category: string;
+  match_type?: 'exact' | 'visual';
+  similarity_pct?: number;
   files: DuplicateItem[];
 }
 
@@ -845,6 +883,11 @@ export interface DuplicatesReport {
   groups: DuplicateGroup[];
   vault_wasted_bytes: number;
   vault_groups: DuplicateGroup[];
+  visual_scanned?: number;
+  visual_wasted_bytes?: number;
+  visual_groups?: DuplicateGroup[];
+  vault_visual_wasted_bytes?: number;
+  vault_visual_groups?: DuplicateGroup[];
 }
 
 export interface FilesNavTarget {

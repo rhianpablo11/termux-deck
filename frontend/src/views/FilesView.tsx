@@ -1743,7 +1743,7 @@ export function FilesView({
                               onError={() => markThumbFailed(entry.path)}
                               className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
                             />
-                            <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-zinc-100 backdrop-blur-sm">
+                            <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-white backdrop-blur-sm">
                               {formatBytes(entry.size)}
                             </span>
                           </>
@@ -1753,7 +1753,7 @@ export function FilesView({
                               <EntryIcon entry={entry} />
                             </div>
                             {!entry.is_dir && (
-                              <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-zinc-100 backdrop-blur-sm">
+                              <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] text-white backdrop-blur-sm">
                                 {formatBytes(entry.size)}
                               </span>
                             )}

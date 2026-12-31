@@ -211,12 +211,14 @@
     touch-action: manipulation;
   }
 
-  @media (pointer: coarse) {
-    input:not([type='checkbox']):not([type='radio']):not([type='range']),
-    select,
-    textarea,
-    .input-dark {
-      font-size: 16px;
+  @supports (-webkit-touch-callout: none) {
+    @media (pointer: coarse) {
+      input:not([type='checkbox']):not([type='radio']):not([type='range']),
+      select,
+      textarea,
+      .input-dark {
+        font-size: 16px;
+      }
     }
   }
 
@@ -749,6 +751,10 @@ html[data-motion='reduced'] * {
   html[data-density='compact'] main {
     padding-top: 1rem;
   }
+  html[data-density='compact'] .input-dark {
+    padding-top: 0.45rem;
+    padding-bottom: 0.45rem;
+  }
 }
 
 /* Contenção de rolagem em modais e gavetas (evita scroll chaining no mobile) */
@@ -815,6 +821,9 @@ html[data-motion='reduced'] * {
   }
 
   /* Surface remaps */
+  html.light .bg-\[\#090B10\]\/35:not(.preserve-dark):not(.preserve-dark *) {
+    background-color: rgba(15, 23, 42, 0.035);
+  }
   html.light .bg-\[\#090B10\]\/75:not(.preserve-dark):not(.preserve-dark *) {
     background-color: rgba(248, 250, 252, 0.78);
   }

@@ -1,10 +1,12 @@
 import base64
 import html as html_lib
+import ipaddress
 import json
 import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -14,8 +16,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -231,6 +234,324 @@ def _validate_url(url: str) -> str:
             status_code=400, detail="Informe uma URL válida começando com http:// ou https://"
         )
     return clean
+
+
+def _check_public_http_url(url: str) -> str:
+    """Valida URL http/https e bloqueia IPs privados/loopback/link-local (anti-SSRF)."""
+    clean = _validate_url(url)
+    parsed = urllib.parse.urlparse(clean)
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in ("localhost", "ip6-localhost"):
+        raise HTTPException(status_code=400, detail="Host local ou interno não permitido.")
+    try:
+        ip_literal = ipaddress.ip_address(host)
+        if (
+            ip_literal.is_private
+            or ip_literal.is_loopback
+            or ip_literal.is_link_local
+            or ip_literal.is_multicast
+            or ip_literal.is_reserved
+            or ip_literal.is_unspecified
+        ):
+            raise HTTPException(status_code=400, detail="Endereço de rede interno não permitido.")
+        return clean
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+    except OSError:
+        raise HTTPException(status_code=400, detail=f"Não foi possível resolver o host: {host}")
+    if not infos:
+        raise HTTPException(status_code=400, detail=f"Não foi possível resolver o host: {host}")
+    for info in infos:
+        ip_str = info[4][0]
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+        except ValueError:
+            continue
+        if (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        ):
+            raise HTTPException(status_code=400, detail="Destino resolve para rede interna (bloqueado).")
+    return clean
+
+
+_SITE_IMG_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif")
+_IMG_TAG_RE = re.compile(r"<img\b([^>]*)>", re.IGNORECASE | re.DOTALL)
+_SOURCE_TAG_RE = re.compile(r"<source\b([^>]*)>", re.IGNORECASE | re.DOTALL)
+_ANCHOR_IMG_RE = re.compile(
+    r"""<a\b[^>]*?\bhref=["']([^"']+\.(?:jpe?g|png|webp|gif|avif)(?:\?[^"']*)?)["']""",
+    re.IGNORECASE,
+)
+_CSS_URL_IMG_RE = re.compile(
+    r"""url\(\s*['"]?([^'")\s]+\.(?:jpe?g|png|webp|gif|avif)(?:\?[^'")\s]*)?)['"]?\s*\)""",
+    re.IGNORECASE,
+)
+_ATTR_KV_RE = re.compile(r"""([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
+_IMG_NOISE_RE = re.compile(r"(?:1x1|spacer|blank\.gif|pixel\.|tracking|favicon|sprite)", re.IGNORECASE)
+
+
+def _parse_html_attrs(attr_str: str) -> Dict[str, str]:
+    attrs: Dict[str, str] = {}
+    for m in _ATTR_KV_RE.finditer(attr_str or ""):
+        k = m.group(1).lower()
+        v = m.group(2) if m.group(2) is not None else (m.group(3) if m.group(3) is not None else (m.group(4) or ""))
+        attrs[k] = html_lib.unescape(v).strip()
+    return attrs
+
+
+def _best_from_srcset(srcset: str) -> Optional[str]:
+    if not srcset:
+        return None
+    best_url: Optional[str] = None
+    best_score = -1.0
+    for part in srcset.split(","):
+        tok = part.strip()
+        if not tok:
+            continue
+        pieces = tok.split()
+        cand = pieces[0]
+        score = 1.0
+        if len(pieces) >= 2:
+            desc = pieces[1].lower()
+            m_w = re.match(r"^(\d+)w$", desc)
+            m_x = re.match(r"^(\d+(?:\.\d+)?)x$", desc)
+            if m_w:
+                score = float(m_w.group(1))
+            elif m_x:
+                score = float(m_x.group(1)) * 1000.0
+        if score >= best_score:
+            best_score = score
+            best_url = cand
+    return best_url
+
+
+def _detect_image_ext(url: str, ctype: str = "", head: bytes = b"") -> str:
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    if len(head) >= 12 and head[4:8] == b"ftyp" and b"avif" in head[8:16]:
+        return "avif"
+    low_ct = (ctype or "").split(";", 1)[0].strip().lower()
+    if low_ct in ("image/jpeg", "image/jpg"):
+        return "jpg"
+    if low_ct == "image/png":
+        return "png"
+    if low_ct == "image/webp":
+        return "webp"
+    if low_ct == "image/gif":
+        return "gif"
+    if low_ct == "image/avif":
+        return "avif"
+    p_ext = os.path.splitext(urllib.parse.urlparse(url).path)[1].lower().lstrip(".")
+    if p_ext == "jpeg":
+        return "jpg"
+    if p_ext in ("jpg", "png", "webp", "gif", "avif"):
+        return p_ext
+    return "jpg"
+
+
+def _is_valid_image_bytes(ctype: str, head: bytes) -> bool:
+    low_ct = (ctype or "").split(";", 1)[0].strip().lower()
+    if low_ct.startswith("image/") and "svg" not in low_ct and "icon" not in low_ct:
+        return True
+    if head.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF87a", b"GIF89a")):
+        return True
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return True
+    if len(head) >= 12 and head[4:8] == b"ftyp" and b"avif" in head[8:16]:
+        return True
+    return False
+
+
+def probe_site_images(url: str, max_images: int = 150) -> Dict[str, Any]:
+    clean_url = _check_public_http_url(url)
+    try:
+        resp = _fetch_html(clean_url, timeout=12, max_bytes=1536 * 1024)
+    except urllib.error.HTTPError as exc:
+        raise HTTPException(
+            status_code=400, detail=f"Não foi possível acessar a página (HTTP {exc.code})."
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Falha ao acessar a página: {exc}")
+
+    with resp:
+        final_url = resp.geturl() or clean_url
+        _check_public_http_url(final_url)
+        ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype.startswith("image/"):
+            ext = _detect_image_ext(final_url, ctype)
+            fname = _sanitize_filename(os.path.basename(urllib.parse.urlparse(final_url).path) or f"imagem.{ext}")
+            host = urllib.parse.urlparse(final_url).netloc
+            return {
+                "url": final_url,
+                "title": fname,
+                "suggested_subfolder": _sanitize_filename(host, "imagens")[:80],
+                "total": 1,
+                "images": [
+                    {
+                        "url": final_url,
+                        "filename": fname,
+                        "ext": ext,
+                        "alt": "",
+                        "width": None,
+                        "height": None,
+                        "referer": final_url,
+                    }
+                ],
+            }
+        raw_html = resp.read(1536 * 1024).decode("utf-8", errors="replace")
+
+    metas: Dict[str, str] = {}
+    for k, v in _META_RE.findall(raw_html):
+        metas[k.lower()] = html_lib.unescape(v).strip()
+    for v, k in _META_REV_RE.findall(raw_html):
+        metas.setdefault(k.lower(), html_lib.unescape(v).strip())
+    m_title = _TITLE_RE.search(raw_html)
+    title = (
+        metas.get("og:title")
+        or metas.get("twitter:title")
+        or (html_lib.unescape(re.sub(r"\s+", " ", m_title.group(1))).strip() if m_title else "")
+        or urllib.parse.urlparse(final_url).netloc
+    )
+
+    items: List[Dict[str, Any]] = []
+    seen = set()
+
+    def _add_candidate(raw_src: Optional[str], alt: str = "", w: Optional[int] = None, h: Optional[int] = None):
+        if not raw_src or len(items) >= max_images:
+            return
+        u = raw_src.strip()
+        if not u or u.startswith(("data:", "blob:", "javascript:")):
+            return
+        full = _normalize_candidate_url(u, final_url)
+        parsed = urllib.parse.urlparse(full)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return
+        low_path = parsed.path.lower()
+        if low_path.endswith((".svg", ".ico", ".cur", ".woff", ".woff2", ".js", ".css")):
+            return
+        if _IMG_NOISE_RE.search(full):
+            return
+        if w is not None and h is not None and (w <= 48 or h <= 48):
+            return
+        if full in seen:
+            return
+        seen.add(full)
+        ext = _detect_image_ext(full)
+        base_fn = os.path.basename(parsed.path) or f"img_{len(items) + 1}.{ext}"
+        fname = _sanitize_filename(urllib.parse.unquote(base_fn), f"img_{len(items) + 1}.{ext}")
+        if "." not in fname:
+            fname = f"{fname}.{ext}"
+        items.append(
+            {
+                "url": full,
+                "filename": fname[:120],
+                "ext": ext,
+                "alt": (alt or "")[:120],
+                "width": w,
+                "height": h,
+                "referer": final_url,
+            }
+        )
+
+    def _to_dim(val: Optional[str]) -> Optional[int]:
+        if not val:
+            return None
+        m = re.match(r"^\s*(\d+)", val)
+        if not m:
+            return None
+        n = int(m.group(1))
+        return n if 1 <= n <= 20000 else None
+
+    for meta_key in ("og:image:secure_url", "og:image", "twitter:image"):
+        if metas.get(meta_key):
+            _add_candidate(metas[meta_key], alt=title)
+
+    for m in _IMG_TAG_RE.finditer(raw_html):
+        attrs = _parse_html_attrs(m.group(1))
+        w = _to_dim(attrs.get("width"))
+        h = _to_dim(attrs.get("height"))
+        alt = attrs.get("alt") or attrs.get("title") or ""
+        src_cand = (
+            attrs.get("data-full-url")
+            or attrs.get("data-original")
+            or attrs.get("data-url")
+            or _best_from_srcset(attrs.get("data-srcset") or "")
+            or _best_from_srcset(attrs.get("srcset") or "")
+            or attrs.get("data-lazy-src")
+            or attrs.get("data-src")
+            or attrs.get("src")
+        )
+        _add_candidate(src_cand, alt=alt, w=w, h=h)
+
+    for m in _SOURCE_TAG_RE.finditer(raw_html):
+        attrs = _parse_html_attrs(m.group(1))
+        s_url = _best_from_srcset(attrs.get("srcset") or attrs.get("data-srcset") or "")
+        _add_candidate(s_url)
+
+    for m in _ANCHOR_IMG_RE.finditer(raw_html):
+        _add_candidate(m.group(1))
+
+    for m in _CSS_URL_IMG_RE.finditer(raw_html):
+        _add_candidate(m.group(1))
+
+    if not items:
+        raise HTTPException(
+            status_code=400,
+            detail="Nenhuma imagem encontrada nesta página.",
+        )
+
+    return {
+        "url": final_url,
+        "title": title[:160],
+        "suggested_subfolder": _sanitize_filename(title, "imagens")[:80],
+        "total": len(items),
+        "images": items,
+    }
+
+
+def fetch_image_preview_bytes(url: str, referer: Optional[str] = None, max_bytes: int = 2 * 1024 * 1024) -> Tuple[bytes, str]:
+    clean = _check_public_http_url(url)
+    headers = {
+        "User-Agent": _BROWSER_UA,
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+    }
+    if referer:
+        headers["Referer"] = referer
+        origin = _origin_from_url(referer)
+        if origin:
+            headers["Origin"] = origin
+    req = urllib.request.Request(clean, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            final_url = resp.geturl() or clean
+            if final_url != clean:
+                _check_public_http_url(final_url)
+            ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            data = resp.read(max_bytes + 1)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Falha ao carregar prévia da imagem: {exc}")
+    if len(data) > max_bytes:
+        raise HTTPException(status_code=413, detail="Imagem excede o limite de prévia.")
+    if not _is_valid_image_bytes(ctype, data[:32]):
+        raise HTTPException(status_code=400, detail="O destino não retornou uma imagem válida.")
+    if not ctype.startswith("image/"):
+        ext = _detect_image_ext(clean, ctype, data[:32])
+        ctype = f"image/{'jpeg' if ext == 'jpg' else ext}"
+    return data, ctype
 
 
 def _sanitize_filename(name: str, fallback: str = "download") -> str:
@@ -1175,7 +1496,9 @@ class DownloadManager:
                     job["progress"] = 0.0
                     self._save_locked()
 
-                if engine == "scraper_all":
+                if engine == "images_batch":
+                    self._run_image_batch(job_id)
+                elif engine == "scraper_all":
                     self._run_scraper_fallback(job_id, "", force_all=True)
                 elif engine == "direct" and quality == "direct":
                     self._run_direct(job_id)
@@ -1188,9 +1511,49 @@ class DownloadManager:
             if is_encrypted and temp_enc_dir and temp_enc_dir.exists():
                 shutil.rmtree(temp_enc_dir, ignore_errors=True)
 
-    def _build_yt_dlp_cmd(self, job: Dict[str, Any], dest_dir: Path) -> List[str]:
+    def _resolve_playlist_subfolder(self, url: str) -> Optional[str]:
+        """Retorna o nome sanitizado da playlist caso a URL seja uma playlist real."""
+        cmd = [
+            sys.executable,
+            "-m",
+            "yt_dlp",
+            "--flat-playlist",
+            "--playlist-items",
+            "1",
+            "--no-warnings",
+            "--skip-download",
+            "--print",
+            "%(playlist_title)s",
+            *_js_runtime_args(),
+            url,
+        ]
+        try:
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                env=_env_with_termux(),
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                first = res.stdout.strip().splitlines()[0].strip()
+                if first and first.upper() not in ("NA", "N/A", "NONE"):
+                    return _sanitize_filename(first, "playlist")[:90]
+        except Exception:
+            pass
+        return None
+
+    def _build_yt_dlp_cmd(
+        self, job: Dict[str, Any], dest_dir: Path, is_playlist_folder: bool = False
+    ) -> List[str]:
         dest = str(dest_dir)
         quality = job["quality"]
+        out_tpl = (
+            "%(playlist_index&{:02d}_|)s%(title).140s [%(id)s].%(ext)s"
+            if is_playlist_folder
+            else "%(title).150s [%(id)s].%(ext)s"
+        )
         cmd = [
             sys.executable,
             "-m",
@@ -1204,7 +1567,7 @@ class DownloadManager:
             "-P",
             dest,
             "-o",
-            "%(title).150s [%(id)s].%(ext)s",
+            out_tpl,
             "--progress-template",
             "download:S9PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress._total_bytes_estimate_str)s|%(info.width)s|%(info.height)s|%(info.resolution)s",
             "--print",
@@ -1251,10 +1614,27 @@ class DownloadManager:
             job = self._find_locked(job_id)
             if not job:
                 return
-            dest_dir = self._disk_dests.get(job_id) or Path(job["destination"])
+            base_dest_dir = self._disk_dests.get(job_id) or Path(job["destination"])
             in_vault = job.get("in_vault")
             vault_key = self._vault_keys.get(job_id)
-            cmd = self._build_yt_dlp_cmd(job, dest_dir)
+            allow_pl = bool(job.get("allow_playlist"))
+            job_url = job["url"]
+            job_snapshot = dict(job)
+
+        pl_folder: Optional[str] = None
+        dest_dir = base_dest_dir
+        if allow_pl:
+            pl_folder = self._resolve_playlist_subfolder(job_url)
+            if pl_folder:
+                dest_dir = (base_dest_dir / pl_folder).resolve()
+                try:
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    if in_vault:
+                        os.chmod(dest_dir, 0o700)
+                except OSError:
+                    dest_dir = base_dest_dir
+                    pl_folder = None
+        cmd = self._build_yt_dlp_cmd(job_snapshot, dest_dir, is_playlist_folder=bool(pl_folder))
 
         last_err_lines: List[str] = []
         downloaded_files: List[Path] = []
@@ -1388,6 +1768,12 @@ class DownloadManager:
                             raise RuntimeError("Arquivo baixado não encontrado para criptografar.")
                         for fp_item in existing:
                             enc_names.extend(vault_mod.encrypt_path_tree(fp_item, key_use, delete_original=True))
+                        if pl_folder and dest_dir != base_dest_dir:
+                            try:
+                                if dest_dir.is_dir() and not any(dest_dir.iterdir()):
+                                    dest_dir.rmdir()
+                            except OSError:
+                                pass
                         with self._lock:
                             self._procs.pop(job_id, None)
                             j = self._find_locked(job_id)
@@ -1440,6 +1826,17 @@ class DownloadManager:
                     j["speed"] = None
                     j["eta"] = None
                     j["downloaded_count"] = max(1, len(downloaded_files))
+                    actual_parent = downloaded_files[0].parent.resolve() if downloaded_files else dest_dir.resolve()
+                    if pl_folder and actual_parent != base_dest_dir.resolve():
+                        if in_vault == "open":
+                            prev_sub = (j.get("vault_subpath") or "").strip("/")
+                            new_sub = f"{prev_sub}/{pl_folder}" if prev_sub else pl_folder
+                            j["vault_subpath"] = new_sub
+                            j["destination"] = f"Cofre (Isolado)/{new_sub}"
+                        elif not in_vault:
+                            j["destination"] = str(actual_parent)
+                        if len(downloaded_files) > 1:
+                            j["title"] = f"{pl_folder} ({len(downloaded_files)} itens)"
                     if probed_res and j.get("quality") not in ("mp3", "m4a"):
                         j["resolution"] = probed_res
                     if in_vault:
@@ -2175,6 +2572,310 @@ class DownloadManager:
                     j["error"] = str(exc)[:300]
                     j["finished_at"] = int(time.time())
                     self._save_locked()
+
+    def create_image_batch_job(
+        self, payload: Dict[str, Any], vault_key: Optional[bytes] = None
+    ) -> Dict[str, Any]:
+        source_url = _check_public_http_url(payload["source_url"])
+        raw_images = payload.get("images") or []
+        clean_images: List[str] = []
+        seen = set()
+        for raw_u in raw_images:
+            if len(clean_images) >= 150:
+                break
+            u = _check_public_http_url(str(raw_u))
+            if u not in seen:
+                seen.add(u)
+                clean_images.append(u)
+        if not clean_images:
+            raise HTTPException(status_code=400, detail="Selecione pelo menos uma imagem válida.")
+
+        vault_mode = (payload.get("vault_mode") or "none").strip().lower()
+        vault_subpath = (payload.get("vault_subpath") or "").strip().strip("/")
+        if vault_mode not in ("none", "open", "encrypted"):
+            raise HTTPException(status_code=400, detail="Modo do Cofre inválido.")
+
+        subfolder = _sanitize_filename(payload.get("subfolder") or "", "")[:80] if (payload.get("subfolder") or "").strip() else ""
+        job_id = uuid.uuid4().hex[:12]
+        in_vault: Optional[str] = None
+        auto_encrypt = vault_mode == "open" and bool(payload.get("vault_auto_encrypt"))
+
+        if vault_mode == "open":
+            from . import vault as vault_mod
+
+            if vault_key is None:
+                raise HTTPException(status_code=423, detail="Cofre trancado.")
+            base_sub = f"{vault_subpath}/{subfolder}".strip("/") if subfolder else vault_subpath
+            disk_dest = vault_mod._resolve_open_path(base_sub)
+            in_vault = "open"
+            vault_subpath = base_sub
+            display_dest = f"Cofre (Isolado)/{base_sub}" if base_sub else "Cofre (Isolado)"
+        elif vault_mode == "encrypted":
+            from . import vault as vault_mod
+
+            if vault_key is None:
+                raise HTTPException(status_code=423, detail="Cofre trancado.")
+            vault_mod._ensure_vault_dirs()
+            disk_dest = (vault_mod.VAULT_DIR / ".tmp" / job_id).resolve()
+            in_vault = "encrypted"
+            display_dest = "Cofre (AES-256)"
+        else:
+            dest_raw = payload.get("destination") or str(HOME_DIR / "Downloads")
+            base_dir = Path(dest_raw).expanduser().resolve()
+            disk_dest = (base_dir / subfolder).resolve() if subfolder else base_dir
+            display_dest = str(disk_dest)
+
+        title_base = (payload.get("title") or subfolder or urllib.parse.urlparse(source_url).netloc).strip()
+        job = {
+            "id": job_id,
+            "url": source_url,
+            "source_url": source_url,
+            "auto_scrape_fallback": False,
+            "title": f"{title_base[:140]} ({len(clean_images)} imagens)",
+            "thumbnail": None,
+            "extractor": "Imagens (Lote)",
+            "engine": "images_batch",
+            "quality": "images",
+            "resolution": None,
+            "filename": None,
+            "destination": display_dest,
+            "in_vault": in_vault,
+            "vault_subpath": vault_subpath if in_vault == "open" else "",
+            "vault_filename": None,
+            "vault_auto_encrypt": auto_encrypt,
+            "auto_encrypted": False,
+            "allow_playlist": False,
+            "subtitles": False,
+            "referer": payload.get("referer") or source_url,
+            "batch_images": clean_images,
+            "status": "queued",
+            "progress": 0.0,
+            "speed": None,
+            "eta": None,
+            "size": None,
+            "filepath": None,
+            "downloaded_count": 0,
+            "total_items": len(clean_images),
+            "error": None,
+            "created_at": int(time.time()),
+            "finished_at": None,
+        }
+
+        with self._lock:
+            self._disk_dests[job_id] = disk_dest
+            if (vault_mode == "encrypted" or auto_encrypt) and vault_key is not None:
+                self._vault_keys[job_id] = vault_key
+            self._jobs.insert(0, job)
+            self._save_locked()
+
+        t = threading.Thread(target=self._run_job, args=(job_id,), daemon=True)
+        t.start()
+        return {k: v for k, v in job.items() if k != "batch_images"}
+
+    def _run_image_batch(self, job_id: str) -> None:
+        with self._lock:
+            job = self._find_locked(job_id)
+            if not job:
+                return
+            dest_dir = self._disk_dests.get(job_id) or Path(job["destination"])
+            urls = list(job.get("batch_images") or [])
+            referer = job.get("referer") or job.get("source_url") or job.get("url")
+            in_vault = job.get("in_vault")
+            wants_auto_enc = bool(job.get("vault_auto_encrypt"))
+            vault_key = self._vault_keys.get(job_id)
+
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        if in_vault:
+            try:
+                os.chmod(dest_dir, 0o700)
+            except OSError:
+                pass
+
+        max_file_bytes = 50 * 1024 * 1024
+        used_names = set()
+        name_lock = threading.Lock()
+        done_count = 0
+        ok_files: List[Path] = []
+        total_bytes = 0
+        fail_count = 0
+        last_err = ""
+
+        def _download_one(idx_url: Tuple[int, str]) -> Tuple[Optional[Path], int, Optional[str]]:
+            idx, img_url = idx_url
+            if job_id in self._canceled:
+                return None, 0, "cancelado"
+            try:
+                clean_u = _check_public_http_url(img_url)
+                headers = {
+                    "User-Agent": _BROWSER_UA,
+                    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+                }
+                if referer:
+                    headers["Referer"] = referer
+                    orig = _origin_from_url(referer)
+                    if orig:
+                        headers["Origin"] = orig
+                req = urllib.request.Request(clean_u, headers=headers)
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    final_u = resp.geturl() or clean_u
+                    if final_u != clean_u:
+                        _check_public_http_url(final_u)
+                    ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                    head = resp.read(64)
+                    if not _is_valid_image_bytes(ctype, head):
+                        return None, 0, "não é imagem válida"
+                    ext = _detect_image_ext(final_u, ctype, head)
+                    raw_bn = urllib.parse.unquote(os.path.basename(urllib.parse.urlparse(final_u).path))
+                    stem = _sanitize_filename(os.path.splitext(raw_bn)[0] if raw_bn else f"img_{idx + 1}", f"img_{idx + 1}")[:90]
+                    with name_lock:
+                        cand_name = f"{stem}.{ext}"
+                        if cand_name.lower() in used_names or (dest_dir / cand_name).exists():
+                            cand_name = f"{idx + 1:03d}_{stem}.{ext}"
+                        used_names.add(cand_name.lower())
+                    final_path = dest_dir / cand_name
+                    tmp_path = dest_dir / f".{cand_name}.{job_id}.part"
+                    size = 0
+                    try:
+                        with tmp_path.open("wb") as fh:
+                            fh.write(head)
+                            size += len(head)
+                            while True:
+                                if job_id in self._canceled:
+                                    raise RuntimeError("cancelado")
+                                chunk = resp.read(64 * 1024)
+                                if not chunk:
+                                    break
+                                size += len(chunk)
+                                if size > max_file_bytes:
+                                    raise RuntimeError("imagem > 50 MB")
+                                fh.write(chunk)
+                        os.chmod(tmp_path, 0o600 if in_vault else 0o644)
+                        tmp_path.replace(final_path)
+                        return final_path, size, None
+                    except Exception:
+                        try:
+                            tmp_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        raise
+            except Exception as exc:
+                return None, 0, str(exc)[:120]
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            for fp_out, sz_out, err_out in pool.map(_download_one, enumerate(urls)):
+                done_count += 1
+                if fp_out is not None:
+                    ok_files.append(fp_out)
+                    total_bytes += sz_out
+                else:
+                    fail_count += 1
+                    if err_out and err_out != "cancelado":
+                        last_err = err_out
+                pct = round((done_count / max(1, len(urls))) * 100.0, 1)
+                with self._lock:
+                    j = self._find_locked(job_id)
+                    if j and j["status"] == "downloading":
+                        j["progress"] = pct
+                        j["downloaded_count"] = len(ok_files)
+                        j["size"] = _format_bytes(total_bytes)
+                        j["speed"] = f"{done_count}/{len(urls)}"
+
+        if job_id in self._canceled:
+            with self._lock:
+                j = self._find_locked(job_id)
+                if j:
+                    j["status"] = "canceled"
+                    j["error"] = "Cancelado pelo usuário"
+                    j["finished_at"] = int(time.time())
+                    self._save_locked()
+            return
+
+        if not ok_files:
+            with self._lock:
+                j = self._find_locked(job_id)
+                if j:
+                    j["status"] = "error"
+                    j["error"] = last_err or "Nenhuma imagem pôde ser baixada."
+                    j["finished_at"] = int(time.time())
+                    self._save_locked()
+            return
+
+        if in_vault == "encrypted" or (in_vault == "open" and wants_auto_enc):
+            from . import vault as vault_mod
+
+            with self._lock:
+                j = self._find_locked(job_id)
+                if j:
+                    j["status"] = "processing"
+                    j["progress"] = 100.0
+                    self._save_locked()
+            key_use = vault_key or vault_mod.get_active_key_passive()
+            if key_use is not None:
+                enc_names: List[str] = []
+                for fp_item in ok_files:
+                    if in_vault == "encrypted":
+                        entry = vault_mod._encrypt_stream_from_iter(fp_item.name, self._file_chunks(fp_item), key_use)
+                        enc_names.append(entry["name"])
+                    else:
+                        enc_names.extend(vault_mod.encrypt_path_tree(fp_item, key_use, delete_original=True))
+                if in_vault == "open":
+                    try:
+                        if dest_dir.is_dir() and not any(dest_dir.iterdir()):
+                            dest_dir.rmdir()
+                    except OSError:
+                        pass
+                with self._lock:
+                    j = self._find_locked(job_id)
+                    if j:
+                        j.pop("batch_images", None)
+                        j["status"] = "done"
+                        j["progress"] = 100.0
+                        j["filepath"] = None
+                        j["in_vault"] = "encrypted"
+                        if wants_auto_enc:
+                            j["auto_encrypted"] = True
+                            j["destination"] = "Cofre (AES-256) ← auto"
+                        j["downloaded_count"] = len(enc_names)
+                        j["size"] = _format_bytes(total_bytes)
+                        if fail_count:
+                            j["error"] = f"{fail_count} imagem(ns) ignorada(s)/falharam."
+                        j["finished_at"] = int(time.time())
+                        self._save_locked()
+                return
+
+        try:
+            from .file_manager import THUMB_CACHE_DIR, enqueue_auto_cache_file
+
+            if in_vault == "open":
+                from . import vault as vault_mod
+
+                cdir, fmode = vault_mod.VAULT_CACHE_DIR, 0o600
+            else:
+                cdir, fmode = THUMB_CACHE_DIR, 0o600
+            for dfp in ok_files:
+                enqueue_auto_cache_file(dfp, cache_dir=cdir, file_mode=fmode)
+        except Exception:
+            pass
+
+        with self._lock:
+            j = self._find_locked(job_id)
+            if j:
+                j.pop("batch_images", None)
+                j["status"] = "done"
+                j["progress"] = 100.0
+                j["speed"] = None
+                j["eta"] = None
+                j["size"] = _format_bytes(total_bytes)
+                j["downloaded_count"] = len(ok_files)
+                j["filepath"] = None if in_vault else str(dest_dir)
+                if in_vault == "open" and len(ok_files) == 1:
+                    j["vault_filename"] = ok_files[0].name
+                elif not in_vault and len(ok_files) == 1:
+                    j["filename"] = ok_files[0].name
+                if fail_count:
+                    j["error"] = f"{fail_count} imagem(ns) não puderam ser baixadas."
+                j["finished_at"] = int(time.time())
+                self._save_locked()
 
     def cancel_job(self, job_id: str) -> Dict[str, Any]:
         with self._lock:

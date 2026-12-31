@@ -40,7 +40,14 @@ from .config import (
     load_services,
     save_media_settings,
 )
-from .downloader import download_manager, get_engine_status, probe_url, update_yt_dlp
+from .downloader import (
+    download_manager,
+    fetch_image_preview_bytes,
+    get_engine_status,
+    probe_site_images,
+    probe_url,
+    update_yt_dlp,
+)
 from .file_manager import (
     THUMB_CACHE_DIR,
     _effective_root,
@@ -81,6 +88,8 @@ from .models import (
     BatchPathsRequest,
     CachePrewarmRequest,
     ChangePasswordRequest,
+    DownloadImageProbeRequest,
+    DownloadImagesBatchRequest,
     DownloadJobCreate,
     DownloadProbeRequest,
     FileContentUpdate,
@@ -821,8 +830,22 @@ def files_storage(
 def files_duplicates(
     request: Request,
     path: Optional[str] = Query(default=None),
-    user: Dict[str, Any] = Depends(require_permission("files")),
+    include_visual: bool = Query(default=False),
+    vault_only: bool = Query(default=False),
+    user: Dict[str, Any] = Depends(require_auth),
 ) -> Dict[str, Any]:
+    if vault_only:
+        if not has_permission(user, "vault"):
+            raise HTTPException(status_code=403, detail="Você não tem permissão para acessar o Cofre.")
+        vault.require_unlocked_key(user["username"], _vault_sid(request))
+        return storage_tools.find_duplicates(
+            Path.home().resolve(),
+            vault_unlocked=True,
+            include_visual=include_visual,
+            vault_only=True,
+        )
+    if not has_permission(user, "files"):
+        raise HTTPException(status_code=403, detail="Você não tem permissão para acessar Arquivos.")
     scope, root = _user_files_access(user)
     eff_root = _effective_root(scope, root)
     if path:
@@ -832,7 +855,12 @@ def files_duplicates(
         scan_root = eff_root if eff_root is not None else Path.home().resolve()
         check_vault = scope == "full"
     v_unlocked, _v_key = _passive_vault_context(request, user) if check_vault else (False, None)
-    return storage_tools.find_duplicates(scan_root, vault_unlocked=v_unlocked)
+    return storage_tools.find_duplicates(
+        scan_root,
+        vault_unlocked=v_unlocked,
+        include_visual=include_visual,
+        vault_only=False,
+    )
 
 
 @app.post("/api/files/extract")
@@ -926,6 +954,64 @@ def downloader_status(
 @app.post("/api/downloader/probe", dependencies=[Depends(require_permission("downloader"))])
 def downloader_probe(body: DownloadProbeRequest) -> Dict[str, Any]:
     return probe_url(body.url, allow_playlist=body.allow_playlist)
+
+
+@app.post("/api/downloader/probe-images", dependencies=[Depends(require_permission("downloader"))])
+def downloader_probe_images(body: DownloadImageProbeRequest) -> Dict[str, Any]:
+    return probe_site_images(body.url)
+
+
+@app.get("/api/downloader/image-preview", dependencies=[Depends(require_permission("downloader"))])
+def downloader_image_preview(
+    url: str = Query(..., min_length=4, max_length=2048),
+    referer: Optional[str] = Query(default=None, max_length=2048),
+) -> Response:
+    data, ctype = fetch_image_preview_bytes(url, referer=referer)
+    return Response(
+        content=data,
+        media_type=ctype,
+        headers={"Cache-Control": "private, max-age=300"},
+    )
+
+
+@app.post("/api/downloader/images-batch")
+def downloader_images_batch(
+    body: DownloadImagesBatchRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("downloader")),
+) -> Dict[str, Any]:
+    data = body.dict()
+    vault_mode = data.get("vault_mode") or "none"
+    if vault_mode != "open" and data.get("vault_auto_encrypt"):
+        raise HTTPException(
+            status_code=400,
+            detail="A transferência automática para AES-256 só está disponível ao baixar no Cofre (Opção A).",
+        )
+    vault_key: Optional[bytes] = None
+    if vault_mode in ("open", "encrypted"):
+        if not has_permission(user, "vault"):
+            raise HTTPException(status_code=403, detail="Você não tem permissão para acessar o Cofre.")
+        vault_key = vault.require_unlocked_key(user["username"], _vault_sid(request))
+    else:
+        dest_raw = data.get("destination")
+        if dest_raw and str(dest_raw).strip():
+            try:
+                cand = Path(str(dest_raw).strip()).expanduser().resolve()
+                vdir = vault.VAULT_DIR.resolve()
+                if cand == vdir or vdir in cand.parents:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Para baixar direto no Cofre, selecione a opção Cofre.",
+                    )
+            except HTTPException:
+                raise
+            except OSError:
+                pass
+        scope, root = _user_files_access(user)
+        if scope != "full":
+            resolved = _resolve_path(data.get("destination"), scope=scope, custom_root=root)
+            data["destination"] = str(resolved)
+    return download_manager.create_image_batch_job(data, vault_key=vault_key)
 
 
 @app.get("/api/downloader/jobs")

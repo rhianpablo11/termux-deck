@@ -201,6 +201,29 @@ class DownloadProbeRequest(BaseModel):
     allow_playlist: bool = Field(default=False)
 
 
+class DownloadImageProbeRequest(BaseModel):
+    url: str = Field(..., min_length=4, max_length=2048)
+
+
+class DownloadImagesBatchRequest(BaseModel):
+    source_url: str = Field(..., min_length=4, max_length=2048)
+    images: List[str] = Field(..., min_items=1, max_items=150)
+    referer: Optional[str] = Field(default=None, max_length=2048)
+    subfolder: str = Field(default="", max_length=120)
+    title: Optional[str] = Field(default=None, max_length=240)
+    destination: Optional[str] = Field(default=None, max_length=500)
+    vault_mode: str = Field(default="none")
+    vault_subpath: str = Field(default="", max_length=500)
+    vault_auto_encrypt: bool = Field(default=False)
+
+    @validator("vault_mode")
+    def validate_vault_mode(cls, v: str) -> str:
+        val = (v or "none").strip().lower()
+        if val not in ("none", "open", "encrypted"):
+            raise ValueError("vault_mode deve ser 'none', 'open' ou 'encrypted'")
+        return val
+
+
 class DownloadJobCreate(BaseModel):
     url: str = Field(..., min_length=4, max_length=2048)
     source_url: Optional[str] = Field(default=None, max_length=2048)

@@ -177,34 +177,97 @@
       background: var(--accent-soft); color: var(--text);
       box-shadow: inset 0 1px 0 var(--specular), 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
     }
-    .window {
-      overflow: hidden; border-radius: 24px; text-align: left;
-    }
+    .window { overflow: hidden; border-radius: 24px; text-align: left; }
     .win-bar {
       display: flex; align-items: center; justify-content: space-between; padding: 12px 18px;
-      border-bottom: 1px solid var(--border); background: rgba(255,255,255,0.02);
+      border-bottom: 1px solid var(--border); background: rgba(255,255,255,0.02); gap: 8px;
     }
-    .win-dots { display: flex; gap: 7px; }
+    .win-dots { display: flex; gap: 7px; shrink: 0; }
     .win-dots span { width: 11px; height: 11px; border-radius: 50%; background: rgba(255,255,255,0.16); }
     .win-dots span:nth-child(1) { background: #ff5f57; }
     .win-dots span:nth-child(2) { background: #febc2e; }
     .win-dots span:nth-child(3) { background: #28c840; }
-    .win-url { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--subtle); }
-    .win-body { padding: 24px; display: grid; gap: 16px; }
+    .win-url { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .win-body { padding: 22px; display: grid; gap: 14px; }
     .metric-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
     .mini-card {
-      padding: 16px; border-radius: 16px; background: color-mix(in srgb, var(--bg) 50%, transparent);
+      padding: 15px; border-radius: 16px; background: color-mix(in srgb, var(--bg) 52%, transparent);
       border: 1px solid var(--border);
     }
     .mini-label { font-size: 11.5px; color: var(--subtle); }
-    .mini-val { font-size: 24px; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; margin-top: 4px; }
+    .mini-val { font-size: 22px; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; margin-top: 4px; }
     .bar { height: 6px; border-radius: 99px; background: rgba(255,255,255,0.08); overflow: hidden; margin-top: 10px; }
     html[data-theme="light"] .bar, html[data-theme="paper"] .bar { background: rgba(15,23,42,0.08); }
-    .bar > i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
+    .bar > i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width 0.35s var(--ease); }
     .svc-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
-    .svc-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
-    .status-pill { font-size: 10.5px; padding: 2px 8px; border-radius: 999px; background: rgba(16,185,129,0.16); color: #34d399; font-weight: 600; }
+    .svc-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+    .status-pill { font-size: 10.5px; padding: 2px 8px; border-radius: 999px; background: rgba(16,185,129,0.16); color: #34d399; font-weight: 600; white-space: nowrap; }
+    .status-pill.off { background: rgba(148,163,184,0.16); color: #94a3b8; }
+    .status-pill.amber { background: rgba(245,158,11,0.18); color: #fbbf24; }
     html[data-theme="light"] .status-pill, html[data-theme="paper"] .status-pill { color: #047857; }
+    html[data-theme="light"] .status-pill.off, html[data-theme="paper"] .status-pill.off { color: #475569; }
+    html[data-theme="light"] .status-pill.amber, html[data-theme="paper"] .status-pill.amber { color: #b45309; }
+
+    .demo-btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 6px 12px; border-radius: 10px; font-size: 11.5px; font-weight: 600;
+      border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+      background: var(--accent-soft); color: var(--text); cursor: pointer;
+      transition: transform 0.14s var(--ease), background 0.16s;
+    }
+    .demo-btn:active { transform: scale(0.96); }
+    .demo-btn.danger { border-color: rgba(239,68,68,0.38); background: rgba(239,68,68,0.15); color: #fca5a5; }
+    html[data-theme="light"] .demo-btn.danger, html[data-theme="paper"] .demo-btn.danger { color: #b91c1c; }
+
+    /* Interactive VR Canvas Demo */
+    .vr-stage {
+      position: relative; width: 100%; height: 290px; border-radius: 16px; overflow: hidden;
+      border: 1px solid rgba(255,255,255,0.14); background: #04070f; user-select: none; touch-action: none; cursor: grab;
+    }
+    .vr-stage:active { cursor: grabbing; }
+    .vr-stage canvas { width: 100%; height: 100%; display: block; }
+    .vr-hud-top {
+      position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+      display: flex; flex-wrap: nowrap; align-items: center; gap: 4px;
+      padding: 4px 6px; border-radius: 999px; background: rgba(6, 10, 20, 0.72);
+      border: 1px solid rgba(255,255,255,0.15); backdrop-filter: blur(10px); max-width: calc(100% - 16px); overflow-x: auto;
+    }
+    .vr-pill {
+      padding: 4px 10px; border-radius: 999px; border: 0; background: transparent; color: #cbd5e1;
+      font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: all 0.16s;
+    }
+    .vr-pill.active { background: var(--accent); color: var(--accent-on); }
+    .vr-hud-bottom {
+      position: absolute; bottom: 10px; left: 12px; right: 12px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      pointer-events: none; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; color: rgba(255,255,255,0.85);
+    }
+    .vr-chip {
+      padding: 3px 8px; border-radius: 8px; background: rgba(6,10,20,0.68); border: 1px solid rgba(255,255,255,0.12);
+    }
+
+    /* Interactive AI Curtain Demo */
+    .ai-stage {
+      position: relative; width: 100%; height: 240px; border-radius: 16px; overflow: hidden;
+      border: 1px solid var(--border); background: #070b14; user-select: none; touch-action: none; cursor: ew-resize;
+    }
+    .ai-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    .ai-after-clip { position: absolute; inset: 0; overflow: hidden; clip-path: inset(0 0 0 50%); }
+    .ai-divider {
+      position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; background: #ffffff;
+      box-shadow: 0 0 12px rgba(0,0,0,0.8); pointer-events: none;
+    }
+    .ai-handle {
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      width: 34px; height: 34px; border-radius: 50%; background: #ffffff; color: #0f172a;
+      display: grid; place-items: center; font-size: 13px; font-weight: 700; box-shadow: 0 4px 18px rgba(0,0,0,0.45); pointer-events: none;
+    }
+    .ai-tag {
+      position: absolute; top: 10px; padding: 3px 9px; border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10.5px; font-weight: 700; background: rgba(0,0,0,0.65); color: #fff; border: 1px solid rgba(255,255,255,0.16); pointer-events: none;
+    }
+    .model-pick { cursor: pointer; transition: border-color 0.16s, background 0.16s; text-align: left; width: 100%; color: var(--text); font-family: inherit; }
+    .model-pick.active { border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: var(--accent-soft); }
 
     /* Bento Grid */
     section { padding: 64px 0; }
@@ -258,6 +321,7 @@
       .svc-grid, .sec-grid { grid-template-columns: 1fr; }
       .col-7, .col-5, .col-4, .col-6 { grid-column: span 12; }
       .hero { padding-top: 48px; }
+      .vr-stage { height: 240px; }
     }
   </style>
 </head>
@@ -315,7 +379,7 @@
           <div class="win-bar">
             <div class="win-dots"><span></span><span></span><span></span></div>
             <div class="win-url" id="winUrl">http://192.168.1.100:8000 · Dashboard</div>
-            <div style="font-size:11px;color:#34d399;font-weight:600">● online</div>
+            <div style="font-size:11px;color:#34d399;font-weight:600;white-space:nowrap">● demo interativa</div>
           </div>
           <div class="win-body" id="winBody"></div>
         </div>
@@ -338,7 +402,7 @@
         <div class="glass b-card col-5">
           <span class="b-kicker">Privacidade</span>
           <h3>Cofre Duplo + Modo Furtivo</h3>
-          <p>Opção A instantânea + Opção B cifrada com <strong>AES-256-GCM</strong> (nome e conteúdo). Sessão exclusiva por dispositivo, auto-trava a partir de <strong>1 min</strong> e invisibilidade total na análise de armazenamento.</p>
+          <p>Opção A instantânea + Opção B cifrada com <strong>AES-256-GCM</strong> (nome e conteúdo). Sessão exclusiva por dispositivo, auto-trava a partir de <strong>1 min</strong> e invisibilidade total na análise de armazenamento e duplicados.</p>
         </div>
         <div class="glass b-card col-4" id="vr-ia">
           <span class="b-kicker">Player Próprio</span>
@@ -351,9 +415,9 @@
           <p>Modelos fotorrealistas dedicados para celular, PC e fotos. Descarregue vídeos pesados para uma GPU externa sem deixar rastros locais — com prévia Antes/Depois e trecho A→B mesclado.</p>
         </div>
         <div class="glass b-card col-4">
-          <span class="b-kicker">Automação</span>
-          <h3>Downloader, Torrents &amp; FTP</h3>
-          <p><code>yt-dlp</code> (com solver JS e MP3/M4A nativo) + scraper de iframes em lote, Transmission integrado, Jellyfin sob demanda e configurador completo de servidor FTP (<code>chmod 600</code>).</p>
+          <span class="b-kicker">Automação &amp; Mídia</span>
+          <h3>Downloader em Lote &amp; Duplicados</h3>
+          <p><code>yt-dlp</code> (playlists em subpasta automática) + <strong>baixador de imagens em lote</strong> por URL, localizador de duplicados em <strong>4 etapas</strong> (SHA-256 + similaridade visual <code>dHash</code> + comparador lado a lado), Torrents e FTP (<code>chmod 600</code>).</p>
         </div>
       </div>
     </div>
@@ -402,60 +466,505 @@
   </footer>
 
   <script>
-    const panels = {
-      dash: {
-        url: 'http://192.168.1.100:8000 · Dashboard',
-        html: `
-          <div class="metric-grid">
-            <div class="mini-card"><div class="mini-label">CPU</div><div class="mini-val">14%</div><div class="bar"><i style="width:14%"></i></div></div>
-            <div class="mini-card"><div class="mini-label">RAM</div><div class="mini-val">1.6 / 4 GB</div><div class="bar"><i style="width:40%"></i></div></div>
-            <div class="mini-card"><div class="mini-label">Armazenamento</div><div class="mini-val">42 GB livres</div><div class="bar"><i style="width:36%"></i></div></div>
-            <div class="mini-card"><div class="mini-label">Bateria</div><div class="mini-val">82% · 31°C</div><div class="bar"><i style="width:82%"></i></div></div>
-          </div>
-          <div class="svc-grid">
-            <div class="mini-card"><div class="svc-row"><strong>SSH Server</strong><span class="status-pill">● protegido</span></div><div class="mini-label">Porta :8022 · 4.2 MB RAM</div></div>
-            <div class="mini-card"><div class="svc-row"><strong>Transmission</strong><span class="status-pill">● online</span></div><div class="mini-label">Porta :9091 · RPC integrado</div></div>
-            <div class="mini-card"><div class="svc-row"><strong>FTP (pyftpdlib)</strong><span class="status-pill">● online</span></div><div class="mini-label">Porta :2121 · chmod 600</div></div>
-          </div>`
-      },
-      vr: {
-        url: 'http://192.168.1.100:8000 · Player VR (Three.js)',
-        html: `
-          <div class="mini-card" style="padding:28px;text-align:center;background:radial-gradient(circle at 50% 45%, var(--accent-soft), rgba(0,0,0,0.45))">
-            <div style="display:inline-flex;gap:6px;padding:6px 10px;border-radius:999px;background:rgba(0,0,0,0.55);border:1px solid rgba(255,255,255,0.14);font-size:11.5px;margin-bottom:22px">
-              <strong style="color:var(--accent)">180° SBS</strong> · <span>360°</span> · <span>360° TB</span> · <span>Giroscópio</span> · <span>Modo Óculos</span>
-            </div>
-            <div style="font-size:20px;font-weight:700;margin-bottom:6px">Auto-detecção via ffprobe + Fallback manual</div>
-            <div class="mini-label" style="max-width:480px;margin:0 auto">Chunk WebGL carregado sob demanda (lazy). Barra de seek com preview preservada e recorte automático do olho esquerdo em vídeos SBS.</div>
-          </div>`
-      },
-      vault: {
-        url: 'cofre://aes-256-gcm/ · Isolado por Dispositivo',
-        html: `
-          <div class="svc-grid">
-            <div class="mini-card"><div class="svc-row"><strong>Opção A — Isolado</strong><span class="status-pill" style="background:rgba(245,158,11,0.18);color:#d97706">Instantâneo</span></div><div class="mini-label">Streaming fluido, miniaturas privadas, duplicados SHA-256 e upscaling em 2º plano.</div></div>
-            <div class="mini-card"><div class="svc-row"><strong>Opção B — AES-256</strong><span class="status-pill">Cifrado</span></div><div class="mini-label">Nome e conteúdo cifrados em blocos de 256 KB. Zero cache em disco.</div></div>
-            <div class="mini-card"><div class="svc-row"><strong>Modo Furtivo</strong><span class="status-pill">Configurável</span></div><div class="mini-label">Auto-trava em 1 min, oculto em Downloads, Torrents e Análise de Espaço.</div></div>
-          </div>`
-      },
-      worker: {
-        url: 'worker://gpu-auxiliar · Zero-Rastro',
-        html: `
-          <div class="metric-grid" style="grid-template-columns:repeat(3,1fr)">
-            <div class="mini-card"><div class="mini-label">Celular (Leve)</div><div class="mini-val" style="font-size:18px">4xLSDIRCompact</div><div class="mini-label" style="margin-top:6px">Rápido e natural em vídeos</div></div>
-            <div class="mini-card"><div class="mini-label">PC Worker (Padrão)</div><div class="mini-val" style="font-size:18px">RealESRGAN v3</div><div class="mini-label" style="margin-top:6px">Equilíbrio real para séries e filmes</div></div>
-            <div class="mini-card"><div class="mini-label">Fotos (Máx. Detalhe)</div><div class="mini-val" style="font-size:18px">high-fidelity-4x</div><div class="mini-label" style="margin-top:6px">Nitidez fotográfica real</div></div>
-          </div>`
-      }
-    };
+    let activeCleanup = null;
+    let demoJellyfinOn = false;
+    let demoVaultUnlocked = false;
+    let demoAiModel = 'pc';
 
     const winUrl = document.getElementById('winUrl');
     const winBody = document.getElementById('winBody');
-    function showPanel(id) {
-      winUrl.textContent = panels[id].url;
-      winBody.innerHTML = panels[id].html;
-      document.querySelectorAll('.s-tab').forEach(b => b.classList.toggle('active', b.dataset.panel === id));
+
+    function clearCleanup() {
+      if (typeof activeCleanup === 'function') {
+        activeCleanup();
+        activeCleanup = null;
+      }
     }
+
+    function renderDashboardDemo() {
+      const cpu = demoJellyfinOn ? 26 : 14;
+      const ram = demoJellyfinOn ? '2.4 / 4 GB' : '1.6 / 4 GB';
+      const ramPct = demoJellyfinOn ? 60 : 40;
+      winUrl.textContent = 'http://192.168.1.100:8000 · Dashboard (clique em Iniciar/Parar no Jellyfin)';
+      winBody.innerHTML = `
+        <div class="metric-grid">
+          <div class="mini-card"><div class="mini-label">CPU</div><div class="mini-val">${cpu}%</div><div class="bar"><i style="width:${cpu}%"></i></div></div>
+          <div class="mini-card"><div class="mini-label">RAM</div><div class="mini-val">${ram}</div><div class="bar"><i style="width:${ramPct}%"></i></div></div>
+          <div class="mini-card"><div class="mini-label">Armazenamento</div><div class="mini-val">42 GB livres</div><div class="bar"><i style="width:36%"></i></div></div>
+          <div class="mini-card"><div class="mini-label">Bateria</div><div class="mini-val">82% · 31°C</div><div class="bar"><i style="width:82%"></i></div></div>
+        </div>
+        <div class="svc-grid">
+          <div class="mini-card">
+            <div class="svc-row"><strong>SSH Server</strong><span class="status-pill">● protegido</span></div>
+            <div class="mini-label">Porta :8022 · 4.2 MB RAM</div>
+          </div>
+          <div class="mini-card">
+            <div class="svc-row"><strong>Jellyfin (Sob demanda)</strong><span class="status-pill ${demoJellyfinOn ? '' : 'off'}">${demoJellyfinOn ? '● :8096' : '● parado'}</span></div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px">
+              <span class="mini-label">${demoJellyfinOn ? '~780 MB RAM em uso' : '0 MB RAM em repouso'}</span>
+              <button type="button" id="jfToggleBtn" class="demo-btn ${demoJellyfinOn ? 'danger' : ''}">${demoJellyfinOn ? 'Parar' : 'Iniciar'}</button>
+            </div>
+          </div>
+          <div class="mini-card">
+            <div class="svc-row"><strong>FTP (pyftpdlib)</strong><span class="status-pill">● online</span></div>
+            <div class="mini-label">Porta :2121 · chmod 600</div>
+          </div>
+        </div>`;
+      document.getElementById('jfToggleBtn').addEventListener('click', () => {
+        demoJellyfinOn = !demoJellyfinOn;
+        renderDashboardDemo();
+      });
+    }
+
+    function renderVrDemo() {
+      winUrl.textContent = 'http://192.168.1.100:8000 · Player VR 180°/360° (arraste para girar)';
+      winBody.innerHTML = `
+        <div class="vr-stage" id="vrStage">
+          <canvas id="vrCanvas"></canvas>
+          <div class="vr-hud-top">
+            <button type="button" class="vr-pill active" data-vrmode="360">360°</button>
+            <button type="button" class="vr-pill" data-vrmode="180">180° SBS</button>
+            <button type="button" class="vr-pill" id="vrStereoBtn">Modo Óculos</button>
+            <button type="button" class="vr-pill" id="vrResetBtn">Recentralizar</button>
+          </div>
+          <div class="vr-hud-bottom">
+            <span class="vr-chip" id="vrAngles">Yaw 0° · Pitch 0°</span>
+            <span class="vr-chip">Arraste p/ explorar · WebGL real no app</span>
+          </div>
+        </div>
+        <div class="mini-label" style="text-align:center">
+          No Termux Deck, <code>VrVideoCanvas.tsx</code> (Three.js carregado sob demanda) reproduz vídeos reais com giroscópio, pinça, recorte SBS na preview e barra de seek completa.
+        </div>`;
+
+      const stage = document.getElementById('vrStage');
+      const canvas = document.getElementById('vrCanvas');
+      const ctx = canvas.getContext('2d');
+      const anglesEl = document.getElementById('vrAngles');
+      const stereoBtn = document.getElementById('vrStereoBtn');
+      const resetBtn = document.getElementById('vrResetBtn');
+
+      let yaw = 0.0;
+      let pitch = 0.08;
+      let mode = '360';
+      let stereo = false;
+      let dragging = false;
+      let userMoved = false;
+      let lastX = 0;
+      let lastY = 0;
+      let rafId = 0;
+
+      // Seeded stars for crisp starry dome
+      const stars = [];
+      let seed = 42;
+      const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+      for (let i = 0; i < 140; i++) {
+        stars.push({
+          az: rand() * Math.PI * 2 - Math.PI,
+          el: rand() * 0.95 + 0.06,
+          r: rand() * 1.6 + 0.5,
+          a: rand() * 0.65 + 0.35,
+        });
+      }
+      const markers = [
+        { az: 0, label: 'N' },
+        { az: Math.PI / 2, label: 'L' },
+        { az: Math.PI, label: 'S' },
+        { az: -Math.PI / 2, label: 'O' },
+      ];
+
+      function wrapAngle(a) {
+        while (a > Math.PI) a -= Math.PI * 2;
+        while (a < -Math.PI) a += Math.PI * 2;
+        return a;
+      }
+
+      function drawEye(x0, w, h, yawOffset, eyeTag) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x0, 0, w, h);
+        ctx.clip();
+
+        const fovX = mode === '180' ? 1.25 : 1.55;
+        const fovY = 1.05;
+        const eyeYaw = yaw + yawOffset;
+        const horizonY = h * 0.52 + (pitch / (fovY * 0.5)) * (h * 0.45);
+
+        // Sky & ground gradient
+        const grad = ctx.createLinearGradient(0, 0, 0, h);
+        grad.addColorStop(0, '#040814');
+        grad.addColorStop(Math.max(0.05, Math.min(0.95, horizonY / h - 0.14)), '#0c1c3d');
+        grad.addColorStop(Math.max(0.06, Math.min(0.96, horizonY / h)), '#1e3a6e');
+        grad.addColorStop(Math.max(0.07, Math.min(0.98, horizonY / h + 0.04)), '#0a1324');
+        grad.addColorStop(1, '#05080f');
+        ctx.fillStyle = grad;
+        ctx.fillRect(x0, 0, w, h);
+
+        // Subtle aurora ribbon
+        ctx.save();
+        ctx.globalAlpha = 0.28;
+        ctx.beginPath();
+        for (let px = 0; px <= w; px += 8) {
+          const az = eyeYaw + ((px / w) - 0.5) * fovX;
+          const wave = Math.sin(az * 2.4 + 0.5) * 26 + Math.cos(az * 4.1) * 12;
+          const py = horizonY - 56 + wave;
+          if (px === 0) ctx.moveTo(x0 + px, py);
+          else ctx.lineTo(x0 + px, py);
+        }
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 18;
+        ctx.filter = 'blur(10px)';
+        ctx.stroke();
+        ctx.restore();
+
+        // Spherical grid lines (longitude)
+        ctx.strokeStyle = 'rgba(148,163,184,0.18)';
+        ctx.lineWidth = 1;
+        for (let deg = -180; deg < 180; deg += 30) {
+          const az = deg * Math.PI / 180;
+          const rel = wrapAngle(az - eyeYaw);
+          if (Math.abs(rel) > fovX * 0.62) continue;
+          const px = x0 + (0.5 + rel / fovX) * w;
+          ctx.beginPath();
+          ctx.moveTo(px, 0);
+          ctx.lineTo(px, h);
+          ctx.stroke();
+        }
+        // Latitude horizon + rings
+        for (const elDeg of [-30, 0, 30]) {
+          const el = elDeg * Math.PI / 180;
+          const py = h * 0.52 + ((pitch - el) / (fovY * 0.5)) * (h * 0.45);
+          ctx.strokeStyle = elDeg === 0 ? 'rgba(56,189,248,0.45)' : 'rgba(148,163,184,0.14)';
+          ctx.beginPath();
+          ctx.moveTo(x0, py);
+          ctx.lineTo(x0 + w, py);
+          ctx.stroke();
+        }
+
+        // Stars
+        for (const s of stars) {
+          const rel = wrapAngle(s.az - eyeYaw);
+          if (Math.abs(rel) > fovX * 0.55) continue;
+          const px = x0 + (0.5 + rel / fovX) * w;
+          const py = h * 0.52 + ((pitch - s.el) / (fovY * 0.5)) * (h * 0.45);
+          if (py < 0 || py > horizonY) continue;
+          ctx.fillStyle = `rgba(226,232,240,${s.a})`;
+          ctx.beginPath();
+          ctx.arc(px, py, s.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Mountain ridge along horizon
+        ctx.fillStyle = '#09111f';
+        ctx.beginPath();
+        ctx.moveTo(x0, h);
+        for (let px = 0; px <= w; px += 6) {
+          const az = eyeYaw + ((px / w) - 0.5) * fovX;
+          const ridge = Math.max(0, Math.sin(az * 3.0) * 28 + Math.cos(az * 7.0 + 1.2) * 14 + Math.sin(az * 13.0) * 6 + 18);
+          ctx.lineTo(x0 + px, horizonY - ridge * 0.9);
+        }
+        ctx.lineTo(x0 + w, h);
+        ctx.closePath();
+        ctx.fill();
+
+        // Cardinal markers
+        ctx.font = '700 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.textAlign = 'center';
+        for (const m of markers) {
+          const rel = wrapAngle(m.az - eyeYaw);
+          if (Math.abs(rel) > fovX * 0.52) continue;
+          const px = x0 + (0.5 + rel / fovX) * w;
+          ctx.fillStyle = 'rgba(10,132,255,0.85)';
+          ctx.beginPath();
+          ctx.arc(px, horizonY, 12, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.fillText(m.label, px, horizonY + 4);
+        }
+
+        if (mode === '180' && Math.abs(eyeYaw) > 1.15) {
+          ctx.fillStyle = 'rgba(0,0,0,0.45)';
+          ctx.fillRect(x0, 0, w, h);
+        }
+        if (eyeTag) {
+          ctx.fillStyle = 'rgba(255,255,255,0.55)';
+          ctx.font = '600 10px ui-monospace, monospace';
+          ctx.fillText(eyeTag, x0 + w / 2, h - 14);
+        }
+        ctx.restore();
+      }
+
+      function render() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = stage.clientWidth || 800;
+        const h = stage.clientHeight || 280;
+        if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+          canvas.width = Math.round(w * dpr);
+          canvas.height = Math.round(h * dpr);
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        if (stereo) {
+          drawEye(0, w / 2, h, -0.055, 'OLHO ESQ.');
+          drawEye(w / 2, w / 2, h, 0.055, 'OLHO DIR.');
+          ctx.fillStyle = 'rgba(255,255,255,0.35)';
+          ctx.fillRect(w / 2 - 1, 0, 2, h);
+        } else {
+          drawEye(0, w, h, 0, '');
+        }
+        const yDeg = Math.round((wrapAngle(yaw) * 180) / Math.PI);
+        const pDeg = Math.round((pitch * 180) / Math.PI);
+        anglesEl.textContent = `Yaw ${yDeg}° · Pitch ${pDeg}° · ${mode === '180' ? '180° SBS' : '360°'}`;
+      }
+
+      function tick() {
+        if (!dragging && !userMoved) {
+          yaw = wrapAngle(yaw + 0.0028);
+        }
+        render();
+        rafId = requestAnimationFrame(tick);
+      }
+
+      const onDown = (e) => {
+        dragging = true;
+        userMoved = true;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        stage.setPointerCapture?.(e.pointerId);
+      };
+      const onMove = (e) => {
+        if (!dragging) return;
+        const dx = e.clientX - lastX;
+        const dy = e.clientY - lastY;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        yaw = wrapAngle(yaw - dx * 0.006);
+        if (mode === '180') yaw = Math.max(-1.45, Math.min(1.45, yaw));
+        pitch = Math.max(-0.55, Math.min(0.68, pitch + dy * 0.005));
+      };
+      const onUp = () => { dragging = false; };
+
+      stage.addEventListener('pointerdown', onDown);
+      stage.addEventListener('pointermove', onMove);
+      stage.addEventListener('pointerup', onUp);
+      stage.addEventListener('pointercancel', onUp);
+
+      document.querySelectorAll('[data-vrmode]').forEach((b) => {
+        b.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          mode = b.dataset.vrmode;
+          document.querySelectorAll('[data-vrmode]').forEach((x) => x.classList.toggle('active', x === b));
+          if (mode === '180') yaw = Math.max(-1.2, Math.min(1.2, yaw));
+        });
+      });
+      stereoBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        stereo = !stereo;
+        stereoBtn.classList.toggle('active', stereo);
+      });
+      resetBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        yaw = 0;
+        pitch = 0.08;
+      });
+
+      tick();
+      activeCleanup = () => {
+        cancelAnimationFrame(rafId);
+        stage.removeEventListener('pointerdown', onDown);
+        stage.removeEventListener('pointermove', onMove);
+        stage.removeEventListener('pointerup', onUp);
+        stage.removeEventListener('pointercancel', onUp);
+      };
+    }
+
+    function renderVaultDemo() {
+      winUrl.textContent = demoVaultUnlocked
+        ? 'cofre://aes-256-gcm/ · Destrancado (apenas nesta sessão)'
+        : 'cofre://locked · Modo furtivo ativo';
+      winBody.innerHTML = `
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+          <span class="status-pill ${demoVaultUnlocked ? 'amber' : 'off'}">
+            ${demoVaultUnlocked ? '● Cofre destrancado · auto-trava 1m' : '● Cofre trancado · invisível no sistema'}
+          </span>
+          <button type="button" id="vaultToggleBtn" class="demo-btn ${demoVaultUnlocked ? 'danger' : ''}">
+            ${demoVaultUnlocked ? 'Trancar agora' : 'Destrancar demo'}
+          </button>
+        </div>
+        ${demoVaultUnlocked ? `
+          <div class="svc-grid">
+            <div class="mini-card">
+              <div class="svc-row"><strong>Opção A — Isolado</strong><span class="status-pill amber">Instantâneo</span></div>
+              <div class="mini-label">Streaming fluido, miniaturas privadas, duplicados (dHash) e upscaling em 2º plano.</div>
+            </div>
+            <div class="mini-card">
+              <div class="svc-row"><strong>Opção B — AES-256</strong><span class="status-pill">Cifrado</span></div>
+              <div class="mini-label">Nome e conteúdo cifrados em blocos de 256 KB. Zero cache em disco.</div>
+            </div>
+            <div class="mini-card">
+              <div class="svc-row"><strong>Auto A → B</strong><span class="status-pill">Ativo</span></div>
+              <div class="mini-label">Downloads concluídos na Opção A podem ser criptografados automaticamente para a B.</div>
+            </div>
+          </div>
+        ` : `
+          <div class="mini-card" style="text-align:center;padding:30px">
+            <div style="font-size:16px;font-weight:700;margin-bottom:6px">Zero rastros fora do Cofre</div>
+            <div class="mini-label" style="max-width:460px;margin:0 auto">Enquanto trancado, arquivos, downloads, torrents e até o espaço ocupado permanecem ocultos na Análise de Armazenamento e em Duplicados.</div>
+          </div>
+        `}`;
+      document.getElementById('vaultToggleBtn').addEventListener('click', () => {
+        demoVaultUnlocked = !demoVaultUnlocked;
+        renderVaultDemo();
+      });
+    }
+
+    function renderWorkerDemo() {
+      const estimates = {
+        mobile: { name: '4xLSDIRCompact', label: 'Celular (Vulkan GPU)', eta: '~18 min (1080p → 4K · 10 min)' },
+        pc: { name: 'RealESRGAN v3', label: 'PC Worker (GPU Auxiliar)', eta: '~3 min (1080p → 4K · 10 min)' },
+        photo: { name: 'high-fidelity-4x', label: 'Fotos (Máx. Detalhe)', eta: '~2.5 s (imagem 12 MP)' },
+      };
+      const cur = estimates[demoAiModel];
+      winUrl.textContent = `worker://gpu-auxiliar · ${cur.label}`;
+      winBody.innerHTML = `
+        <div class="ai-stage" id="aiStage">
+          <canvas id="aiBefore"></canvas>
+          <div class="ai-after-clip" id="aiClip"><canvas id="aiAfter"></canvas></div>
+          <div class="ai-divider" id="aiDiv"></div>
+          <div class="ai-handle" id="aiHandle">↔</div>
+          <span class="ai-tag" style="left:10px">Antes · 480p</span>
+          <span class="ai-tag" style="right:10px;border-color:color-mix(in srgb,var(--accent) 60%,transparent)">Depois · IA ${cur.name}</span>
+        </div>
+        <div class="metric-grid" style="grid-template-columns:repeat(3,1fr)">
+          <button type="button" class="mini-card model-pick ${demoAiModel === 'mobile' ? 'active' : ''}" data-aimodel="mobile">
+            <div class="mini-label">Celular (Leve)</div>
+            <div class="mini-val" style="font-size:16px">4xLSDIRCompact</div>
+            <div class="mini-label" style="margin-top:4px">${estimates.mobile.eta}</div>
+          </button>
+          <button type="button" class="mini-card model-pick ${demoAiModel === 'pc' ? 'active' : ''}" data-aimodel="pc">
+            <div class="mini-label">PC Worker (Padrão)</div>
+            <div class="mini-val" style="font-size:16px">RealESRGAN v3</div>
+            <div class="mini-label" style="margin-top:4px">${estimates.pc.eta}</div>
+          </button>
+          <button type="button" class="mini-card model-pick ${demoAiModel === 'photo' ? 'active' : ''}" data-aimodel="photo">
+            <div class="mini-label">Fotos (Máx. Detalhe)</div>
+            <div class="mini-val" style="font-size:16px">high-fidelity-4x</div>
+            <div class="mini-label" style="margin-top:4px">${estimates.photo.eta}</div>
+          </button>
+        </div>`;
+
+      const stage = document.getElementById('aiStage');
+      const before = document.getElementById('aiBefore');
+      const after = document.getElementById('aiAfter');
+      const clip = document.getElementById('aiClip');
+      const div = document.getElementById('aiDiv');
+      const handle = document.getElementById('aiHandle');
+
+      function drawScene(canvas, sharp) {
+        const w = stage.clientWidth || 800;
+        const h = stage.clientHeight || 240;
+        const scale = sharp ? 1 : 0.16;
+        const cw = Math.max(48, Math.round(w * scale));
+        const ch = Math.max(24, Math.round(h * scale));
+        canvas.width = cw;
+        canvas.height = ch;
+        const c = canvas.getContext('2d');
+        c.imageSmoothingEnabled = !sharp;
+
+        const g = c.createLinearGradient(0, 0, cw, ch);
+        g.addColorStop(0, '#0f172a');
+        g.addColorStop(0.55, '#1d4ed8');
+        g.addColorStop(1, '#f97316');
+        c.fillStyle = g;
+        c.fillRect(0, 0, cw, ch);
+
+        // Sun glow
+        c.fillStyle = 'rgba(255,244,214,0.92)';
+        c.beginPath();
+        c.arc(cw * 0.72, ch * 0.34, ch * 0.14, 0, Math.PI * 2);
+        c.fill();
+
+        // Layered mountains
+        const drawPeak = (baseY, peaks, color) => {
+          c.fillStyle = color;
+          c.beginPath();
+          c.moveTo(0, ch);
+          for (const [px, py] of peaks) c.lineTo(cw * px, ch * py);
+          c.lineTo(cw, baseY);
+          c.lineTo(cw, ch);
+          c.closePath();
+          c.fill();
+        };
+        drawPeak(ch * 0.78, [[0, 0.72], [0.16, 0.44], [0.32, 0.62], [0.48, 0.30], [0.66, 0.58], [0.84, 0.46]], '#1e293b');
+        drawPeak(ch * 0.88, [[0, 0.82], [0.22, 0.58], [0.40, 0.74], [0.62, 0.52], [0.80, 0.76], [1, 0.68]], '#0b1220');
+
+        // Crisp detail lines visible in "After"
+        if (sharp) {
+          c.strokeStyle = 'rgba(255,255,255,0.22)';
+          c.lineWidth = 1;
+          for (let i = 0; i < 6; i++) {
+            c.beginPath();
+            c.moveTo(cw * (0.48), ch * 0.30);
+            c.lineTo(cw * (0.43 + i * 0.02), ch * 0.62);
+            c.stroke();
+          }
+          c.fillStyle = 'rgba(255,255,255,0.85)';
+          c.font = `700 ${Math.round(ch * 0.08)}px ui-monospace, monospace`;
+          c.fillText('DETALHE 4K NÍTIDO', cw * 0.05, ch * 0.88);
+        } else {
+          canvas.style.imageRendering = 'pixelated';
+        }
+      }
+
+      drawScene(before, false);
+      drawScene(after, true);
+
+      let pct = 50;
+      const setSplit = (p) => {
+        pct = Math.max(5, Math.min(95, p));
+        clip.style.clipPath = `inset(0 0 0 ${pct}%)`;
+        div.style.left = `${pct}%`;
+        handle.style.left = `${pct}%`;
+      };
+      setSplit(50);
+
+      let sliding = false;
+      const updateFromEvent = (e) => {
+        const rect = stage.getBoundingClientRect();
+        setSplit(((e.clientX - rect.left) / rect.width) * 100);
+      };
+      const onDown = (e) => { sliding = true; stage.setPointerCapture?.(e.pointerId); updateFromEvent(e); };
+      const onMove = (e) => { if (sliding) updateFromEvent(e); };
+      const onUp = () => { sliding = false; };
+      stage.addEventListener('pointerdown', onDown);
+      stage.addEventListener('pointermove', onMove);
+      stage.addEventListener('pointerup', onUp);
+
+      document.querySelectorAll('[data-aimodel]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          demoAiModel = btn.dataset.aimodel;
+          renderWorkerDemo();
+        });
+      });
+
+      activeCleanup = () => {
+        stage.removeEventListener('pointerdown', onDown);
+        stage.removeEventListener('pointermove', onMove);
+        stage.removeEventListener('pointerup', onUp);
+      };
+    }
+
+    const panelRenderers = {
+      dash: renderDashboardDemo,
+      vr: renderVrDemo,
+      vault: renderVaultDemo,
+      worker: renderWorkerDemo,
+    };
+
+    function showPanel(id) {
+      clearCleanup();
+      document.querySelectorAll('.s-tab').forEach(b => b.classList.toggle('active', b.dataset.panel === id));
+      (panelRenderers[id] || renderDashboardDemo)();
+    }
+
     document.querySelectorAll('.s-tab').forEach(b => b.addEventListener('click', () => showPanel(b.dataset.panel)));
     showPanel('dash');
 

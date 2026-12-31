@@ -1,11 +1,13 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   Copy,
   Download,
   ExternalLink,
   FolderOpen,
   Globe,
+  Image as ImageIcon,
   Link2,
   ListVideo,
   Loader2,
@@ -27,6 +29,7 @@ import type {
   DownloaderStatus,
   DownloadJob,
   DownloadProbeResult,
+  ImageProbeResult,
   NavTab,
   VaultStatus,
 } from '../lib/types';
@@ -103,6 +106,14 @@ export function DownloaderView({
   const [probing, setProbing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [updatingEngine, setUpdatingEngine] = useState(false);
+  const [downloaderMode, setDownloaderMode] = useState<'media' | 'images'>('media');
+  const [imageProbe, setImageProbe] = useState<ImageProbeResult | null>(null);
+  const [imageProbing, setImageProbing] = useState(false);
+  const [selectedImages, setSelectedImages] = useState<Set<string>>(new Set());
+  const [imageExtFilter, setImageExtFilter] = useState<string>('all');
+  const [imageCreateSubfolder, setImageCreateSubfolder] = useState(true);
+  const [imageSubfolder, setImageSubfolder] = useState('');
+  const [failedPreviewUrls, setFailedPreviewUrls] = useState<Set<string>>(new Set());
   const [probe, setProbe] = useState<DownloadProbeResult | null>(null);
   const [selectedScrapedUrl, setSelectedScrapedUrl] = useState<string | null>(null);
 
@@ -213,6 +224,74 @@ export function DownloaderView({
     },
     [refreshJobs, onVaultUnlocked, onNotify]
   );
+
+  const handleProbeImages = async (e?: FormEvent) => {
+    e?.preventDefault();
+    const clean = url.trim();
+    if (!clean) return;
+    setImageProbing(true);
+    setImageProbe(null);
+    setSelectedImages(new Set());
+    setFailedPreviewUrls(new Set());
+    setImageExtFilter('all');
+    try {
+      const result = await api.probeSiteImages(clean);
+      setImageProbe(result);
+      setImageSubfolder(result.suggested_subfolder || '');
+      setSelectedImages(new Set(result.images.map((i) => i.url)));
+      onNotify('ok', `${result.total} imagem(ns) encontrada(s)!`);
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setImageProbing(false);
+    }
+  };
+
+  const filteredScrapedImages = useMemo(() => {
+    if (!imageProbe) return [];
+    if (imageExtFilter === 'all') return imageProbe.images;
+    return imageProbe.images.filter((i) => i.ext === imageExtFilter);
+  }, [imageProbe, imageExtFilter]);
+
+  const handleDownloadSelectedImages = async () => {
+    if (!imageProbe || selectedImages.size === 0) return;
+    if (vaultMode !== 'none' && !status?.vault_unlocked) {
+      onNotify('err', 'Destranque o Cofre antes de baixar diretamente para ele.');
+      return;
+    }
+    const chosenUrls = imageProbe.images
+      .filter((i) => selectedImages.has(i.url))
+      .map((i) => i.url);
+    if (chosenUrls.length === 0) return;
+    setSubmitting(true);
+    try {
+      await api.createImageBatchJob({
+        source_url: imageProbe.url,
+        images: chosenUrls,
+        referer: imageProbe.url,
+        subfolder: imageCreateSubfolder ? imageSubfolder.trim() : '',
+        title: imageProbe.title,
+        destination: vaultMode === 'none' ? destination || undefined : undefined,
+        vault_mode: vaultMode,
+        vault_subpath: vaultMode === 'open' ? vaultSubpath : '',
+        vault_auto_encrypt: vaultMode === 'open' ? vaultAutoEncrypt : false,
+      });
+      onNotify(
+        'ok',
+        `${chosenUrls.length} imagem(ns) adicionada(s) à fila${
+          imageCreateSubfolder && imageSubfolder.trim() ? ` em "${imageSubfolder.trim()}"` : ''
+        }!`
+      );
+      setImageProbe(null);
+      setSelectedImages(new Set());
+      setUrl('');
+      await refreshJobs();
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const handleStartDownload = async (directUrl?: string, downloadAllScraped = false) => {
     const selectedItem =
@@ -439,45 +518,266 @@ export function DownloaderView({
 
       {/* Formulário principal */}
       <div className="glass-card p-5 space-y-4">
-        <form onSubmit={handleProbe} className="flex flex-col sm:flex-row gap-2.5">
-          <div className="relative flex-1">
-            <Link2 className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
-            <input
-              type="url"
-              className="input-dark pl-10 text-sm"
-              placeholder="Cole o link do YouTube, Instagram, TikTok, X ou site com vídeo..."
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-            />
+        <div className="inline-flex rounded-xl border border-white/[0.08] bg-white/[0.04] p-0.5 text-xs">
+          <button
+            type="button"
+            onClick={() => setDownloaderMode('media')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+              downloaderMode === 'media'
+                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                : 'text-zinc-400 border border-transparent hover:text-zinc-100'
+            }`}
+          >
+            <Video className="h-3.5 w-3.5" />
+            Vídeos &amp; Áudio
+          </button>
+          <button
+            type="button"
+            onClick={() => setDownloaderMode('images')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+              downloaderMode === 'images'
+                ? 'bg-sky-500/20 text-sky-300 border border-sky-500/35'
+                : 'text-zinc-400 border border-transparent hover:text-zinc-100'
+            }`}
+          >
+            <ImageIcon className="h-3.5 w-3.5" />
+            Imagens do site (Lote)
+          </button>
+        </div>
+
+        {downloaderMode === 'media' ? (
+          <form onSubmit={handleProbe} className="flex flex-col sm:flex-row gap-2.5">
+            <div className="relative flex-1">
+              <Link2 className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+              <input
+                type="url"
+                className="input-dark pl-10 text-sm"
+                placeholder="Cole o link do YouTube, Instagram, TikTok, X ou site com vídeo..."
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+              />
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                disabled={probing || !url.trim()}
+                className="btn-secondary flex-1 sm:flex-none px-4"
+              >
+                {probing ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Search className="h-4 w-4" />
+                )}
+                Analisar
+              </button>
+              <button
+                type="button"
+                disabled={submitting || !url.trim() || (vaultMode !== 'none' && !status?.vault_unlocked)}
+                onClick={() => handleStartDownload()}
+                className="btn-primary flex-1 sm:flex-none px-4"
+              >
+                {submitting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Download className="h-4 w-4" />
+                )}
+                Baixar Agora
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="space-y-3">
+            <form onSubmit={handleProbeImages} className="flex flex-col sm:flex-row gap-2.5">
+              <div className="relative flex-1">
+                <Globe className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+                <input
+                  type="url"
+                  className="input-dark pl-10 text-sm"
+                  placeholder="Cole a URL da página/galeria para extrair imagens..."
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                />
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="submit"
+                  disabled={imageProbing || !url.trim()}
+                  className="btn-secondary flex-1 sm:flex-none px-4"
+                >
+                  {imageProbing ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Search className="h-4 w-4" />
+                  )}
+                  Buscar Imagens
+                </button>
+                {imageProbe && (
+                  <button
+                    type="button"
+                    disabled={
+                      submitting ||
+                      selectedImages.size === 0 ||
+                      (vaultMode !== 'none' && !status?.vault_unlocked)
+                    }
+                    onClick={handleDownloadSelectedImages}
+                    className="btn-primary flex-1 sm:flex-none px-4"
+                  >
+                    {submitting ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Download className="h-4 w-4" />
+                    )}
+                    Baixar ({selectedImages.size})
+                  </button>
+                )}
+              </div>
+            </form>
+
+            {imageProbe && (
+              <div className="rounded-2xl border border-sky-500/25 bg-[#0A0D14]/90 p-3.5 space-y-3 preserve-dark">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-zinc-100 truncate max-w-md">
+                      {imageProbe.title}
+                    </div>
+                    <div className="text-[11px] text-zinc-400">
+                      {selectedImages.size} de {imageProbe.total} imagem(ns) selecionada(s)
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedImages(new Set(filteredScrapedImages.map((i) => i.url)))
+                      }
+                      className="btn-secondary py-1 px-2.5 text-[11px]"
+                    >
+                      Todas
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedImages(new Set())}
+                      className="btn-secondary py-1 px-2.5 text-[11px]"
+                    >
+                      Limpar
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap gap-1">
+                    {['all', 'jpg', 'png', 'webp', 'gif'].map((ext) => {
+                      const count =
+                        ext === 'all'
+                          ? imageProbe.images.length
+                          : imageProbe.images.filter((i) => i.ext === ext).length;
+                      if (ext !== 'all' && count === 0) return null;
+                      return (
+                        <button
+                          key={ext}
+                          type="button"
+                          onClick={() => setImageExtFilter(ext)}
+                          className={`rounded-lg border px-2 py-0.5 text-[10px] font-mono uppercase transition ${
+                            imageExtFilter === ext
+                              ? 'border-sky-500/40 bg-sky-500/20 text-sky-200'
+                              : 'border-white/[0.08] bg-white/[0.04] text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {ext === 'all' ? `Todas (${count})` : `${ext} (${count})`}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-300">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={imageCreateSubfolder}
+                        onChange={(e) => setImageCreateSubfolder(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-emerald-500"
+                      />
+                      <span>Criar subpasta:</span>
+                    </label>
+                    {imageCreateSubfolder && (
+                      <input
+                        className="rounded-lg border border-white/[0.12] bg-black/50 px-2 py-1 font-mono text-[11px] text-zinc-100 w-44 outline-none focus:border-sky-500/60"
+                        value={imageSubfolder}
+                        onChange={(e) => setImageSubfolder(e.target.value)}
+                        placeholder="nome_da_pasta"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-6 gap-2 max-h-80 overflow-y-auto overscroll-contain pr-0.5">
+                  {filteredScrapedImages.map((img) => {
+                    const checked = selectedImages.has(img.url);
+                    const failed = failedPreviewUrls.has(img.url);
+                    return (
+                      <button
+                        key={img.url}
+                        type="button"
+                        onClick={() =>
+                          setSelectedImages((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(img.url)) next.delete(img.url);
+                            else next.add(img.url);
+                            return next;
+                          })
+                        }
+                        className={`group relative overflow-hidden rounded-xl border text-left transition ${
+                          checked
+                            ? 'border-sky-400/70 ring-1 ring-sky-400/40 bg-sky-500/10'
+                            : 'border-white/[0.08] bg-white/[0.03] hover:border-white/25'
+                        }`}
+                      >
+                        <div className="relative aspect-square w-full overflow-hidden bg-black/40 flex items-center justify-center">
+                          {!failed ? (
+                            <img
+                              src={api.imagePreviewProxyUrl(img.url, img.referer)}
+                              alt={img.alt || img.filename}
+                              loading="lazy"
+                              decoding="async"
+                              onError={() =>
+                                setFailedPreviewUrls((prev) => new Set(prev).add(img.url))
+                              }
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <ImageIcon className="h-6 w-6 text-zinc-500" />
+                          )}
+                          <span
+                            className={`absolute top-1.5 left-1.5 flex h-5 w-5 items-center justify-center rounded-md border ${
+                              checked
+                                ? 'border-sky-300 bg-sky-500 text-white'
+                                : 'border-white/40 bg-black/60 text-transparent'
+                            }`}
+                          >
+                            <Check className="h-3 w-3" strokeWidth={3} />
+                          </span>
+                          <span className="absolute bottom-1 right-1 rounded bg-black/70 px-1 py-0.5 font-mono text-[9px] uppercase text-white">
+                            {img.ext}
+                          </span>
+                        </div>
+                        <div className="px-1.5 py-1">
+                          <div className="truncate font-mono text-[9px] text-zinc-200">
+                            {img.filename}
+                          </div>
+                          {img.width && img.height && (
+                            <div className="font-mono text-[8px] text-zinc-500">
+                              {img.width}×{img.height}
+                            </div>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
-          <div className="flex gap-2">
-            <button
-              type="submit"
-              disabled={probing || !url.trim()}
-              className="btn-secondary flex-1 sm:flex-none px-4"
-            >
-              {probing ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Search className="h-4 w-4" />
-              )}
-              Analisar
-            </button>
-            <button
-              type="button"
-              disabled={submitting || !url.trim() || (vaultMode !== 'none' && !status?.vault_unlocked)}
-              onClick={() => handleStartDownload()}
-              className="btn-primary flex-1 sm:flex-none px-4"
-            >
-              {submitting ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Download className="h-4 w-4" />
-              )}
-              Baixar Agora
-            </button>
-          </div>
-        </form>
+        )}
 
         {/* Preview após análise */}
         {probe && (
@@ -599,8 +899,9 @@ export function DownloaderView({
           </div>
         )}
 
-        {/* Formato & Pasta Destino */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
+        {/* Formato (apenas modo Vídeos & Áudio) & Pasta Destino */}
+        <div className={`grid grid-cols-1 ${downloaderMode === 'media' ? 'lg:grid-cols-2' : ''} gap-4 pt-1`}>
+          {downloaderMode === 'media' && (
           <div>
             <div className="mb-2 text-[11px] font-medium text-zinc-400">
               Formato / Qualidade
@@ -627,6 +928,7 @@ export function DownloaderView({
               ))}
             </div>
           </div>
+          )}
 
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -777,6 +1079,7 @@ export function DownloaderView({
           </div>
         </div>
 
+        {downloaderMode === 'media' && (
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/[0.06]">
           <div className="flex flex-wrap items-center gap-4 text-xs text-zinc-300">
             <label className="inline-flex items-center gap-2 cursor-pointer">
@@ -786,7 +1089,7 @@ export function DownloaderView({
                 onChange={(e) => setAllowPlaylist(e.target.checked)}
                 className="h-4 w-4 accent-emerald-500"
               />
-              Baixar playlist inteira
+              Baixar playlist inteira (cria subpasta automática)
             </label>
             <label className="inline-flex items-center gap-2 cursor-pointer">
               <input
@@ -799,6 +1102,7 @@ export function DownloaderView({
             </label>
           </div>
         </div>
+        )}
       </div>
 
       {/* Fila e Histórico */}
