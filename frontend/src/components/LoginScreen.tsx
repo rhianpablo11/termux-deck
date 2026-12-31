@@ -204,7 +204,7 @@ export function LoginScreen({
               </p>
             </div>
 
-            {/* 2×2 Apple Bento Feature Grid */}
+            {/* 2×2 Bento Feature Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {FEATURES.map(({ icon: Icon, color, title, desc }) => (
                 <div

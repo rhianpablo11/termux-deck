@@ -157,7 +157,7 @@ export function DashboardView({
         </div>
       )}
 
-      {/* Telemetria — 2×2 Apple Control Center Bento no mobile, 4 colunas no desktop */}
+      {/* Telemetria — 2×2 Bento no mobile, 4 colunas no desktop */}
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
         <div className="glass-card p-3.5 sm:p-5">
           <div className="flex items-center justify-between gap-2">

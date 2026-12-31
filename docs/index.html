@@ -1,15 +1,15 @@
 <!doctype html>
-<html lang="pt-BR" data-theme="dark" data-accent="apple">
+<html lang="pt-BR" data-theme="dark" data-accent="cobalt">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Termux Deck — Transforme qualquer Android em um servidor pessoal</title>
-  <meta name="description" content="Painel estilo Portainer para Android/Termux com Liquid Glass, Cofre AES-256, Player VR 180°/360°, Upscaling IA multimodelo e Worker PC zero-rastro." />
+  <meta name="description" content="Painel estilo Portainer para Android/Termux com interface translúcida refinada, Cofre AES-256, Player VR 180°/360°, Upscaling IA multimodelo e Worker PC zero-rastro." />
   <style>
     :root {
       --bg: #07090d;
-      --bg-elev: rgba(20, 24, 34, 0.72);
-      --bg-elev-strong: rgba(26, 30, 44, 0.84);
+      --bg-elev: rgba(20, 24, 34, 0.76);
+      --bg-elev-strong: rgba(26, 30, 44, 0.88);
       --text: #f5f5f7;
       --muted: #98a2b3;
       --subtle: #667085;
@@ -24,14 +24,36 @@
     }
     html[data-theme="light"] {
       --bg: #f3f5f9;
-      --bg-elev: rgba(255, 255, 255, 0.82);
-      --bg-elev-strong: rgba(255, 255, 255, 0.94);
+      --bg-elev: rgba(255, 255, 255, 0.84);
+      --bg-elev-strong: rgba(255, 255, 255, 0.96);
       --text: #0f172a;
       --muted: #475569;
       --subtle: #64748b;
       --border: rgba(15, 23, 42, 0.09);
       --specular: rgba(255, 255, 255, 0.95);
       --shadow: 0 24px 60px -22px rgba(15, 23, 42, 0.14);
+    }
+    html[data-theme="midnight"] {
+      --bg: #060a14;
+      --bg-elev: rgba(16, 24, 44, 0.82);
+      --bg-elev-strong: rgba(22, 33, 58, 0.92);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --subtle: #64748b;
+      --border: rgba(148, 163, 184, 0.14);
+      --specular: rgba(191, 219, 254, 0.13);
+      --shadow: 0 30px 70px -24px rgba(2, 6, 23, 0.78);
+    }
+    html[data-theme="paper"] {
+      --bg: #f6f3ec;
+      --bg-elev: #fdfbf7;
+      --bg-elev-strong: #ffffff;
+      --text: #1c1917;
+      --muted: #57534e;
+      --subtle: #78716c;
+      --border: rgba(68, 56, 40, 0.12);
+      --specular: #ffffff;
+      --shadow: 0 20px 48px -22px rgba(68, 56, 40, 0.16);
     }
     html[data-theme="oled"] {
       --bg: #000000;
@@ -40,13 +62,16 @@
       --border: rgba(255, 255, 255, 0.12);
     }
     html[data-accent="emerald"] { --accent: #10b981; --accent-soft: rgba(16, 185, 129, 0.16); --accent-2: #0ea5e9; --accent-on: #03150e; }
-    html[data-accent="apple"]   { --accent: #0a84ff; --accent-soft: rgba(10, 132, 255, 0.16); --accent-2: #5e5ce6; --accent-on: #ffffff; }
+    html[data-accent="cobalt"]  { --accent: #0a84ff; --accent-soft: rgba(10, 132, 255, 0.16); --accent-2: #5e5ce6; --accent-on: #ffffff; }
+    html[data-accent="teal"]    { --accent: #14b8a6; --accent-soft: rgba(20, 184, 166, 0.16); --accent-2: #0ea5e9; --accent-on: #041816; }
     html[data-accent="violet"]  { --accent: #8b5cf6; --accent-soft: rgba(139, 92, 246, 0.16); --accent-2: #ec4899; --accent-on: #ffffff; }
+    html[data-accent="coral"]   { --accent: #f97316; --accent-soft: rgba(249, 115, 22, 0.16); --accent-2: #f43f5e; --accent-on: #ffffff; }
     html[data-accent="rose"]    { --accent: #f43f5e; --accent-soft: rgba(244, 63, 94, 0.16); --accent-2: #f97316; --accent-on: #ffffff; }
     html[data-accent="amber"]   { --accent: #f59e0b; --accent-soft: rgba(245, 158, 11, 0.16); --accent-2: #f43f5e; --accent-on: #180d02; }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html { scroll-behavior: smooth; }
+    button, a { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
       background: var(--bg);
@@ -57,23 +82,36 @@
       background-image:
         radial-gradient(ellipse 70% 42% at 18% -5%, var(--accent-soft), transparent 62%),
         radial-gradient(ellipse 52% 38% at 88% 8%, color-mix(in srgb, var(--accent-2) 15%, transparent), transparent 60%);
-      background-attachment: fixed;
     }
+    @media (min-width: 861px) {
+      body { background-attachment: fixed; }
+    }
+    h1, h2 { text-wrap: balance; }
+    p { text-wrap: pretty; }
     .container { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
     .glass {
       background: var(--bg-elev);
-      backdrop-filter: blur(26px) saturate(180%);
-      -webkit-backdrop-filter: blur(26px) saturate(180%);
       border: 1px solid var(--border);
       box-shadow: inset 0 1px 0 var(--specular), var(--shadow);
       border-radius: 22px;
     }
+    @media (min-width: 861px) {
+      .glass {
+        backdrop-filter: blur(22px) saturate(165%);
+        -webkit-backdrop-filter: blur(22px) saturate(165%);
+      }
+      html[data-theme="paper"] .glass,
+      html[data-theme="oled"] .glass {
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+      }
+    }
     /* Navbar */
     .nav {
       position: sticky; top: 0; z-index: 40;
-      backdrop-filter: blur(24px) saturate(180%);
-      -webkit-backdrop-filter: blur(24px) saturate(180%);
-      background: color-mix(in srgb, var(--bg) 74%, transparent);
+      backdrop-filter: blur(20px) saturate(165%);
+      -webkit-backdrop-filter: blur(20px) saturate(165%);
+      background: color-mix(in srgb, var(--bg) 78%, transparent);
       border-bottom: 1px solid var(--border);
     }
     .nav-inner {
@@ -86,20 +124,17 @@
     }
     .nav-links { display: flex; align-items: center; gap: 22px; font-size: 13px; color: var(--muted); }
     .nav-links a { color: inherit; text-decoration: none; transition: color 0.18s; }
-    .nav-links a:hover { color: var(--text); }
     .nav-actions { display: flex; align-items: center; gap: 8px; }
     .pill-btn {
       display: inline-flex; align-items: center; gap: 6px; padding: 7px 13px; border-radius: 999px;
       font-size: 12.5px; font-weight: 560; border: 1px solid var(--border); background: var(--bg-elev);
       color: var(--text); cursor: pointer; text-decoration: none; transition: transform 0.16s var(--ease), background 0.18s;
     }
-    .pill-btn:hover { background: var(--bg-elev-strong); }
     .pill-btn:active { transform: scale(0.96); }
     .pill-primary {
       background: var(--accent); color: var(--accent-on); border-color: transparent;
       box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), 0 8px 24px -8px var(--accent);
     }
-    .pill-primary:hover { filter: brightness(1.08); background: var(--accent); }
 
     /* Hero */
     .hero { padding: 72px 0 44px; text-align: center; }
@@ -121,12 +156,11 @@
       font-size: clamp(16px, 2vw, 20px); color: var(--muted); max-width: 650px; margin: 0 auto 30px; letter-spacing: -0.01em;
     }
     .hero-cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-bottom: 26px; }
-    .swatches { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; background: var(--bg-elev); border: 1px solid var(--border); font-size: 11.5px; color: var(--muted); margin-bottom: 42px; }
+    .swatches { display: inline-flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; background: var(--bg-elev); border: 1px solid var(--border); font-size: 11.5px; color: var(--muted); margin-bottom: 42px; }
     .swatch {
       width: 18px; height: 18px; border-radius: 50%; border: 2px solid transparent; cursor: pointer;
       transition: transform 0.16s var(--ease), border-color 0.16s;
     }
-    .swatch:hover { transform: scale(1.15); }
     .swatch.active { border-color: var(--text); transform: scale(1.12); }
 
     /* Interactive Showcase Frame */
@@ -165,10 +199,12 @@
     .mini-label { font-size: 11.5px; color: var(--subtle); }
     .mini-val { font-size: 24px; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; margin-top: 4px; }
     .bar { height: 6px; border-radius: 99px; background: rgba(255,255,255,0.08); overflow: hidden; margin-top: 10px; }
+    html[data-theme="light"] .bar, html[data-theme="paper"] .bar { background: rgba(15,23,42,0.08); }
     .bar > i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
     .svc-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
     .svc-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
     .status-pill { font-size: 10.5px; padding: 2px 8px; border-radius: 999px; background: rgba(16,185,129,0.16); color: #34d399; font-weight: 600; }
+    html[data-theme="light"] .status-pill, html[data-theme="paper"] .status-pill { color: #047857; }
 
     /* Bento Grid */
     section { padding: 64px 0; }
@@ -177,7 +213,6 @@
     .sec-head p { color: var(--muted); font-size: 16px; }
     .bento { display: grid; grid-template-columns: repeat(12, 1fr); gap: 16px; }
     .b-card { padding: 26px; display: flex; flex-direction: column; gap: 10px; transition: transform 0.25s var(--ease), border-color 0.2s; }
-    .b-card:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
     .b-card h3 { font-size: 19px; letter-spacing: -0.02em; }
     .b-card p { font-size: 14px; color: var(--muted); }
     .b-kicker { font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent); }
@@ -192,12 +227,20 @@
       padding: 14px 16px; border-radius: 14px; background: #0a0c12; border: 1px solid rgba(255,255,255,0.1);
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; color: #e2e8f0; overflow-x: auto;
     }
-    html[data-theme="light"] .cmd-box { background: #0f172a; }
+    html[data-theme="light"] .cmd-box, html[data-theme="paper"] .cmd-box { background: #0f172a; }
     .copy-btn {
       flex-shrink: 0; white-space: nowrap; padding: 6px 12px; border-radius: 9px; border: 1px solid rgba(255,255,255,0.15);
       background: rgba(255,255,255,0.08); color: #fff; font-size: 11.5px; cursor: pointer;
     }
-    .copy-btn:hover { background: var(--accent); border-color: transparent; }
+
+    @media (hover: hover) and (pointer: fine) {
+      .nav-links a:hover { color: var(--text); }
+      .pill-btn:hover { background: var(--bg-elev-strong); }
+      .pill-primary:hover { filter: brightness(1.08); background: var(--accent); }
+      .swatch:hover { transform: scale(1.15); }
+      .b-card:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+      .copy-btn:hover { background: var(--accent); border-color: transparent; }
+    }
 
     .sec-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
     .sec-item { padding: 20px; }
@@ -234,7 +277,7 @@
         <a href="#instalar">Instalar</a>
       </div>
       <div class="nav-actions">
-        <button id="themeToggle" class="pill-btn" type="button" title="Alternar Dark / Light / OLED">Tema: Dark</button>
+        <button id="themeToggle" class="pill-btn" type="button" title="Alternar Escuro / Claro / Meia-Noite / Areia / OLED">Tema: Escuro</button>
         <a href="https://github.com/rhianpablo11/termux-deck" target="_blank" rel="noopener" class="pill-btn pill-primary">GitHub</a>
       </div>
     </div>
@@ -244,16 +287,18 @@
     <div class="container">
       <div class="badge"><span class="dot"></span> v1.6 · Open Source · Android + Termux</div>
       <h1>Seu Android virou um <span class="gradient-text">servidor pessoal</span> de verdade.</h1>
-      <p>Painel estilo Portainer com estética Apple Liquid Glass, Cofre AES-256-GCM, player VR 180°/360°, upscaling IA multimodelo e Worker PC zero-rastro — rodando em ~55 MB de RAM.</p>
+      <p>Painel estilo Portainer com interface translúcida refinada, Cofre AES-256-GCM, player VR 180°/360°, upscaling IA multimodelo e Worker PC zero-rastro — rodando em ~55 MB de RAM.</p>
       <div class="hero-cta">
         <a href="#instalar" class="pill-btn pill-primary">Instalar em 1 comando</a>
         <a href="#recursos" class="pill-btn">Explorar recursos</a>
       </div>
       <div class="swatches" aria-label="Testar cor de destaque">
         <span>Cor do tema:</span>
-        <button class="swatch active" data-acc="apple" style="background:#0a84ff" title="Azul Apple"></button>
+        <button class="swatch active" data-acc="cobalt" style="background:#0a84ff" title="Azul Cobalto"></button>
         <button class="swatch" data-acc="emerald" style="background:#10b981" title="Esmeralda"></button>
+        <button class="swatch" data-acc="teal" style="background:#14b8a6" title="Turquesa"></button>
         <button class="swatch" data-acc="violet" style="background:#8b5cf6" title="Violeta"></button>
+        <button class="swatch" data-acc="coral" style="background:#f97316" title="Coral"></button>
         <button class="swatch" data-acc="rose" style="background:#f43f5e" title="Rosa"></button>
         <button class="swatch" data-acc="amber" style="background:#f59e0b" title="Âmbar"></button>
       </div>
@@ -287,8 +332,8 @@
       <div class="bento">
         <div class="glass b-card col-7">
           <span class="b-kicker">Performance &amp; Design</span>
-          <h3>Liquid Glass em ~55 MB de RAM</h3>
-          <p>Supervisão automática via <code>runsv</code>, streaming <code>HTTP 206</code> sem compressão em vídeos, cache LRU inteligente e <strong>8 paletas + 4 superfícies</strong> (Liquid Glass, Clássico, OLED Puro e Minimalista).</p>
+          <h3>Interface leve em ~55 MB de RAM</h3>
+          <p>Supervisão automática via <code>runsv</code>, streaming <code>HTTP 206</code> sem compressão em vídeos, cache LRU inteligente e <strong>10 paletas + 6 superfícies</strong> (Vidro Translúcido, Fosco Clássico, Meia-Noite, Areia &amp; Papel, OLED Puro e Grafite Sólido) + 6 estilos prontos.</p>
         </div>
         <div class="glass b-card col-5">
           <span class="b-kicker">Privacidade</span>
@@ -388,7 +433,7 @@
         url: 'cofre://aes-256-gcm/ · Isolado por Dispositivo',
         html: `
           <div class="svc-grid">
-            <div class="mini-card"><div class="svc-row"><strong>Opção A — Isolado</strong><span class="status-pill" style="background:rgba(245,158,11,0.18);color:#fbbf24">Instantâneo</span></div><div class="mini-label">Streaming fluido, miniaturas privadas, duplicados SHA-256 e upscaling em 2º plano.</div></div>
+            <div class="mini-card"><div class="svc-row"><strong>Opção A — Isolado</strong><span class="status-pill" style="background:rgba(245,158,11,0.18);color:#d97706">Instantâneo</span></div><div class="mini-label">Streaming fluido, miniaturas privadas, duplicados SHA-256 e upscaling em 2º plano.</div></div>
             <div class="mini-card"><div class="svc-row"><strong>Opção B — AES-256</strong><span class="status-pill">Cifrado</span></div><div class="mini-label">Nome e conteúdo cifrados em blocos de 256 KB. Zero cache em disco.</div></div>
             <div class="mini-card"><div class="svc-row"><strong>Modo Furtivo</strong><span class="status-pill">Configurável</span></div><div class="mini-label">Auto-trava em 1 min, oculto em Downloads, Torrents e Análise de Espaço.</div></div>
           </div>`
@@ -421,8 +466,14 @@
       });
     });
 
-    const themes = ['dark', 'light', 'oled'];
-    const labels = { dark: 'Tema: Dark', light: 'Tema: Light', oled: 'Tema: OLED' };
+    const themes = ['dark', 'light', 'midnight', 'paper', 'oled'];
+    const labels = {
+      dark: 'Tema: Escuro',
+      light: 'Tema: Claro',
+      midnight: 'Tema: Meia-Noite',
+      paper: 'Tema: Areia',
+      oled: 'Tema: OLED',
+    };
     let tIdx = 0;
     const tBtn = document.getElementById('themeToggle');
     tBtn.addEventListener('click', () => {

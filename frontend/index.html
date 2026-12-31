@@ -19,11 +19,11 @@
           root.classList.remove('light', 'dark');
           root.classList.add(theme);
           root.setAttribute('data-theme', theme);
-          var allowedAcc = ['apple', 'emerald', 'sky', 'indigo', 'violet', 'amber', 'rose', 'mono'];
+          var allowedAcc = ['apple', 'emerald', 'sky', 'teal', 'indigo', 'violet', 'amber', 'coral', 'rose', 'mono'];
           var acc = localStorage.getItem('termux_deck_accent') || 'emerald';
           if (allowedAcc.indexOf(acc) === -1) acc = 'emerald';
           root.setAttribute('data-accent', acc);
-          var allowedSurf = ['liquid', 'frosted', 'oled', 'minimal'];
+          var allowedSurf = ['liquid', 'frosted', 'midnight', 'paper', 'oled', 'minimal'];
           var surf = localStorage.getItem('termux_deck_surface') || 'liquid';
           if (allowedSurf.indexOf(surf) === -1) surf = 'liquid';
           root.setAttribute('data-surface', surf);
@@ -31,13 +31,20 @@
           var rad = localStorage.getItem('termux_deck_radius') || 'apple';
           if (allowedRad.indexOf(rad) === -1) rad = 'apple';
           root.setAttribute('data-radius', rad);
+          var allowedDen = ['comfortable', 'compact'];
+          var den = localStorage.getItem('termux_deck_density') || 'comfortable';
+          if (allowedDen.indexOf(den) === -1) den = 'comfortable';
+          root.setAttribute('data-density', den);
           var allowedMot = ['fluid', 'reduced'];
           var mot = localStorage.getItem('termux_deck_motion') || 'fluid';
           if (allowedMot.indexOf(mot) === -1) mot = 'fluid';
           root.setAttribute('data-motion', mot);
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) {
-            meta.setAttribute('content', !isDark ? '#F2F4F8' : (surf === 'oled' ? '#000000' : '#090B10'));
+            var color = !isDark
+              ? (surf === 'paper' ? '#F6F3EC' : surf === 'midnight' ? '#EDF2FA' : '#F2F4F8')
+              : (surf === 'oled' ? '#000000' : surf === 'midnight' ? '#060A14' : surf === 'paper' ? '#11100E' : surf === 'minimal' ? '#0C0D11' : '#090B10');
+            meta.setAttribute('content', color);
           }
         } catch (e) {
           document.documentElement.classList.add('dark');

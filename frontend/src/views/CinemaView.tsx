@@ -79,8 +79,20 @@ export function CinemaView({
 
       {/* Hero Card */}
       <div className="relative overflow-hidden glass-card p-8 sm:p-10">
-        <div className="pointer-events-none absolute -top-24 -right-24 h-72 w-72 rounded-full bg-emerald-500/15 blur-3xl" />
-        <div className="pointer-events-none absolute -bottom-24 -left-24 h-72 w-72 rounded-full bg-sky-500/10 blur-3xl" />
+        <div
+          className="pointer-events-none absolute -top-24 -right-24 h-72 w-72 rounded-full"
+          style={{
+            background:
+              'radial-gradient(circle, rgb(var(--accent-glow) / 0.16) 0%, transparent 70%)',
+          }}
+        />
+        <div
+          className="pointer-events-none absolute -bottom-24 -left-24 h-72 w-72 rounded-full"
+          style={{
+            background:
+              'radial-gradient(circle, rgba(56, 189, 248, 0.11) 0%, transparent 70%)',
+          }}
+        />
 
         <div className="relative flex flex-col items-center text-center max-w-xl mx-auto">
           <div className="flex h-20 w-20 items-center justify-center rounded-3xl bg-gradient-to-br from-emerald-500/20 to-sky-500/20 border border-white/[0.12] shadow-lg shadow-emerald-500/10">

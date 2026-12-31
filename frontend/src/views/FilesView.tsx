@@ -1353,19 +1353,19 @@ export function FilesView({
 
       {/* Toolbar */}
       <div className="glass-card p-3 sm:p-4 space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-nowrap items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             disabled={!parentPath}
             onClick={() => parentPath && loadDir(parentPath)}
-            className="btn-secondary py-2 px-2.5 text-xs"
+            className="btn-secondary shrink-0 py-1.5 sm:py-2 px-2 sm:px-2.5 text-xs"
             title="Pasta acima"
           >
             <ArrowUp className="h-3.5 w-3.5" />
           </button>
 
           {editingPath ? (
-            <div className="relative flex-1 min-w-[200px]">
+            <div className="relative flex-1 min-w-0">
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -1410,7 +1410,7 @@ export function FilesView({
               ref={breadcrumbRef}
               onDoubleClick={startEditPath}
               title="Duplo clique para digitar um caminho"
-              className="flex flex-1 min-w-[200px] items-center gap-0.5 overflow-x-auto rounded-xl bg-[#0A0C12] border border-white/[0.07] px-2.5 py-1.5 font-mono text-xs"
+              className="no-scrollbar flex flex-1 min-w-0 items-center gap-0.5 overflow-x-auto rounded-xl bg-[#0A0C12] border border-white/[0.07] px-2 sm:px-2.5 py-1.5 font-mono text-xs"
             >
               {breadcrumbs.map((b, i) => (
                 <div key={b.path} className="flex items-center shrink-0">
@@ -1439,7 +1439,7 @@ export function FilesView({
           <button
             type="button"
             onClick={editingPath ? () => submitPathJump() : startEditPath}
-            className={`btn-secondary py-2 px-2.5 text-xs ${
+            className={`btn-secondary shrink-0 py-1.5 sm:py-2 px-2 sm:px-2.5 text-xs ${
               editingPath ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300' : ''
             }`}
             title={editingPath ? 'Ir para o caminho' : 'Digitar / ir para caminho'}
@@ -1451,7 +1451,7 @@ export function FilesView({
             type="button"
             disabled={!currentPath}
             onClick={handleCopyPath}
-            className={`btn-secondary py-2 px-2.5 text-xs ${
+            className={`btn-secondary shrink-0 py-1.5 sm:py-2 px-2 sm:px-2.5 text-xs ${
               copiedPath ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300' : ''
             }`}
             title="Copiar caminho completo"
@@ -1462,7 +1462,7 @@ export function FilesView({
           <button
             type="button"
             onClick={() => loadDir(currentPath, undefined, { force: true })}
-            className="btn-secondary py-2 px-2.5 text-xs"
+            className="btn-secondary shrink-0 py-1.5 sm:py-2 px-2 sm:px-2.5 text-xs"
             title="Atualizar"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading || revalidating ? 'animate-spin' : ''}`} />
@@ -1721,7 +1721,7 @@ export function FilesView({
                             ? toggleSelectPath(entry.path)
                             : handleOpenEntry(entry)
                         }
-                        className="relative aspect-[4/3] w-full overflow-hidden bg-[#0A0C12] flex items-center justify-center"
+                        className="media-frame-outline relative aspect-[4/3] w-full overflow-hidden bg-[#0A0C12] flex items-center justify-center"
                       >
                         {!entry.is_dir && entry.is_video ? (
                           <VideoHoverThumb

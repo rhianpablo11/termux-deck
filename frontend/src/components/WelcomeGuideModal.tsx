@@ -195,7 +195,7 @@ export function WelcomeGuideModal({
           'Seu painel pessoal para gerenciar arquivos, mídia e serviços no servidor Android de forma leve, rápida e segura — tanto na rede local (LAN) quanto via Tailscale.',
         tips: [
           'Este tour mostra apenas as áreas liberadas para a sua conta.',
-          'Em Sistema → Aparência você escolhe modo Claro/Escuro/Sistema, 8 cores de destaque e 4 estilos Liquid Glass.',
+          'Em Sistema → Aparência você escolhe modo Claro/Escuro/Sistema, 10 cores de destaque, 6 superfícies, densidade e estilos prontos.',
           'Sempre que tiver dúvidas, clique no ícone "?" no canto superior direito para reabrir este guia.',
         ],
       },
@@ -314,8 +314,8 @@ export function WelcomeGuideModal({
           text: 'Por padrão o painel acompanha o tema do seu sistema operacional sem piscar ao carregar. Alterne pelo botão no topo ou em Sistema → Aparência.',
         },
         {
-          heading: 'Cores de destaque',
-          text: 'Escolha entre Esmeralda, Oceano, Violeta, Âmbar, Rosa e Grafite. O status "Rodando" permanece verde para facilitar a leitura rápida.',
+          heading: 'Cores, superfícies e estilos prontos',
+          text: 'Escolha entre 10 cores de destaque, 6 superfícies (incluindo Vidro Translúcido, Meia-Noite, Areia & Papel, OLED Puro e Grafite Sólido), densidade Confortável/Compacta e 6 estilos prontos de 1 clique. O status "Rodando" permanece verde para leitura rápida.',
         },
       ],
     });

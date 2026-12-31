@@ -1838,7 +1838,7 @@ export function VaultView({
                         <button
                           type="button"
                           onClick={() => (selectMode ? toggleVaultSelect(e.path) : openItem())}
-                          className="relative aspect-[4/3] w-full overflow-hidden bg-[#0A0C12] flex items-center justify-center"
+                          className="media-frame-outline relative aspect-[4/3] w-full overflow-hidden bg-[#0A0C12] flex items-center justify-center"
                         >
                           {!e.is_dir && e.is_video ? (
                             <VideoHoverThumb
@@ -2393,7 +2393,7 @@ export function VaultView({
                         <button
                           type="button"
                           onClick={() => (selectMode ? toggleVaultSelect(e.id) : openEncItem())}
-                          className="relative aspect-[4/3] w-full overflow-hidden bg-[#0A0C12] flex items-center justify-center"
+                          className="media-frame-outline relative aspect-[4/3] w-full overflow-hidden bg-[#0A0C12] flex items-center justify-center"
                         >
                           {e.is_image && !failedThumbs[thumbKey] ? (
                             <img

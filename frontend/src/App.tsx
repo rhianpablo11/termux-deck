@@ -106,8 +106,11 @@ export default function App() {
     setSurface,
     radius,
     setRadius,
+    density,
+    setDensity,
     motion,
     setMotion,
+    applyPreset,
     resetAppearance,
   } = useTheme();
   const [tab, setTab] = useState<NavTab>('dashboard');
@@ -416,7 +419,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row">
-      {/* Sidebar Desktop (macOS Sequoia Grouped Chrome) */}
+      {/* Sidebar Desktop */}
       <aside className="glass-chrome hidden md:flex md:w-[244px] md:shrink-0 flex-col justify-between border-r p-4 sticky top-0 h-screen">
         <div className="min-h-0 overflow-y-auto no-scrollbar">
           <div className="flex items-center gap-3 px-2 py-1.5 mb-5">
@@ -729,8 +732,11 @@ export default function App() {
               onSurfaceChange={setSurface}
               radius={radius}
               onRadiusChange={setRadius}
+              density={density}
+              onDensityChange={setDensity}
               motion={motion}
               onMotionChange={setMotion}
+              onApplyPreset={applyPreset}
               onResetAppearance={resetAppearance}
               appVersion={telemetry?.app_version || appVersion}
               onOpenGuide={openGuide}
@@ -741,7 +747,7 @@ export default function App() {
         </main>
       </div>
 
-      {/* Bottom Navigation Mobile (Apple Floating Glass Dock) */}
+      {/* Bottom Navigation Mobile */}
       <nav className="glass-chrome no-scrollbar md:hidden fixed bottom-0 inset-x-0 z-40 flex items-center gap-0.5 overflow-x-auto border-t px-1.5 pt-1.5 pb-[max(0.4rem,env(safe-area-inset-bottom))]">
         {visibleNavItems.map(({ id, label, icon: Icon }) => {
           const active = tab === id;

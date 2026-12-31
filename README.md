@@ -2,12 +2,12 @@
 
 # Termux Deck
 
-**Transforme qualquer smartphone ou tablet Android com Termux em um servidor pessoal completo — com estética Apple Liquid Glass.**
+**Transforme qualquer smartphone ou tablet Android com Termux em um servidor pessoal completo — com interface translúcida limpa e sofisticada.**
 
 [![Version](https://img.shields.io/badge/Release-v1.6.0-0A84FF?style=for-the-badge)](https://github.com/rhianpablo11/termux-deck)
 [![Platform](https://img.shields.io/badge/Android-8%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://f-droid.org/packages/com.termux/)
 [![Backend](https://img.shields.io/badge/FastAPI-Python%203.10%2B-009688?style=for-the-badge&logo=fastapi&logoColor=white)](backend/)
-[![Frontend](https://img.shields.io/badge/React%20%2B%20TS-Liquid%20Glass-61DAFB?style=for-the-badge&logo=react&logoColor=black)](frontend/)
+[![Frontend](https://img.shields.io/badge/React%20%2B%20TS-UI%20Transl%C3%BAcida-61DAFB?style=for-the-badge&logo=react&logoColor=black)](frontend/)
 [![Security](https://img.shields.io/badge/Vault-AES--256--GCM-F59E0B?style=for-the-badge)](#segurança--privacidade)
 [![AI Upscaler](https://img.shields.io/badge/IA-NCNN%20Vulkan-8B5CF6?style=for-the-badge)](#upscaling-por-ia-multimodelo--worker-pc)
 
@@ -17,15 +17,15 @@
 
 <br/>
 
-<img src="docs/screenshots/landing-hero.png" alt="Termux Deck — Landing Page Apple Liquid Glass" width="100%" />
+<img src="docs/screenshots/landing-hero.png" alt="Termux Deck — Landing Page Interativa" width="100%" />
 
 </div>
 
 <br/>
 
-Painel pessoal estilo **Portainer** com design **Apple Liquid Glass**, player de vídeo próprio com **VR 180°/360°**, **Cofre criptografado AES-256-GCM**, **upscaling por IA multimodelo**, gerenciador de armazenamento e acesso seguro via **LAN** ou **Tailscale**.
+Painel pessoal estilo **Portainer** com design **limpo, translúcido e sofisticado**, player de vídeo próprio com **VR 180°/360°**, **Cofre criptografado AES-256-GCM**, **upscaling por IA multimodelo**, gerenciador de armazenamento e acesso seguro via **LAN** ou **Tailscale**.
 
-Leve (~50–60 MB de RAM em repouso), resiliente (auto-recuperação via `runsv`), com **tela de entrada/login estilo Apple** (showcase integrado no primeiro acesso), tema **Sistema / Claro / Escuro**, **8 cores de destaque**, **4 estilos de superfície** (*Liquid Glass* otimizado em camadas para 60 FPS no mobile, *Clássico*, *OLED Puro* e *Minimalista*), **cantos e animações personalizáveis**, **controle multi-usuário** e instalador automático de 1 comando.
+Leve (~50–60 MB de RAM em repouso), resiliente (auto-recuperação via `runsv`), com **tela de entrada e login integrada** (showcase no primeiro acesso), tema **Sistema / Claro / Escuro**, **6 estilos prontos de 1 clique**, **10 cores de destaque**, **6 superfícies** (*Vidro Translúcido* otimizado em camadas para 60 FPS no mobile, *Fosco Clássico*, *Meia-Noite*, *Areia & Papel*, *OLED Puro* e *Grafite Sólido*), **cantos, densidade e animações personalizáveis**, **controle multi-usuário** e instalador automático de 1 comando.
 
 ---
 
@@ -34,18 +34,18 @@ Leve (~50–60 MB de RAM em repouso), resiliente (auto-recuperação via `runsv`
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/login-dark.png" alt="Tela de Entrada e Login Apple Liquid Glass" /><br/>
+      <img src="docs/screenshots/login-dark.png" alt="Tela de Entrada e Login" /><br/>
       <sub><b>Entrada & Primeiro Acesso</b> (showcase integrado direto no sistema)</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshots/dashboard-dark.png" alt="Dashboard — Modo Escuro Liquid Glass" /><br/>
-      <sub><b>Dashboard · Dark Liquid Glass</b> (sidebar agrupada · Azul Apple)</sub>
+      <img src="docs/screenshots/dashboard-dark.png" alt="Dashboard — Modo Escuro" /><br/>
+      <sub><b>Dashboard · Modo Escuro</b> (sidebar agrupada · Azul Cobalto)</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/dashboard-light.png" alt="Dashboard — Modo Claro Liquid Glass" /><br/>
-      <sub><b>Dashboard · Light Liquid Glass</b> (Azul Apple)</sub>
+      <img src="docs/screenshots/dashboard-light.png" alt="Dashboard — Modo Claro" /><br/>
+      <sub><b>Dashboard · Modo Claro</b> (Azul Cobalto · alto contraste)</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/screenshots/files-grid.png" alt="Explorador de Arquivos em Grade" /><br/>
@@ -54,12 +54,12 @@ Leve (~50–60 MB de RAM em repouso), resiliente (auto-recuperação via `runsv`
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/system-themes.png" alt="Sistema e Personalização Liquid Glass" /><br/>
-      <sub><b>Aparência & Temas</b> (Índigo · 8 cores, 4 superfícies, cantos e animações)</sub>
+      <img src="docs/screenshots/system-themes.png" alt="Sistema e Personalização de Temas" /><br/>
+      <sub><b>Aparência & Temas</b> (6 estilos prontos · 10 cores · 6 superfícies · densidade)</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/screenshots/mobile-dashboard.png" alt="Termux Deck — Layout Mobile Bento 2x2 (390px)" width="250" /><br/>
-      <sub><b>Mobile 390px · Bento 2×2</b> (60 FPS sem blur pesado nos cards roláveis)</sub>
+      <sub><b>Mobile 390px · Bento 2×2</b> (60 FPS sem blur pesado e ergonomia touch nativa)</sub>
     </td>
   </tr>
 </table>
@@ -92,7 +92,7 @@ Leve (~50–60 MB de RAM em repouso), resiliente (auto-recuperação via `runsv`
 | **Ferramentas (WASM)** | Servidor estático leve (`serve-webapp.py` com COOP/COEP) para apps client-side como **VERT**, **BentoPDF** e **Squoosh**. |
 | **Terminal** | Shell interativo PTY via WebSocket (`xterm.js`) com barra de teclas rápidas para uso no celular. |
 | **Logs** | Streaming em tempo real via SSE dos logs individuais e rotacionados de cada serviço. |
-| **Sistema** | Versão do painel, hardware/rede, **Aparência Apple-first (Sistema / Claro / Escuro, 8 cores de destaque, 4 superfícies: Liquid Glass / Clássico / OLED Puro / Minimalista, 3 raios de canto e animações Fluidas/Reduzidas)**, **Tour Guiado & Manual**, **Teste de Velocidade da Rede**, **Minha Conta** e **Configurações Avançadas em acordeão** (`advanced_settings`): **Cache & Pré-geração**, **Prévias, Grade & Privacidade** (colunas Celular/PC e modo oculto do Cofre trancado), **Upscaling Automático & Workers PC**, **Servidor FTP (`pyftpdlib`)** e gestão multi-usuário. |
+| **Sistema** | Versão do painel, hardware/rede, **Aparência personalizável (Sistema / Claro / Escuro, 6 estilos prontos de 1 clique, 10 cores de destaque, 6 superfícies: Vidro Translúcido / Fosco Clássico / Meia-Noite / Areia & Papel / OLED Puro / Grafite Sólido, 3 raios de canto, densidade Confortável/Compacta e animações Fluidas/Reduzidas)**, **Tour Guiado & Manual**, **Teste de Velocidade da Rede**, **Minha Conta** e **Configurações Avançadas em acordeão** (`advanced_settings`): **Cache & Pré-geração**, **Prévias, Grade & Privacidade** (colunas Celular/PC e modo oculto do Cofre trancado), **Upscaling Automático & Workers PC**, **Servidor FTP (`pyftpdlib`)** e gestão multi-usuário. |
 
 ---
 

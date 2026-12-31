@@ -50,17 +50,21 @@ import {
 } from '../components/VideoHoverThumb';
 import {
   ACCENT_THEMES,
+  DENSITY_STYLES,
   MOTION_STYLES,
   RADIUS_STYLES,
   SURFACE_STYLES,
+  THEME_PRESETS,
 } from '../lib/theme';
 import type {
   AccentTheme,
+  DensityStyle,
   MotionStyle,
   RadiusStyle,
   ResolvedTheme,
   SurfaceStyle,
   ThemePreference,
+  ThemePreset,
 } from '../lib/theme';
 import type {
   AuthStatus,
@@ -99,8 +103,11 @@ interface Props {
   onSurfaceChange?: (surface: SurfaceStyle) => void;
   radius?: RadiusStyle;
   onRadiusChange?: (radius: RadiusStyle) => void;
+  density?: DensityStyle;
+  onDensityChange?: (density: DensityStyle) => void;
   motion?: MotionStyle;
   onMotionChange?: (motion: MotionStyle) => void;
+  onApplyPreset?: (preset: ThemePreset) => void;
   onResetAppearance?: () => void;
   appVersion?: string;
   onOpenGuide?: (mode: 'tour' | 'manual') => void;
@@ -183,8 +190,11 @@ export function SystemView({
   onSurfaceChange,
   radius = 'apple',
   onRadiusChange,
+  density = 'comfortable',
+  onDensityChange,
   motion = 'fluid',
   onMotionChange,
+  onApplyPreset,
   onResetAppearance,
   appVersion,
   onOpenGuide,
@@ -1182,8 +1192,63 @@ export function SystemView({
             </div>
           )}
 
-          {onAccentChange && (
+          {/* Estilos prontos (1 clique) */}
+          {onApplyPreset && (
             <div className={onThemeChange ? 'pt-4 border-t border-white/[0.06] space-y-2.5' : 'space-y-2.5'}>
+              <div>
+                <h4 className="text-xs font-medium text-zinc-200">Estilos prontos</h4>
+                <p className="text-[11px] text-zinc-500">
+                  Combinações equilibradas de cor, superfície e desempenho em um toque.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {THEME_PRESETS.map((preset) => {
+                  const active =
+                    themePref === preset.theme &&
+                    accent === preset.accent &&
+                    surface === preset.surface &&
+                    radius === preset.radius &&
+                    density === preset.density &&
+                    motion === preset.motion;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => onApplyPreset(preset)}
+                      className={`rounded-xl border p-2.5 text-left transition active:scale-[0.98] ${
+                        active
+                          ? 'border-emerald-500/45 bg-emerald-500/12 text-zinc-100'
+                          : 'border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:bg-white/[0.07]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 min-w-0">
+                          <span className="inline-flex -space-x-1 shrink-0">
+                            <span
+                              className="h-3.5 w-3.5 rounded-full ring-1 ring-white/25"
+                              style={{ backgroundColor: preset.swatches[0] }}
+                            />
+                            <span
+                              className="h-3.5 w-3.5 rounded-full ring-1 ring-white/25"
+                              style={{ backgroundColor: preset.swatches[1] }}
+                            />
+                          </span>
+                          <span className="text-xs font-semibold truncate">{preset.label}</span>
+                        </span>
+                        {active && <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" />}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-zinc-400 leading-snug truncate">
+                        {preset.desc}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {onAccentChange && (
+            <div className="pt-4 border-t border-white/[0.06] space-y-2.5">
               <div>
                 <h4 className="text-xs font-medium text-zinc-200">Cor de destaque (Tema)</h4>
                 <p className="text-[11px] text-zinc-500">
@@ -1211,9 +1276,7 @@ export function SystemView({
                         {active && (
                           <Check
                             className={`h-2.5 w-2.5 ${
-                              item.id === 'apple' || item.id === 'indigo' || item.id === 'violet' || item.id === 'rose'
-                                ? 'text-white'
-                                : 'text-zinc-950'
+                              item.darkCheck ? 'text-zinc-950' : 'text-white'
                             }`}
                             strokeWidth={3}
                           />
@@ -1227,16 +1290,16 @@ export function SystemView({
             </div>
           )}
 
-          {/* Estilo de Superfície (Apple Liquid Glass / Clássico / OLED / Minimalista) */}
+          {/* Estilo de Superfície */}
           {onSurfaceChange && (
             <div className="pt-4 border-t border-white/[0.06] space-y-2.5">
               <div>
                 <h4 className="text-xs font-medium text-zinc-200">Estilo de Superfície</h4>
                 <p className="text-[11px] text-zinc-500">
-                  Alterne entre vidro translúcido estilo Apple, fosco clássico, preto OLED ou sólido ultraleve.
+                  Alterne entre vidro translúcido, fosco clássico, tons de estúdio, preto OLED ou sólido ultraleve.
                 </p>
               </div>
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {SURFACE_STYLES.map((st) => {
                   const active = surface === st.id;
                   return (
@@ -1262,8 +1325,8 @@ export function SystemView({
             </div>
           )}
 
-          {/* Raio dos cantos & Movimento */}
-          {(onRadiusChange || onMotionChange || onResetAppearance) && (
+          {/* Cantos, Densidade & Animações */}
+          {(onRadiusChange || onDensityChange || onMotionChange || onResetAppearance) && (
             <div className="pt-4 border-t border-white/[0.06] flex flex-col sm:flex-row sm:items-end justify-between gap-4">
               <div className="flex flex-wrap gap-4">
                 {onRadiusChange && (
@@ -1282,6 +1345,27 @@ export function SystemView({
                           }`}
                         >
                           {r.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {onDensityChange && (
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-medium text-zinc-200">Densidade</div>
+                    <div className="inline-flex rounded-xl border border-white/[0.08] bg-white/[0.04] p-0.5">
+                      {DENSITY_STYLES.map((d) => (
+                        <button
+                          key={d.id}
+                          type="button"
+                          onClick={() => onDensityChange(d.id)}
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                            density === d.id
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                              : 'text-zinc-400 border border-transparent hover:text-zinc-100'
+                          }`}
+                        >
+                          {d.label}
                         </button>
                       ))}
                     </div>
