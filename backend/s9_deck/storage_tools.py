@@ -751,49 +751,79 @@ def _compute_image_dhash(fp: Path) -> Optional[Tuple[int, Optional[int], Optiona
         return None
 
 
-def _compute_video_dhash(fp: Path, st: os.stat_result, cache_dir: Optional[Path], allow_ffmpeg: bool) -> Optional[int]:
+def _compute_video_dhashes(fp: Path, duration: Optional[float] = None) -> List[int]:
+    """Extrai assinatura dHash multi-quadro em timestamps determinísticos (ignora -vf thumbnail)."""
+    if not shutil.which("ffmpeg"):
+        return []
     try:
         from PIL import Image
 
-        if cache_dir is not None:
-            key = hashlib.sha256(f"thumb2|{fp}|{st.st_mtime_ns}|{st.st_size}|480".encode("utf-8")).hexdigest()[:24]
-            cp = cache_dir / f"{key}.jpg"
-            if cp.is_file() and cp.stat().st_size > 0:
-                with Image.open(cp) as im:
-                    return _dhash_image_64(im)
-        if not allow_ffmpeg or not shutil.which("ffmpeg"):
-            return None
-        res = subprocess.run(
-            [
-                "ffmpeg",
-                "-v",
-                "error",
-                "-ss",
-                "1",
-                "-i",
-                str(fp),
-                "-frames:v",
-                "1",
-                "-vf",
-                "scale=32:32",
-                "-f",
-                "image2pipe",
-                "-vcodec",
-                "png",
-                "-",
-            ],
-            capture_output=True,
-            timeout=2.5,
-            check=False,
-        )
-        if res.returncode == 0 and res.stdout:
-            with Image.open(io.BytesIO(res.stdout)) as im:
-                return _dhash_image_64(im)
+        if duration is not None and duration >= 6.0:
+            timestamps = [round(duration * 0.25, 2), round(duration * 0.50, 2), round(duration * 0.75, 2)]
+        elif duration is not None and duration >= 1.5:
+            timestamps = [round(duration * 0.50, 2)]
+        else:
+            timestamps = [0.5]
+
+        hashes: List[int] = []
+        for ts in timestamps:
+            res = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-ss",
+                    str(ts),
+                    "-i",
+                    str(fp),
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    "scale=32:32",
+                    "-f",
+                    "image2pipe",
+                    "-vcodec",
+                    "png",
+                    "-",
+                ],
+                capture_output=True,
+                timeout=2.5,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout:
+                with Image.open(io.BytesIO(res.stdout)) as im:
+                    hashes.append(_dhash_image_64(im))
+        if not hashes and timestamps != [0.0]:
+            res = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-i",
+                    str(fp),
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    "scale=32:32",
+                    "-f",
+                    "image2pipe",
+                    "-vcodec",
+                    "png",
+                    "-",
+                ],
+                capture_output=True,
+                timeout=2.5,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout:
+                with Image.open(io.BytesIO(res.stdout)) as im:
+                    hashes.append(_dhash_image_64(im))
+        return hashes
     except Exception:
-        pass
-    return None
+        return []
 
 
+_DUP_CACHE_VERSION = 2
 _DUP_CACHE_PUBLIC = (DECK_DIR / "dup_index.json").resolve()
 _DUP_CACHE_VAULT = (VAULT_DIR / ".cache" / "dup_index.json").resolve()
 _DUP_CACHE_MAX_ENTRIES = 12000
@@ -802,7 +832,11 @@ _DUP_CACHE_MAX_ENTRIES = 12000
 def _load_dup_cache(cache_path: Path) -> Dict[str, Dict[str, Any]]:
     try:
         data = load_json(cache_path, {})
-        if isinstance(data, dict) and data.get("version") == 1 and isinstance(data.get("entries"), dict):
+        if (
+            isinstance(data, dict)
+            and data.get("version") == _DUP_CACHE_VERSION
+            and isinstance(data.get("entries"), dict)
+        ):
             return data["entries"]
     except Exception:
         pass
@@ -813,10 +847,9 @@ def _save_dup_cache(cache_path: Path, entries: Dict[str, Dict[str, Any]]) -> Non
     try:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         if len(entries) > _DUP_CACHE_MAX_ENTRIES:
-            # Trim oldest-seen entries deterministically by insertion order
             keep_keys = list(entries.keys())[-_DUP_CACHE_MAX_ENTRIES:]
             entries = {k: entries[k] for k in keep_keys}
-        save_json_atomic(cache_path, {"version": 1, "entries": entries})
+        save_json_atomic(cache_path, {"version": _DUP_CACHE_VERSION, "entries": entries})
         try:
             os.chmod(cache_path, 0o600)
         except OSError:
@@ -841,6 +874,7 @@ def _scan_dup_root(
     max_distance: int = 8,
     recursive: bool = True,
     exclude_dirs: Optional[List[str]] = None,
+    force_refresh: bool = False,
 ) -> Tuple[List[Dict[str, Any]], int, int, List[Dict[str, Any]], int, int, List[str], int, int]:
     if not root_dir.exists() or not root_dir.is_dir():
         return [], 0, 0, [], 0, 0, [], 0, 0
@@ -868,9 +902,26 @@ def _scan_dup_root(
                 return fp.name
         return str(fp)
 
+    refreshed_keys = set()
+
     def _cache_entry(fp: Path, st: os.stat_result) -> Tuple[str, Dict[str, Any], bool]:
         key = _display_path(fp)
         seen_cache_keys.add(key)
+        if force_refresh and key not in refreshed_keys:
+            refreshed_keys.add(key)
+            fresh_forced: Dict[str, Any] = {
+                "s": int(st.st_size),
+                "m": int(st.st_mtime_ns),
+                "ph": None,
+                "fh": None,
+                "dh": None,
+                "dhs": None,
+                "w": None,
+                "h": None,
+                "dur": None,
+            }
+            dup_cache[key] = fresh_forced
+            return key, fresh_forced, False
         cur = dup_cache.get(key)
         if cur and cur.get("s") == int(st.st_size) and cur.get("m") == int(st.st_mtime_ns):
             return key, cur, True
@@ -880,6 +931,7 @@ def _scan_dup_root(
             "ph": None,
             "fh": None,
             "dh": None,
+            "dhs": None,
             "w": None,
             "h": None,
             "dur": None,
@@ -1049,15 +1101,12 @@ def _scan_dup_root(
     visual_scanned = 0
 
     if include_visual and all_visual_candidates:
-        from .file_manager import THUMB_CACHE_DIR
-
-        cache_dir = (VAULT_DIR / ".cache" / "thumbs") if is_vault else THUMB_CACHE_DIR
-        img_entries: List[Tuple[Path, os.stat_result, int, Optional[int], Optional[int]]] = []
-        vid_entries: List[Tuple[Path, os.stat_result, int]] = []
+        img_entries: List[Tuple[Path, os.stat_result, List[int], Optional[int], Optional[int]]] = []
+        vid_entries: List[Tuple[Path, os.stat_result, List[int]]] = []
         seen_exact_rep = set()
         img_limit = 600
         vid_limit = 150
-        ffmpeg_budget = 60
+        ffmpeg_budget = 150
         for fp, st in all_visual_candidates:
             eg = exact_group_map.get(fp)
             if eg is not None:
@@ -1071,7 +1120,7 @@ def _scan_dup_root(
                 if isinstance(dh_hex, str) and dh_hex:
                     try:
                         dh_val = int(dh_hex, 16)
-                        img_entries.append((fp, st, dh_val, centry.get("w"), centry.get("h")))
+                        img_entries.append((fp, st, [dh_val], centry.get("w"), centry.get("h")))
                         visual_scanned += 1
                         cache_hits += 1
                         continue
@@ -1085,32 +1134,45 @@ def _scan_dup_root(
                     centry["h"] = h
                     cache_computed += 1
                     cache_dirty = True
-                    img_entries.append((fp, st, dh, w, h))
+                    img_entries.append((fp, st, [dh], w, h))
                     visual_scanned += 1
             elif suf in _VIDEO_EXTS and len(vid_entries) < vid_limit:
-                dh_hex = centry.get("dh")
-                if isinstance(dh_hex, str) and dh_hex:
+                dhs_hex = centry.get("dhs")
+                if isinstance(dhs_hex, list) and dhs_hex:
                     try:
-                        dh_val = int(dh_hex, 16)
-                        vid_entries.append((fp, st, dh_val))
-                        visual_scanned += 1
-                        cache_hits += 1
-                        continue
+                        dhs_vals = [int(h_s, 16) for h_s in dhs_hex if isinstance(h_s, str)]
+                        if dhs_vals:
+                            vid_entries.append((fp, st, dhs_vals))
+                            visual_scanned += 1
+                            cache_hits += 1
+                            continue
                     except ValueError:
                         pass
-                allow_ff = ffmpeg_budget > 0
-                dh = _compute_video_dhash(fp, st, cache_dir=cache_dir, allow_ffmpeg=allow_ff)
-                if allow_ff and dh is not None:
-                    ffmpeg_budget -= 1
-                if dh is not None:
-                    centry["dh"] = f"{dh:016x}"
+                if ffmpeg_budget <= 0:
+                    continue
+                dur_val = centry.get("dur")
+                if dur_val is None:
+                    q_info = _quick_media_info(fp, st)
+                    dur_val = q_info.get("duration")
+                    if q_info.get("width") is not None:
+                        centry["w"] = q_info["width"]
+                        centry["h"] = q_info["height"]
+                        cache_dirty = True
+                    if dur_val is not None:
+                        centry["dur"] = dur_val
+                        cache_dirty = True
+                    media_info_cache[fp] = q_info
+                dhs = _compute_video_dhashes(fp, duration=dur_val)
+                ffmpeg_budget -= 1
+                if dhs:
+                    centry["dhs"] = [f"{h_v:016x}" for h_v in dhs]
                     cache_computed += 1
                     cache_dirty = True
-                    vid_entries.append((fp, st, dh))
+                    vid_entries.append((fp, st, dhs))
                     visual_scanned += 1
 
         def _cluster_by_dhash(
-            entries: List[Tuple[Path, os.stat_result, int, Optional[int], Optional[int]]],
+            entries: List[Tuple[Path, os.stat_result, List[int], Optional[int], Optional[int]]],
             kind_label: str,
         ) -> None:
             nonlocal visual_wasted, cache_dirty
@@ -1127,11 +1189,21 @@ def _scan_dup_root(
                 return x
 
             for i in range(n):
-                hi = entries[i][2]
+                hi_list = entries[i][2]
                 for j in range(i + 1, n):
-                    d = _hamming64(hi, entries[j][2])
-                    if d <= max_distance:
-                        min_dist_seen[(i, j)] = d
+                    hj_list = entries[j][2]
+                    if kind_label == "videos":
+                        pair_dists = [_hamming64(a, b) for a in hi_list for b in hj_list]
+                        if not pair_dists:
+                            continue
+                        best_d = min(pair_dists)
+                        close_hits = sum(1 for d in pair_dists if d <= 9)
+                        matched = best_d <= 6 or close_hits >= 2
+                    else:
+                        best_d = _hamming64(hi_list[0], hj_list[0])
+                        matched = best_d <= max_distance
+                    if matched:
+                        min_dist_seen[(i, j)] = best_d
                         ri, rj = _find(i), _find(j)
                         if ri != rj:
                             parent[ri] = rj
@@ -1149,8 +1221,8 @@ def _scan_dup_root(
                     for b in idxs[ii + 1 :]
                     if (a, b) in min_dist_seen
                 ]
-                avg_dist = (sum(dists) / len(dists)) if dists else 0.0
-                sim_pct = max(0, min(99, round((1.0 - avg_dist / 64.0) * 100)))
+                score_d = (min(dists) if kind_label == "videos" else (sum(dists) / len(dists))) if dists else 0.0
+                sim_pct = max(0, min(99, round((1.0 - score_d / 64.0) * 100)))
 
                 detailed: List[Tuple[Path, os.stat_result, Optional[int], Optional[int], Optional[float]]] = []
                 for idx in idxs:
@@ -1268,6 +1340,7 @@ def find_duplicates(
     vault_only: bool = False,
     recursive: bool = True,
     exclude_dirs: Optional[List[str]] = None,
+    force_refresh: bool = False,
     min_size_bytes: int = 1024,
     max_groups: int = 100,
 ) -> Dict[str, Any]:
@@ -1300,6 +1373,7 @@ def find_duplicates(
             include_visual=include_visual,
             recursive=recursive,
             exclude_dirs=exclude_dirs,
+            force_refresh=force_refresh,
         )
 
     v_groups: List[Dict[str, Any]] = []
@@ -1330,6 +1404,7 @@ def find_duplicates(
             include_visual=include_visual,
             recursive=recursive,
             exclude_dirs=exclude_dirs if vault_only else None,
+            force_refresh=force_refresh,
         )
 
     return {

@@ -834,6 +834,7 @@ def files_duplicates(
     vault_only: bool = Query(default=False),
     recursive: bool = Query(default=True),
     exclude_dir: Optional[List[str]] = Query(default=None),
+    force_refresh: bool = Query(default=False),
     user: Dict[str, Any] = Depends(require_auth),
 ) -> Dict[str, Any]:
     if vault_only:
@@ -847,6 +848,7 @@ def files_duplicates(
             vault_only=True,
             recursive=recursive,
             exclude_dirs=exclude_dir,
+            force_refresh=force_refresh,
         )
     if not has_permission(user, "files"):
         raise HTTPException(status_code=403, detail="Você não tem permissão para acessar Arquivos.")
@@ -866,6 +868,7 @@ def files_duplicates(
         vault_only=False,
         recursive=recursive,
         exclude_dirs=exclude_dir,
+        force_refresh=force_refresh,
     )
 
 

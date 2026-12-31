@@ -123,7 +123,8 @@ export function StorageManagerModal({
       useFolder: boolean,
       visual = includeVisual,
       rec = recursive,
-      excl: Set<string> = excludedDirs
+      excl: Set<string> = excludedDirs,
+      forceRefresh = false
     ) => {
       setDupsLoading(true);
       setErr('');
@@ -135,6 +136,7 @@ export function StorageManagerModal({
             vaultOnly,
             recursive: rec,
             excludeDirs: rec ? Array.from(excl) : [],
+            forceRefresh,
           }
         );
         setDups(res);
@@ -433,16 +435,26 @@ export function StorageManagerModal({
         className="glass-card w-full max-w-3xl max-h-[92dvh] rounded-b-none sm:rounded-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-5 border-b border-white/[0.08]">
-          <div className="flex items-center gap-2">
-            <HardDrive className="h-4 w-4 text-emerald-400 shrink-0" />
-            <h3 className="text-sm font-semibold text-zinc-100">
-              {vaultOnly ? 'Duplicados do Cofre' : 'Espaço & Arquivos Duplicados'}
-            </h3>
+        <div className="shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 sm:px-5 border-b border-white/[0.08]">
+          <div className="flex items-center justify-between gap-2 w-full sm:w-auto sm:flex-1 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <HardDrive className="h-4 w-4 text-emerald-400 shrink-0" />
+              <h3 className="text-sm font-semibold text-zinc-100 truncate">
+                {vaultOnly ? 'Duplicados do Cofre' : 'Espaço & Arquivos Duplicados'}
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="sm:hidden rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100 shrink-0"
+              aria-label="Fechar"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center justify-end gap-1.5 w-full sm:w-auto">
             {!vaultOnly && (
-            <div className="inline-flex rounded-xl border border-white/[0.08] bg-white/[0.04] p-0.5 text-xs">
+            <div className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto rounded-xl border border-white/[0.08] bg-white/[0.04] p-0.5 text-xs">
               <button
                 type="button"
                 onClick={() => setTab('storage')}
@@ -470,7 +482,8 @@ export function StorageManagerModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+              className="hidden sm:inline-flex rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100 shrink-0"
+              aria-label="Fechar"
             >
               <X className="h-4 w-4" />
             </button>
@@ -511,9 +524,14 @@ export function StorageManagerModal({
             onClick={() => {
               const useFolder = scope === 'folder' && Boolean(currentPath);
               if (tab === 'storage') loadStorage(useFolder);
-              else loadDuplicates(useFolder);
+              else loadDuplicates(useFolder, includeVisual, recursive, excludedDirs, true);
             }}
             className="btn-secondary py-1 px-2.5 text-[11px]"
+            title={
+              tab === 'duplicates'
+                ? 'Atualizar e recalcular ignorando o cache do servidor'
+                : 'Recalcular uso de armazenamento'
+            }
           >
             <RefreshCw className={`h-3 w-3 ${storageLoading || dupsLoading ? 'animate-spin' : ''}`} />
             Atualizar
@@ -710,7 +728,13 @@ export function StorageManagerModal({
                   >
                     <Sparkles className="h-3.5 w-3.5" />
                     <span>Comparação visual (dHash)</span>
-                    <span className="rounded-full bg-black/25 px-1.5 py-0.5 text-[9px] font-mono">
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[9px] font-mono font-semibold ${
+                        includeVisual
+                          ? 'bg-violet-500/20 text-violet-300 border border-violet-500/35'
+                          : 'bg-white/[0.08] text-zinc-400'
+                      }`}
+                    >
                       {includeVisual ? 'ON' : 'OFF'}
                     </span>
                   </button>
@@ -726,7 +750,13 @@ export function StorageManagerModal({
                   >
                     <Folder className="h-3.5 w-3.5" />
                     <span>Incluir subpastas</span>
-                    <span className="rounded-full bg-black/25 px-1.5 py-0.5 text-[9px] font-mono">
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[9px] font-mono font-semibold ${
+                        recursive
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                          : 'bg-white/[0.08] text-zinc-400'
+                      }`}
+                    >
                       {recursive ? 'ON' : 'OFF'}
                     </span>
                   </button>
@@ -818,7 +848,9 @@ export function StorageManagerModal({
                   (dups.visual_groups?.length || 0) === 0 &&
                   (dups.vault_visual_groups?.length || 0) === 0 ? (
                     <div className="py-10 text-center text-xs text-zinc-400">
-                      {includeVisual
+                      {dups.scanned_files === 0 && !recursive
+                        ? "Nenhum arquivo solto diretamente na raiz deste escopo (subpastas desativadas). Ative 'Incluir subpastas' ou clique em 'Pasta atual'."
+                        : includeVisual
                         ? 'Nenhum duplicado exato ou visualmente parecido encontrado neste escopo.'
                         : 'Nenhum arquivo duplicado exato encontrado neste escopo.'}
                     </div>

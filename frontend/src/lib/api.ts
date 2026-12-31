@@ -327,6 +327,7 @@ export const api = {
       vaultOnly?: boolean;
       recursive?: boolean;
       excludeDirs?: string[];
+      forceRefresh?: boolean;
     }
   ) => {
     const params = new URLSearchParams();
@@ -334,6 +335,7 @@ export const api = {
     if (opts?.includeVisual) params.set('include_visual', 'true');
     if (opts?.vaultOnly) params.set('vault_only', 'true');
     if (opts?.recursive === false) params.set('recursive', 'false');
+    if (opts?.forceRefresh) params.set('force_refresh', 'true');
     if (opts?.excludeDirs && opts.excludeDirs.length > 0) {
       for (const d of opts.excludeDirs) params.append('exclude_dir', d);
     }
