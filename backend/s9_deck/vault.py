@@ -519,7 +519,7 @@ def open_move(source_rel: str, dest_rel: str) -> Dict[str, Any]:
     final_dst = dst / src.name if dst.is_dir() else dst
     if final_dst == src:
         return {"ok": True, "path": _to_rel(final_dst)}
-    if final_dst.exists():
+    if final_dst.exists() or final_dst.is_symlink():
         raise HTTPException(status_code=409, detail="Já existe um item com esse nome.")
     shutil.move(str(src), str(final_dst))
     return {"ok": True, "path": _to_rel(final_dst)}

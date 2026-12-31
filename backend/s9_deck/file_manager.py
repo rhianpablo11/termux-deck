@@ -2173,7 +2173,7 @@ def move_entry(
         raise HTTPException(status_code=403, detail="Acesso restrito à sua pasta autorizada.")
     if final_dst == src:
         return {"ok": True, "path": str(final_dst)}
-    if final_dst.exists():
+    if final_dst.exists() or final_dst.is_symlink():
         raise HTTPException(status_code=409, detail="Já existe um item com o nome de destino.")
     if not final_dst.parent.is_dir():
         raise HTTPException(status_code=404, detail="Pasta de destino não existe.")

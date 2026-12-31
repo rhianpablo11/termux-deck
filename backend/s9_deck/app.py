@@ -832,6 +832,7 @@ def files_duplicates(
     path: Optional[str] = Query(default=None),
     include_visual: bool = Query(default=False),
     vault_only: bool = Query(default=False),
+    vault_subpath: Optional[str] = Query(default=None),
     recursive: bool = Query(default=True),
     exclude_dir: Optional[List[str]] = Query(default=None),
     force_refresh: bool = Query(default=False),
@@ -841,11 +842,19 @@ def files_duplicates(
         if not has_permission(user, "vault"):
             raise HTTPException(status_code=403, detail="Você não tem permissão para acessar o Cofre.")
         vault.require_unlocked_key(user["username"], _vault_sid(request))
+        v_root = (
+            vault._resolve_open_path(vault_subpath)
+            if (vault_subpath and vault_subpath.strip())
+            else vault.VAULT_OPEN_DIR
+        )
+        if not v_root.exists() or not v_root.is_dir():
+            raise HTTPException(status_code=404, detail="Pasta do Cofre não encontrada.")
         return storage_tools.find_duplicates(
             Path.home().resolve(),
             vault_unlocked=True,
             include_visual=include_visual,
             vault_only=True,
+            vault_scan_root=v_root,
             recursive=recursive,
             exclude_dirs=exclude_dir,
             force_refresh=force_refresh,

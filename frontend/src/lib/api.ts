@@ -325,6 +325,7 @@ export const api = {
     opts?: {
       includeVisual?: boolean;
       vaultOnly?: boolean;
+      vaultSubpath?: string;
       recursive?: boolean;
       excludeDirs?: string[];
       forceRefresh?: boolean;
@@ -334,6 +335,7 @@ export const api = {
     if (path) params.set('path', path);
     if (opts?.includeVisual) params.set('include_visual', 'true');
     if (opts?.vaultOnly) params.set('vault_only', 'true');
+    if (opts?.vaultSubpath) params.set('vault_subpath', opts.vaultSubpath);
     if (opts?.recursive === false) params.set('recursive', 'false');
     if (opts?.forceRefresh) params.set('force_refresh', 'true');
     if (opts?.excludeDirs && opts.excludeDirs.length > 0) {

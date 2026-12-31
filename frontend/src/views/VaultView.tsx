@@ -3073,6 +3073,8 @@ export function VaultView({
       <StorageManagerModal
         open={Boolean(storageOpen && status?.unlocked)}
         vaultOnly={!canFiles}
+        inVaultContext={true}
+        vaultCurrentPath={openPath}
         onClose={() => setStorageOpen(false)}
         onNavigateVaultFolder={(rel) => {
           setStorageOpen(false);

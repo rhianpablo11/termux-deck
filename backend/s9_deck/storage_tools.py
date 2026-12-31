@@ -647,13 +647,16 @@ def _keep_sort_key(item: Tuple[Path, os.stat_result]) -> Tuple[int, int, int, st
 
 
 def _quick_media_info(fp: Path, st: Optional[os.stat_result] = None) -> Dict[str, Any]:
-    """Obtém extensão, tipo, resolução e duração sem decodificar o arquivo inteiro."""
+    """Obtém extensão, tipo, resolução, duração, FPS, bitrate e codec sem decodificar o arquivo inteiro."""
     ext = fp.suffix.lower().lstrip(".")
     is_img = fp.suffix.lower() in _IMAGE_EXTS
     is_vid = fp.suffix.lower() in _VIDEO_EXTS
     width: Optional[int] = None
     height: Optional[int] = None
     duration: Optional[float] = None
+    fps: Optional[float] = None
+    bitrate_kbps: Optional[int] = None
+    codec: Optional[str] = None
     if is_img:
         try:
             from PIL import Image
@@ -679,7 +682,7 @@ def _quick_media_info(fp: Path, st: Optional[os.stat_result] = None) -> Dict[str
                     "-select_streams",
                     "v:0",
                     "-show_entries",
-                    "stream=width,height:format=duration",
+                    "stream=width,height,avg_frame_rate,r_frame_rate,codec_name,bit_rate:format=duration,bit_rate",
                     "-of",
                     "json",
                     str(fp),
@@ -692,13 +695,38 @@ def _quick_media_info(fp: Path, st: Optional[os.stat_result] = None) -> Dict[str
             if res.returncode == 0 and res.stdout.strip():
                 obj = json.loads(res.stdout)
                 streams = obj.get("streams") or []
-                if streams:
-                    width = int(streams[0].get("width") or 0) or None
-                    height = int(streams[0].get("height") or 0) or None
                 fmt = obj.get("format") or {}
+                s_br_raw = None
+                if streams:
+                    s0 = streams[0]
+                    width = int(s0.get("width") or 0) or None
+                    height = int(s0.get("height") or 0) or None
+                    raw_fps = _parse_fps(str(s0.get("avg_frame_rate") or ""))
+                    if raw_fps <= 0 or raw_fps > 240:
+                        raw_fps = _parse_fps(str(s0.get("r_frame_rate") or ""))
+                    if 0 < raw_fps <= 240:
+                        fps = round(raw_fps, 2)
+                    codec = str(s0.get("codec_name") or "").upper() or None
+                    s_br_raw = s0.get("bit_rate")
                 d_raw = fmt.get("duration")
                 if d_raw is not None:
                     duration = round(float(d_raw), 1)
+                br_raw = s_br_raw if s_br_raw not in (None, "", "N/A") else fmt.get("bit_rate")
+                if br_raw not in (None, "", "N/A"):
+                    try:
+                        val_br = int(round(float(br_raw) / 1000.0))
+                        if val_br > 0:
+                            bitrate_kbps = val_br
+                    except (TypeError, ValueError):
+                        pass
+                if bitrate_kbps is None and duration and duration > 0:
+                    try:
+                        fsize = int(st.st_size) if st is not None else int(fp.stat().st_size)
+                        est_br = int(round((fsize * 8.0) / duration / 1000.0))
+                        if est_br > 0:
+                            bitrate_kbps = est_br
+                    except OSError:
+                        pass
         except Exception:
             pass
     return {
@@ -708,6 +736,9 @@ def _quick_media_info(fp: Path, st: Optional[os.stat_result] = None) -> Dict[str
         "width": width,
         "height": height,
         "duration": duration,
+        "fps": fps,
+        "bitrate_kbps": bitrate_kbps,
+        "codec": codec,
     }
 
 
@@ -858,11 +889,71 @@ def _save_dup_cache(cache_path: Path, entries: Dict[str, Dict[str, Any]]) -> Non
         pass
 
 
-def _visual_keep_sort_key(item: Tuple[Path, os.stat_result, Optional[int], Optional[int], Optional[float]]):
-    fp, st, w, h, _dur = item
+def _res_tag(w: Optional[int], h: Optional[int]) -> str:
+    if not w or not h:
+        return ""
+    long_side, short_side = max(w, h), min(w, h)
+    if long_side >= 3840 or short_side >= 2160:
+        return "4K"
+    if long_side >= 2560 or short_side >= 1440:
+        return "1440p"
+    if long_side >= 1920 or short_side >= 1080:
+        return "1080p"
+    if long_side >= 1280 or short_side >= 720:
+        return "720p"
+    return f"{w}×{h}"
+
+
+def _quality_reason(
+    best: Tuple[Path, os.stat_result, Optional[int], Optional[int], Optional[float], Optional[float], Optional[int], Optional[str]],
+    others: List[Tuple[Path, os.stat_result, Optional[int], Optional[int], Optional[float], Optional[float], Optional[int], Optional[str]]],
+    is_video: bool,
+) -> str:
+    if not others:
+        return "Melhor qualidade"
+    _bfp, bst, bw, bh, _bdur, bfps, bbr, _bvc = best
+    best_px = (bw or 0) * (bh or 0)
+    max_other_px = max(((o[2] or 0) * (o[3] or 0)) for o in others)
+    best_fps = float(bfps or 0.0)
+    max_other_fps = max(float(o[5] or 0.0) for o in others)
+    best_br = int(bbr or 0)
+    max_other_br = max(int(o[6] or 0) for o in others)
+    best_sz = int(bst.st_size)
+    max_other_sz = max(int(o[1].st_size) for o in others)
+
+    if best_px > max_other_px:
+        tag = _res_tag(bw, bh)
+        msg = f"Maior resolução ({tag})" if tag else "Maior resolução"
+        if is_video and best_fps >= max_other_fps + 5:
+            msg += f" · {round(best_fps)} fps"
+        return msg
+    if is_video and best_fps >= max_other_fps + 5:
+        if max_other_fps > 0:
+            return f"Maior FPS ({round(best_fps)} vs {round(max_other_fps)} fps)"
+        return f"Maior FPS ({round(best_fps)} fps)"
+    if is_video and best_br > max_other_br * 1.12 and best_br > 0:
+        br_lbl = f"{best_br / 1000:.1f} Mbps" if best_br >= 1000 else f"{best_br} kbps"
+        return f"Maior bitrate ({br_lbl})"
+    if best_sz > max_other_sz:
+        return "Menor compressão / maior tamanho"
+    return "Melhor qualidade"
+
+
+def _visual_keep_sort_key(
+    item: Tuple[Path, os.stat_result, Optional[int], Optional[int], Optional[float], Optional[float], Optional[int], Optional[str]]
+):
+    fp, st, w, h, _dur, fps, bitrate_kbps, _codec = item
     pixels = (w or 0) * (h or 0)
     is_copy = 1 if _COPY_HINT_RE.search(fp.stem) else 0
-    return (-pixels, -int(st.st_size), is_copy, len(fp.name), int(st.st_mtime))
+    return (
+        -pixels,
+        -round(fps or 0),
+        -(bitrate_kbps or 0),
+        -int(st.st_size),
+        is_copy,
+        len(fp.name),
+        int(st.st_mtime),
+    )
 
 
 def _scan_dup_root(
@@ -1046,7 +1137,11 @@ def _scan_dup_root(
         ext_rep = rep_fp.suffix.lower().lstrip(".")
         is_img_rep = rep_fp.suffix.lower() in _IMAGE_EXTS
         is_vid_rep = rep_fp.suffix.lower() in _VIDEO_EXTS
-        if (is_img_rep and rep_ce.get("w") is not None) or (is_vid_rep and rep_ce.get("dur") is not None) or (not is_img_rep and not is_vid_rep):
+        if (
+            (is_img_rep and rep_ce.get("w") is not None)
+            or (is_vid_rep and rep_ce.get("dur") is not None and rep_ce.get("fps") is not None)
+            or (not is_img_rep and not is_vid_rep)
+        ):
             rep_info = {
                 "ext": ext_rep,
                 "is_image": is_img_rep,
@@ -1054,6 +1149,9 @@ def _scan_dup_root(
                 "width": rep_ce.get("w"),
                 "height": rep_ce.get("h"),
                 "duration": rep_ce.get("dur"),
+                "fps": rep_ce.get("fps"),
+                "bitrate_kbps": rep_ce.get("br"),
+                "codec": rep_ce.get("vc"),
             }
         else:
             rep_info = _quick_media_info(rep_fp, rep_st)
@@ -1063,6 +1161,13 @@ def _scan_dup_root(
                 cache_dirty = True
             if rep_info.get("duration") is not None:
                 rep_ce["dur"] = rep_info["duration"]
+                cache_dirty = True
+            if is_vid_rep:
+                rep_ce["fps"] = rep_info.get("fps") if rep_info.get("fps") is not None else 0.0
+                if rep_info.get("bitrate_kbps") is not None:
+                    rep_ce["br"] = rep_info["bitrate_kbps"]
+                if rep_info.get("codec") is not None:
+                    rep_ce["vc"] = rep_info["codec"]
                 cache_dirty = True
         for idx, (fp, st) in enumerate(items):
             exact_group_map[fp] = sha[:16]
@@ -1224,14 +1329,16 @@ def _scan_dup_root(
                 score_d = (min(dists) if kind_label == "videos" else (sum(dists) / len(dists))) if dists else 0.0
                 sim_pct = max(0, min(99, round((1.0 - score_d / 64.0) * 100)))
 
-                detailed: List[Tuple[Path, os.stat_result, Optional[int], Optional[int], Optional[float]]] = []
+                detailed: List[Tuple[Path, os.stat_result, Optional[int], Optional[int], Optional[float], Optional[float], Optional[int], Optional[str]]] = []
                 for idx in idxs:
                     fp, st, _dh, w, h = entries[idx]
                     info = media_info_cache.get(fp)
-                    if info is None:
+                    if kind_label == "videos":
                         _ck, ce, _wh = _cache_entry(fp, st)
-                        if kind_label == "videos":
-                            if ce.get("dur") is not None:
+                        needs_probe = info is None or info.get("fps") is None
+                        if needs_probe:
+                            if ce.get("dur") is not None and ce.get("fps") is not None:
+                                fps_cached = ce.get("fps")
                                 info = {
                                     "ext": fp.suffix.lower().lstrip("."),
                                     "is_image": False,
@@ -1239,6 +1346,9 @@ def _scan_dup_root(
                                     "width": ce.get("w"),
                                     "height": ce.get("h"),
                                     "duration": ce.get("dur"),
+                                    "fps": fps_cached if (fps_cached and fps_cached > 0) else None,
+                                    "bitrate_kbps": ce.get("br"),
+                                    "codec": ce.get("vc"),
                                 }
                             else:
                                 info = _quick_media_info(fp, st)
@@ -1249,23 +1359,49 @@ def _scan_dup_root(
                                 if info.get("duration") is not None:
                                     ce["dur"] = info["duration"]
                                     cache_dirty = True
-                        else:
-                            info = {
-                                "ext": fp.suffix.lower().lstrip("."),
-                                "is_image": True,
-                                "is_video": False,
-                                "width": w if w is not None else ce.get("w"),
-                                "height": h if h is not None else ce.get("h"),
-                                "duration": None,
-                            }
+                                ce["fps"] = info.get("fps") if info.get("fps") is not None else 0.0
+                                if info.get("bitrate_kbps") is not None:
+                                    ce["br"] = info["bitrate_kbps"]
+                                if info.get("codec") is not None:
+                                    ce["vc"] = info["codec"]
+                                cache_dirty = True
+                            media_info_cache[fp] = info
+                    elif info is None:
+                        _ck, ce, _wh = _cache_entry(fp, st)
+                        info = {
+                            "ext": fp.suffix.lower().lstrip("."),
+                            "is_image": True,
+                            "is_video": False,
+                            "width": w if w is not None else ce.get("w"),
+                            "height": h if h is not None else ce.get("h"),
+                            "duration": None,
+                            "fps": None,
+                            "bitrate_kbps": None,
+                            "codec": None,
+                        }
                         media_info_cache[fp] = info
-                    detailed.append((fp, st, info.get("width"), info.get("height"), info.get("duration")))
+                    fps_out = info.get("fps")
+                    if isinstance(fps_out, (int, float)) and fps_out <= 0:
+                        fps_out = None
+                    detailed.append(
+                        (
+                            fp,
+                            st,
+                            info.get("width"),
+                            info.get("height"),
+                            info.get("duration"),
+                            fps_out,
+                            info.get("bitrate_kbps"),
+                            info.get("codec"),
+                        )
+                    )
 
                 detailed.sort(key=_visual_keep_sort_key)
+                best_reason = _quality_reason(detailed[0], detailed[1:], kind_label == "videos")
                 wasted = sum(int(item[1].st_size) for item in detailed[1:])
                 visual_wasted += wasted
                 files_out = []
-                for pos, (fp, st, w, h, dur) in enumerate(detailed):
+                for pos, (fp, st, w, h, dur, fps_v, br_v, vc_v) in enumerate(detailed):
                     disp_path = _display_path(fp)
                     files_out.append(
                         {
@@ -1275,12 +1411,16 @@ def _scan_dup_root(
                             "size": int(st.st_size),
                             "modified": int(st.st_mtime),
                             "suggested_keep": pos == 0,
+                            "quality_reason": best_reason if pos == 0 else None,
                             "ext": fp.suffix.lower().lstrip("."),
                             "is_image": kind_label == "images",
                             "is_video": kind_label == "videos",
                             "width": w,
                             "height": h,
                             "duration": dur,
+                            "fps": fps_v,
+                            "bitrate_kbps": br_v,
+                            "codec": vc_v,
                         }
                     )
                 gid = hashlib.sha256("|".join(sorted(f["path"] for f in files_out)).encode("utf-8")).hexdigest()[:14]
@@ -1304,14 +1444,28 @@ def _scan_dup_root(
 
     # Prune deleted paths under root_dir on full recursive scans
     if recursive and not exclude_set:
-        root_prefix = "" if is_vault else (str(root_dir).rstrip(os.sep) + os.sep)
-        stale_keys = [
-            k
-            for k in list(dup_cache.keys())
-            if k not in seen_cache_keys
-            and (is_vault or k.startswith(root_prefix))
-            and not (VAULT_OPEN_DIR / k if is_vault else Path(k)).exists()
-        ]
+        if is_vault:
+            try:
+                v_rel = str(root_dir.relative_to(VAULT_OPEN_DIR)).replace("\\", "/")
+            except ValueError:
+                v_rel = ""
+            vault_rel_prefix = "" if (not v_rel or v_rel == ".") else (v_rel.rstrip("/") + "/")
+            stale_keys = [
+                k
+                for k in list(dup_cache.keys())
+                if k not in seen_cache_keys
+                and (not vault_rel_prefix or k.startswith(vault_rel_prefix))
+                and not (VAULT_OPEN_DIR / k).exists()
+            ]
+        else:
+            root_prefix = str(root_dir).rstrip(os.sep) + os.sep
+            stale_keys = [
+                k
+                for k in list(dup_cache.keys())
+                if k not in seen_cache_keys
+                and k.startswith(root_prefix)
+                and not Path(k).exists()
+            ]
         if stale_keys:
             for sk in stale_keys:
                 dup_cache.pop(sk, None)
@@ -1338,6 +1492,7 @@ def find_duplicates(
     vault_unlocked: bool = False,
     include_visual: bool = False,
     vault_only: bool = False,
+    vault_scan_root: Optional[Path] = None,
     recursive: bool = True,
     exclude_dirs: Optional[List[str]] = None,
     force_refresh: bool = False,
@@ -1385,6 +1540,7 @@ def find_duplicates(
     v_subfolders: List[str] = []
     vc_hits = 0
     vc_comp = 0
+    v_root = (vault_scan_root or VAULT_OPEN_DIR).resolve()
     if vault_unlocked:
         (
             v_groups,
@@ -1397,7 +1553,7 @@ def find_duplicates(
             vc_hits,
             vc_comp,
         ) = _scan_dup_root(
-            VAULT_OPEN_DIR,
+            v_root,
             is_vault=True,
             min_size=min_size_bytes,
             max_groups=max_groups,
@@ -1407,8 +1563,17 @@ def find_duplicates(
             force_refresh=force_refresh,
         )
 
+    if vault_only:
+        try:
+            v_rel = str(v_root.relative_to(VAULT_OPEN_DIR)).replace("\\", "/")
+        except ValueError:
+            v_rel = ""
+        disp_root = "cofre://isolado" if (not v_rel or v_rel == ".") else f"cofre://isolado/{v_rel}"
+    else:
+        disp_root = str(scan_root.resolve())
+
     return {
-        "scan_root": "cofre://isolado" if vault_only else str(scan_root.resolve()),
+        "scan_root": disp_root,
         "scanned_files": v_scanned if vault_only else scanned,
         "group_count": len(groups),
         "wasted_bytes": wasted,

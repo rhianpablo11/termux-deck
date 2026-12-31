@@ -856,12 +856,16 @@ export interface DuplicateItem {
   size: number;
   modified: number;
   suggested_keep: boolean;
+  quality_reason?: string | null;
   ext?: string;
   is_image?: boolean;
   is_video?: boolean;
   width?: number | null;
   height?: number | null;
   duration?: number | null;
+  fps?: number | null;
+  bitrate_kbps?: number | null;
+  codec?: string | null;
 }
 
 export interface DuplicateGroup {

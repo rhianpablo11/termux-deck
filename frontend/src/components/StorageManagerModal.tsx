@@ -36,6 +36,8 @@ interface Props {
   currentPath?: string;
   initialTab?: 'storage' | 'duplicates';
   vaultOnly?: boolean;
+  inVaultContext?: boolean;
+  vaultCurrentPath?: string;
   onClose: () => void;
   onNavigateFolder?: (path: string) => void;
   onNavigateVaultFolder?: (relDir: string) => void;
@@ -59,6 +61,8 @@ export function StorageManagerModal({
   currentPath = '',
   initialTab = 'storage',
   vaultOnly = false,
+  inVaultContext = false,
+  vaultCurrentPath = '',
   onClose,
   onNavigateFolder,
   onNavigateVaultFolder,
@@ -66,8 +70,9 @@ export function StorageManagerModal({
   onNotify,
   onError,
 }: Props) {
+  const isVaultUi = vaultOnly || inVaultContext;
   const [tab, setTab] = useState<'storage' | 'duplicates'>(initialTab);
-  const [scope, setScope] = useState<'all' | 'folder'>('all');
+  const [scope, setScope] = useState<'all' | 'folder' | 'vault' | 'vault_folder'>('all');
   const [includeVisual, setIncludeVisual] = useState(false);
   const [recursive, setRecursive] = useState(true);
   const [excludedDirs, setExcludedDirs] = useState<Set<string>>(new Set());
@@ -90,16 +95,20 @@ export function StorageManagerModal({
 
   useEffect(() => {
     if (!open) return;
-    setTab(vaultOnly ? 'duplicates' : initialTab);
+    setTab(vaultOnly || inVaultContext ? 'duplicates' : initialTab);
     setCompareState(null);
     setErr('');
     setExcludedDirs(new Set());
-    setScope(initialTab === 'duplicates' && currentPath && !vaultOnly ? 'folder' : 'all');
-  }, [open, initialTab, currentPath, vaultOnly]);
+    if (vaultOnly || inVaultContext) {
+      setScope(vaultCurrentPath ? 'vault_folder' : 'vault');
+    } else {
+      setScope(initialTab === 'duplicates' && currentPath ? 'folder' : 'all');
+    }
+  }, [open, initialTab, currentPath, vaultOnly, inVaultContext, vaultCurrentPath]);
 
   useEffect(() => {
     setExcludedDirs(new Set());
-  }, [scope, currentPath]);
+  }, [scope, currentPath, vaultCurrentPath]);
 
   const loadStorage = useCallback(async (useFolder: boolean) => {
     setStorageLoading(true);
@@ -120,7 +129,7 @@ export function StorageManagerModal({
 
   const loadDuplicates = useCallback(
     async (
-      useFolder: boolean,
+      activeScope: 'all' | 'folder' | 'vault' | 'vault_folder',
       visual = includeVisual,
       rec = recursive,
       excl: Set<string> = excludedDirs,
@@ -129,11 +138,16 @@ export function StorageManagerModal({
       setDupsLoading(true);
       setErr('');
       try {
+        const isVaultScope = vaultOnly || activeScope === 'vault' || activeScope === 'vault_folder';
         const res = await api.findDuplicates(
-          !vaultOnly && useFolder && currentPath ? currentPath : undefined,
+          !isVaultScope && activeScope === 'folder' && currentPath ? currentPath : undefined,
           {
             includeVisual: visual,
-            vaultOnly,
+            vaultOnly: isVaultScope,
+            vaultSubpath:
+              isVaultScope && activeScope === 'vault_folder' && vaultCurrentPath
+                ? vaultCurrentPath
+                : undefined,
             recursive: rec,
             excludeDirs: rec ? Array.from(excl) : [],
             forceRefresh,
@@ -165,16 +179,15 @@ export function StorageManagerModal({
         setDupsLoading(false);
       }
     },
-    [currentPath, onError, includeVisual, vaultOnly, recursive, excludedDirs]
+    [currentPath, vaultCurrentPath, onError, includeVisual, vaultOnly, recursive, excludedDirs]
   );
 
   useEffect(() => {
     if (!open) return;
-    const useFolder = scope === 'folder' && Boolean(currentPath);
     if (tab === 'storage' && !vaultOnly) {
-      loadStorage(useFolder);
+      loadStorage(scope === 'folder' && Boolean(currentPath));
     } else {
-      loadDuplicates(useFolder, includeVisual, recursive, excludedDirs);
+      loadDuplicates(scope, includeVisual, recursive, excludedDirs);
     }
   }, [open, tab, scope, currentPath, vaultOnly, includeVisual, recursive, excludedDirs, loadStorage, loadDuplicates]);
 
@@ -248,7 +261,7 @@ export function StorageManagerModal({
         }.`
       );
       onChanged?.();
-      await loadDuplicates(scope === 'folder' && Boolean(currentPath));
+      await loadDuplicates(scope);
     } catch (e) {
       if (e instanceof ApiError && e.status === 423) {
         onError?.(e);
@@ -369,7 +382,7 @@ export function StorageManagerModal({
                       </span>
                       {f.suggested_keep && (
                         <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-300">
-                          {isVisual ? 'Melhor qualidade' : 'Sugerido manter'}
+                          {isVisual ? f.quality_reason || 'Melhor qualidade' : 'Sugerido manter'}
                         </span>
                       )}
                     </div>
@@ -378,6 +391,19 @@ export function StorageManagerModal({
                       {f.width && f.height && (
                         <span className="text-sky-300">{f.width}×{f.height}</span>
                       )}
+                      {f.fps != null && f.fps > 0 && (
+                        <span className={f.fps >= 50 ? 'text-emerald-300 font-semibold' : 'text-zinc-300'}>
+                          {Math.round(f.fps)} fps
+                        </span>
+                      )}
+                      {f.bitrate_kbps != null && f.bitrate_kbps > 0 && (
+                        <span>
+                          {f.bitrate_kbps >= 1000
+                            ? `${(f.bitrate_kbps / 1000).toFixed(1)} Mbps`
+                            : `${f.bitrate_kbps} kbps`}
+                        </span>
+                      )}
+                      {f.codec && <span className="uppercase text-zinc-500">{f.codec}</span>}
                       {f.duration != null && f.duration > 0 && (
                         <span>{formatVideoDuration(f.duration)}</span>
                       )}
@@ -492,39 +518,85 @@ export function StorageManagerModal({
 
         {/* Scope bar */}
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-5 border-b border-white/[0.06] text-xs">
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setScope('all')}
-              className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
-                scope === 'all'
-                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                  : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              Todo o servidor
-            </button>
-            {currentPath && (
-              <button
-                type="button"
-                onClick={() => setScope('folder')}
-                className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
-                  scope === 'folder'
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                    : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
-                }`}
-              >
-                Pasta atual
-              </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {tab === 'duplicates' && isVaultUi ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setScope('vault')}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                    scope === 'vault'
+                      ? 'border-amber-500/45 bg-amber-500/18 text-amber-200'
+                      : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  <Lock className="h-3 w-3" />
+                  Apenas Cofre
+                </button>
+                {vaultCurrentPath && (
+                  <button
+                    type="button"
+                    onClick={() => setScope('vault_folder')}
+                    title={vaultCurrentPath}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                      scope === 'vault_folder'
+                        ? 'border-amber-500/45 bg-amber-500/18 text-amber-200'
+                        : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                    }`}
+                  >
+                    <FolderOpen className="h-3 w-3" />
+                    Pasta atual (Cofre)
+                  </button>
+                )}
+                {!vaultOnly && (
+                  <button
+                    type="button"
+                    onClick={() => setScope('all')}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                      scope === 'all'
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                    }`}
+                  >
+                    Todo o servidor
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setScope('all')}
+                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                    scope === 'all' || (tab === 'storage' && scope !== 'folder')
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  Todo o servidor
+                </button>
+                {currentPath && (
+                  <button
+                    type="button"
+                    onClick={() => setScope('folder')}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                      scope === 'folder'
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                    }`}
+                  >
+                    Pasta atual
+                  </button>
+                )}
+              </>
             )}
           </div>
           <button
             type="button"
             disabled={storageLoading || dupsLoading}
             onClick={() => {
-              const useFolder = scope === 'folder' && Boolean(currentPath);
-              if (tab === 'storage') loadStorage(useFolder);
-              else loadDuplicates(useFolder, includeVisual, recursive, excludedDirs, true);
+              if (tab === 'storage') loadStorage(scope === 'folder' && Boolean(currentPath));
+              else loadDuplicates(scope, includeVisual, recursive, excludedDirs, true);
             }}
             className="btn-secondary py-1 px-2.5 text-[11px]"
             title={
@@ -537,6 +609,12 @@ export function StorageManagerModal({
             Atualizar
           </button>
         </div>
+        {tab === 'duplicates' && scope === 'vault_folder' && vaultCurrentPath && (
+          <div className="shrink-0 flex items-center gap-1.5 px-4 py-1.5 sm:px-5 border-b border-amber-500/20 bg-amber-500/[0.05] text-[11px] font-mono text-amber-200">
+            <Lock className="h-3 w-3 shrink-0" />
+            <span className="truncate">Cofre / {vaultCurrentPath}</span>
+          </div>
+        )}
 
         {/* Body */}
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 sm:px-5 space-y-4">
