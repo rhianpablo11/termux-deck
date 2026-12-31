@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -16,6 +16,7 @@ import {
 
 const EQ_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
 const EQ_LABELS = ['32', '64', '125', '250', '500', '1k', '2k', '4k', '8k', '16k'] as const;
+const SPECTRUM_MARKERS = ['32', '125', '500', '2k', '8k', '16k'] as const;
 
 interface EqPreset {
   id: string;
@@ -41,6 +42,43 @@ interface EqState {
   preset: string;
   preamp: number;
   gains: number[];
+}
+
+interface ThemeColors {
+  isLight: boolean;
+  accent300: string;
+  accent400: string;
+  accent500: string;
+  accent600: string;
+}
+
+function parseRgbTriplet(raw: string, fallback: string): string {
+  const parts = raw.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 3) {
+    return `${parts[0]}, ${parts[1]}, ${parts[2]}`;
+  }
+  return fallback;
+}
+
+function readThemeColors(): ThemeColors {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return {
+      isLight: false,
+      accent300: '110, 231, 183',
+      accent400: '52, 211, 153',
+      accent500: '16, 185, 129',
+      accent600: '5, 150, 105',
+    };
+  }
+  const root = document.documentElement;
+  const cs = getComputedStyle(root);
+  return {
+    isLight: root.classList.contains('light'),
+    accent300: parseRgbTriplet(cs.getPropertyValue('--accent-300'), '110, 231, 183'),
+    accent400: parseRgbTriplet(cs.getPropertyValue('--accent-400'), '52, 211, 153'),
+    accent500: parseRgbTriplet(cs.getPropertyValue('--accent-500'), '16, 185, 129'),
+    accent600: parseRgbTriplet(cs.getPropertyValue('--accent-600'), '5, 150, 105'),
+  };
 }
 
 function loadEqState(): EqState {
@@ -73,6 +111,153 @@ function fmtTime(sec: number): string {
   return `${m}:${String(r).padStart(2, '0')}`;
 }
 
+function clampSnapDb(val: number): number {
+  const clamped = Math.max(-12, Math.min(12, val));
+  return Math.round(clamped * 2) / 2;
+}
+
+interface VerticalFaderProps {
+  freqLabel: string;
+  gain: number;
+  enabled: boolean;
+  onChange: (val: number) => void;
+}
+
+function VerticalEqFader({ freqLabel, gain, enabled, onChange }: VerticalFaderProps) {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const draggingRef = useRef(false);
+
+  const updateFromClientY = (clientY: number) => {
+    const el = trackRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const ratio = (clientY - rect.top) / rect.height; // 0 = top (+12), 1 = bottom (-12)
+    const db = 12 - ratio * 24;
+    onChange(clampSnapDb(db));
+  };
+
+  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    draggingRef.current = true;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if unsupported
+    }
+    updateFromClientY(e.clientY);
+  };
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) return;
+    e.stopPropagation();
+    updateFromClientY(e.clientY);
+  };
+
+  const handlePointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) return;
+    e.stopPropagation();
+    draggingRef.current = false;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      e.stopPropagation();
+      onChange(clampSnapDb(gain + 1));
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      e.stopPropagation();
+      onChange(clampSnapDb(gain - 1));
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      e.stopPropagation();
+      onChange(0);
+    }
+  };
+
+  // Position in % from top (0% = +12dB, 50% = 0dB, 100% = -12dB)
+  const thumbPct = ((12 - gain) / 24) * 100;
+  const fillTopPct = gain >= 0 ? thumbPct : 50;
+  const fillHeightPct = Math.abs(gain / 24) * 100;
+
+  return (
+    <div className="flex flex-col items-center gap-1.5 select-none">
+      <span
+        className={`font-mono text-[9px] tabular-nums leading-none ${
+          !enabled
+            ? 'text-zinc-500'
+            : gain > 0
+            ? 'text-emerald-300 font-semibold'
+            : gain < 0
+            ? 'text-sky-300 font-semibold'
+            : 'text-zinc-400'
+        }`}
+      >
+        {gain > 0 ? `+${gain % 1 === 0 ? gain.toFixed(0) : gain.toFixed(1)}` : gain % 1 === 0 ? gain.toFixed(0) : gain.toFixed(1)}
+      </span>
+
+      <div
+        ref={trackRef}
+        role="slider"
+        tabIndex={0}
+        aria-valuemin={-12}
+        aria-valuemax={12}
+        aria-valuenow={gain}
+        aria-label={`Equalizador ${freqLabel} Hz`}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          onChange(0);
+        }}
+        onKeyDown={handleKeyDown}
+        className="relative flex h-28 w-full max-w-[30px] items-center justify-center cursor-ns-resize outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 rounded-md"
+        style={{ touchAction: 'none' }}
+      >
+        {/* Rail */}
+        <div className="relative h-full w-1.5 rounded-full bg-white/[0.12] border border-white/[0.06] overflow-hidden">
+          {/* Active fill from 0 dB center */}
+          <div
+            className={`absolute left-0 right-0 rounded-full transition-colors ${
+              !enabled
+                ? 'bg-zinc-500/40'
+                : gain >= 0
+                ? 'bg-emerald-500'
+                : 'bg-sky-400'
+            }`}
+            style={{ top: `${fillTopPct}%`, height: `${fillHeightPct}%` }}
+          />
+        </div>
+        {/* 0 dB center tick */}
+        <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-[1.5px] w-3.5 bg-white/30" />
+        {/* Thumb */}
+        <div
+          className={`pointer-events-none absolute left-1/2 -translate-x-1/2 -translate-y-1/2 h-3.5 w-3.5 rounded-full border border-white/60 shadow-md transition-transform ${
+            !enabled
+              ? 'bg-zinc-400'
+              : gain < 0
+              ? 'bg-sky-400'
+              : 'bg-emerald-500'
+          }`}
+          style={{ top: `${thumbPct}%` }}
+        />
+      </div>
+
+      <span className="font-mono text-[9px] text-zinc-400 leading-none">
+        {freqLabel}
+      </span>
+    </div>
+  );
+}
+
 interface Props {
   src: string;
   title: string;
@@ -100,6 +285,7 @@ export function DeckAudioPlayer({
 }: Props) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const prevSrcRef = useRef<string | null>(null);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
   const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
@@ -119,9 +305,25 @@ export function DeckAudioPlayer({
   const [showEq, setShowEq] = useState(!compact);
   const [eqState, setEqState] = useState<EqState>(() => loadEqState());
   const [audioErr, setAudioErr] = useState('');
+  const [themeColors, setThemeColors] = useState<ThemeColors>(() => readThemeColors());
 
   const eqStateRef = useRef(eqState);
   eqStateRef.current = eqState;
+
+  const themeColorsRef = useRef(themeColors);
+  themeColorsRef.current = themeColors;
+
+  // Live sync with theme / accent / surface changes
+  useEffect(() => {
+    const sync = () => setThemeColors(readThemeColors());
+    sync();
+    const obs = new MutationObserver(sync);
+    obs.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'data-accent', 'data-surface'],
+    });
+    return () => obs.disconnect();
+  }, []);
 
   const applyEqNodes = useCallback((state: EqState) => {
     const ctx = audioCtxRef.current;
@@ -157,7 +359,7 @@ export function DeckAudioPlayer({
           const f = ctx.createBiquadFilter();
           f.type = idx === 0 ? 'lowshelf' : idx === 9 ? 'highshelf' : 'peaking';
           f.frequency.value = freq;
-          if (f.type === 'peaking') f.Q.value = 1.4;
+          if (f.type === 'peaking') f.Q.value = 1.414;
           f.gain.value = 0;
           return f;
         });
@@ -169,8 +371,10 @@ export function DeckAudioPlayer({
         limiter.release.value = 0.15;
 
         const analyser = ctx.createAnalyser();
-        analyser.fftSize = 128;
-        analyser.smoothingTimeConstant = 0.82;
+        analyser.fftSize = 4096;
+        analyser.minDecibels = -88;
+        analyser.maxDecibels = -12;
+        analyser.smoothingTimeConstant = 0.78;
 
         srcNode.connect(preamp);
         let chain: AudioNode = preamp;
@@ -207,10 +411,21 @@ export function DeckAudioPlayer({
     applyEqNodes(eqState);
   }, [eqState, applyEqNodes]);
 
-  // Switch track safely without recreating the <audio> element (keeps Web Audio graph intact)
+  // Switch track safely without recreating the <audio> element or calling load() on initial mount
   useEffect(() => {
     const el = audioRef.current;
     if (!el) return;
+    if (prevSrcRef.current === null) {
+      prevSrcRef.current = src;
+      el.playbackRate = SPEEDS[speedIdx];
+      const p = el.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {});
+      }
+      return;
+    }
+    if (prevSrcRef.current === src) return;
+    prevSrcRef.current = src;
     setAudioErr('');
     setCurrentTime(0);
     setDuration(0);
@@ -218,14 +433,11 @@ export function DeckAudioPlayer({
     el.load();
     const p = el.play();
     if (p && typeof p.catch === 'function') {
-      p.catch(() => {
-        // autoplay may require gesture
-      });
+      p.catch(() => {});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src]);
 
-  // Keep playback rate and loop synced
   useEffect(() => {
     const el = audioRef.current;
     if (el) el.playbackRate = SPEEDS[speedIdx];
@@ -236,7 +448,7 @@ export function DeckAudioPlayer({
     if (el) el.loop = loop;
   }, [loop]);
 
-  // Spectrum visualizer loop (pauses when paused or tab hidden)
+  // True logarithmic 4096-point FFT spectrum visualizer synced with theme accent
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -248,7 +460,12 @@ export function DeckAudioPlayer({
       window.matchMedia &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+    const bars = 30;
+    const fMin = 26;
+    const fMax = 18000;
+
     const drawStatic = () => {
+      const tc = themeColorsRef.current;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const w = canvas.clientWidth || 300;
       const h = canvas.clientHeight || 64;
@@ -258,29 +475,43 @@ export function DeckAudioPlayer({
       }
       ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx2d.clearRect(0, 0, w, h);
-      const bars = 32;
       const gap = 3;
       const barW = Math.max(2, (w - gap * (bars - 1)) / bars);
-      ctx2d.fillStyle = 'rgba(244, 114, 182, 0.22)';
+      ctx2d.fillStyle = tc.isLight
+        ? `rgba(${tc.accent600}, 0.25)`
+        : `rgba(${tc.accent400}, 0.22)`;
       for (let i = 0; i < bars; i++) {
         const bh = 4;
         ctx2d.fillRect(i * (barW + gap), h - bh, barW, bh);
       }
     };
 
-    if (!playing || reducedMotion || !analyserRef.current) {
+    if (!playing || reducedMotion || !analyserRef.current || !audioCtxRef.current) {
       drawStatic();
       return;
     }
 
     const analyser = analyserRef.current;
+    const sampleRate = audioCtxRef.current.sampleRate || 48000;
+    const binHz = sampleRate / analyser.fftSize;
     const data = new Uint8Array(analyser.frequencyBinCount);
+
+    // Precompute logarithmic bin ranges (3 bars per octave band matching 32Hz..16kHz EQ)
+    const ranges: [number, number][] = [];
+    for (let i = 0; i < bars; i++) {
+      const fLow = fMin * Math.pow(fMax / fMin, i / bars);
+      const fHigh = fMin * Math.pow(fMax / fMin, (i + 1) / bars);
+      const b0 = Math.max(1, Math.floor(fLow / binHz));
+      const b1 = Math.min(data.length - 1, Math.max(b0, Math.ceil(fHigh / binHz)));
+      ranges.push([b0, b1]);
+    }
 
     const draw = () => {
       if (document.hidden) {
         rafRef.current = requestAnimationFrame(draw);
         return;
       }
+      const tc = themeColorsRef.current;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const w = canvas.clientWidth || 300;
       const h = canvas.clientHeight || 64;
@@ -292,19 +523,33 @@ export function DeckAudioPlayer({
       ctx2d.clearRect(0, 0, w, h);
 
       analyser.getByteFrequencyData(data);
-      const bars = 32;
       const gap = 3;
       const barW = Math.max(2, (w - gap * (bars - 1)) / bars);
       const grad = ctx2d.createLinearGradient(0, h, 0, 0);
-      grad.addColorStop(0, 'rgba(236, 72, 153, 0.45)');
-      grad.addColorStop(0.6, 'rgba(168, 85, 247, 0.85)');
-      grad.addColorStop(1, 'rgba(56, 189, 248, 0.95)');
+      if (tc.isLight) {
+        grad.addColorStop(0, `rgba(${tc.accent600}, 0.50)`);
+        grad.addColorStop(0.55, `rgba(${tc.accent500}, 0.85)`);
+        grad.addColorStop(1, `rgba(${tc.accent400}, 0.95)`);
+      } else {
+        grad.addColorStop(0, `rgba(${tc.accent500}, 0.42)`);
+        grad.addColorStop(0.55, `rgba(${tc.accent400}, 0.85)`);
+        grad.addColorStop(1, `rgba(${tc.accent300}, 0.98)`);
+      }
       ctx2d.fillStyle = grad;
 
       for (let i = 0; i < bars; i++) {
-        const binIdx = Math.min(data.length - 1, Math.floor((i / bars) * (data.length * 0.85)));
-        const val = data[binIdx] / 255;
-        const bh = Math.max(3, Math.round(val * (h - 4)));
+        const [b0, b1] = ranges[i];
+        let peak = 0;
+        let sum = 0;
+        const count = b1 - b0 + 1;
+        for (let b = b0; b <= b1; b++) {
+          const v = data[b];
+          if (v > peak) peak = v;
+          sum += v;
+        }
+        const avg = sum / count;
+        const norm = (0.65 * peak + 0.35 * avg) / 255;
+        const bh = Math.max(3, Math.round(norm * (h - 4)));
         const x = i * (barW + gap);
         const y = h - bh;
         ctx2d.beginPath();
@@ -325,7 +570,7 @@ export function DeckAudioPlayer({
         rafRef.current = null;
       }
     };
-  }, [playing]);
+  }, [playing, themeColors]);
 
   // Cleanup AudioContext on unmount
   useEffect(() => {
@@ -357,26 +602,38 @@ export function DeckAudioPlayer({
     el.currentTime = Math.max(0, Math.min(el.duration || Infinity, el.currentTime + delta));
   };
 
-  const handleBandChange = (idx: number, val: number) => {
-    ensureAudioGraph();
-    setEqState((prev) => {
-      const gains = [...prev.gains];
-      gains[idx] = val;
-      return { ...prev, enabled: true, preset: 'custom', gains };
-    });
-  };
+  const handleBandChange = useCallback(
+    (idx: number, val: number) => {
+      ensureAudioGraph();
+      setEqState((prev) => {
+        if (prev.gains[idx] === val && prev.enabled && prev.preset === 'custom') return prev;
+        const gains = [...prev.gains];
+        gains[idx] = val;
+        return { ...prev, enabled: true, preset: 'custom', gains };
+      });
+    },
+    [ensureAudioGraph]
+  );
 
   const applyPreset = (p: EqPreset) => {
     ensureAudioGraph();
     setEqState({ enabled: true, preset: p.id, preamp: p.preamp, gains: [...p.gains] });
   };
 
+  const stopTouch = (e: React.TouchEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+  };
+
   return (
     <div
-      className={`w-full ${
-        compact ? 'max-w-lg p-4' : 'max-w-2xl p-5 sm:p-6'
-      } rounded-2xl border border-white/[0.1] bg-[#0B0E14]/95 shadow-2xl space-y-4 text-zinc-100`}
+      data-deck-player="audio"
+      className={`glass-card w-full ${
+        compact ? 'max-w-lg p-4' : 'max-w-2xl p-4 sm:p-6'
+      } rounded-2xl border border-white/[0.1] shadow-2xl space-y-4 text-zinc-100`}
       onClick={(e) => e.stopPropagation()}
+      onTouchStart={stopTouch}
+      onTouchMove={stopTouch}
+      onTouchEnd={stopTouch}
     >
       <audio
         ref={audioRef}
@@ -398,17 +655,19 @@ export function DeckAudioPlayer({
           setDuration(e.currentTarget.duration || 0);
           e.currentTarget.volume = muted ? 0 : volume;
         }}
-        onError={() => setAudioErr('Erro ao carregar áudio. Formato pode não ser suportado pelo navegador.')}
+        onError={() =>
+          setAudioErr('Erro ao carregar áudio. Formato pode não ser suportado pelo navegador.')
+        }
       />
 
       {/* Header */}
       <div className="flex items-center gap-3 min-w-0">
         <div
-          className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-pink-500/30 bg-gradient-to-br from-pink-500/20 via-purple-500/15 to-sky-500/20 ${
-            playing ? 'shadow-[0_0_24px_rgba(236,72,153,0.28)]' : ''
+          className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-emerald-500/35 bg-emerald-500/15 ${
+            playing ? 'shadow-[0_0_24px_rgb(var(--accent-500)/0.28)]' : ''
           }`}
         >
-          <Music className={`h-6 w-6 text-pink-300 ${playing ? 'animate-pulse' : ''}`} />
+          <Music className={`h-6 w-6 text-emerald-300 ${playing ? 'animate-pulse' : ''}`} />
         </div>
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-semibold text-zinc-100">{title}</div>
@@ -427,13 +686,22 @@ export function DeckAudioPlayer({
         )}
       </div>
 
-      {/* Spectrum visualizer */}
-      <div className="rounded-xl border border-white/[0.07] bg-black/45 px-3 py-2 overflow-hidden">
+      {/* Logarithmic Spectrum Visualizer */}
+      <div
+        className={`rounded-xl border border-white/[0.08] px-3 pt-2 pb-1.5 overflow-hidden space-y-1 ${
+          themeColors.isLight ? 'bg-white/[0.05]' : 'bg-black/45'
+        }`}
+      >
         <canvas
           ref={canvasRef}
           className={`w-full block ${compact ? 'h-12' : 'h-16'}`}
           aria-hidden="true"
         />
+        <div className="flex items-center justify-between font-mono text-[9px] text-zinc-500 leading-none select-none">
+          {SPECTRUM_MARKERS.map((m) => (
+            <span key={m}>{m}</span>
+          ))}
+        </div>
       </div>
 
       {audioErr && (
@@ -455,7 +723,8 @@ export function DeckAudioPlayer({
             if (audioRef.current) audioRef.current.currentTime = v;
             setCurrentTime(v);
           }}
-          className="w-full accent-pink-400 cursor-pointer h-1.5"
+          className="w-full accent-emerald-500 cursor-pointer h-1.5"
+          style={{ touchAction: 'none' }}
           aria-label="Posição do áudio"
         />
         <div className="flex items-center justify-between font-mono text-[11px] tabular-nums text-zinc-400">
@@ -489,7 +758,8 @@ export function DeckAudioPlayer({
           <button
             type="button"
             onClick={togglePlay}
-            className="flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br from-pink-500 to-violet-500 text-white shadow-lg hover:brightness-110 active:scale-95 transition"
+            className="flex h-11 w-11 items-center justify-center rounded-full bg-emerald-500 shadow-lg hover:bg-emerald-400 active:scale-95 transition"
+            style={{ color: 'rgb(var(--accent-on-primary))' }}
             title={playing ? 'Pausar' : 'Reproduzir'}
           >
             {playing ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5 ml-0.5" />}
@@ -521,7 +791,7 @@ export function DeckAudioPlayer({
             onClick={() => setLoop((v) => !v)}
             className={`rounded-lg border p-1.5 transition ${
               loop
-                ? 'border-pink-500/45 bg-pink-500/20 text-pink-200'
+                ? 'border-emerald-500/45 bg-emerald-500/20 text-emerald-300'
                 : 'border-white/[0.08] bg-white/[0.04] text-zinc-400 hover:text-zinc-200'
             }`}
             title="Repetir faixa"
@@ -565,7 +835,8 @@ export function DeckAudioPlayer({
                 setMuted(v === 0);
                 if (audioRef.current) audioRef.current.volume = v;
               }}
-              className="w-16 accent-sky-400 cursor-pointer"
+              className="w-16 accent-emerald-500 cursor-pointer"
+              style={{ touchAction: 'none' }}
               aria-label="Volume"
             />
           </div>
@@ -574,7 +845,7 @@ export function DeckAudioPlayer({
             onClick={() => setShowEq((v) => !v)}
             className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
               showEq
-                ? 'border-violet-500/45 bg-violet-500/20 text-violet-200'
+                ? 'border-emerald-500/45 bg-emerald-500/20 text-emerald-300'
                 : 'border-white/[0.08] bg-white/[0.04] text-zinc-300 hover:bg-white/[0.08]'
             }`}
           >
@@ -586,7 +857,11 @@ export function DeckAudioPlayer({
 
       {/* 10-Band Graphic Equalizer */}
       {showEq && (
-        <div className="rounded-xl border border-white/[0.08] bg-black/35 p-3.5 space-y-3">
+        <div
+          className={`rounded-xl border border-white/[0.08] p-3 sm:p-3.5 space-y-3 ${
+            themeColors.isLight ? 'bg-white/[0.04]' : 'bg-black/35'
+          }`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2">
               <span className="font-semibold text-zinc-200">Equalizador 10 Bandas</span>
@@ -618,7 +893,8 @@ export function DeckAudioPlayer({
                     ensureAudioGraph();
                     setEqState((p) => ({ ...p, preamp: Number(e.target.value) }));
                   }}
-                  className="w-16 accent-amber-400"
+                  className="w-16 accent-emerald-500"
+                  style={{ touchAction: 'none' }}
                 />
                 <span className="w-10 text-right tabular-nums text-zinc-300">
                   {eqState.preamp > 0 ? `+${eqState.preamp}` : eqState.preamp}dB
@@ -643,7 +919,7 @@ export function DeckAudioPlayer({
                 onClick={() => applyPreset(p)}
                 className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium transition ${
                   eqState.preset === p.id && eqState.enabled
-                    ? 'border-pink-500/45 bg-pink-500/20 text-pink-200'
+                    ? 'border-emerald-500/45 bg-emerald-500/20 text-emerald-300'
                     : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.07]'
                 }`}
               >
@@ -651,52 +927,26 @@ export function DeckAudioPlayer({
               </button>
             ))}
             {eqState.preset === 'custom' && eqState.enabled && (
-              <span className="rounded-full border border-sky-500/40 bg-sky-500/15 px-2.5 py-0.5 text-[10px] font-medium text-sky-200">
+              <span className="rounded-full border border-sky-500/40 bg-sky-500/15 px-2.5 py-0.5 text-[10px] font-medium text-sky-300">
                 Personalizado
               </span>
             )}
           </div>
 
-          {/* Sliders */}
-          <div className="overflow-x-auto pb-1">
-            <div className="grid grid-cols-10 gap-1 min-w-[300px] items-center">
-              {EQ_FREQS.map((freq, idx) => {
-                const gain = eqState.gains[idx];
-                return (
-                  <div key={freq} className="flex flex-col items-center gap-1 select-none">
-                    <span
-                      className={`font-mono text-[9px] tabular-nums leading-none ${
-                        !eqState.enabled
-                          ? 'text-zinc-500'
-                          : gain > 0
-                          ? 'text-pink-300'
-                          : gain < 0
-                          ? 'text-sky-300'
-                          : 'text-zinc-400'
-                      }`}
-                    >
-                      {gain > 0 ? `+${gain.toFixed(0)}` : gain.toFixed(0)}
-                    </span>
-                    <div className="relative flex h-24 w-6 items-center justify-center">
-                      <input
-                        type="range"
-                        min={-12}
-                        max={12}
-                        step={0.5}
-                        value={gain}
-                        onChange={(e) => handleBandChange(idx, Number(e.target.value))}
-                        aria-label={`Equalizador ${EQ_LABELS[idx]} Hz`}
-                        className="w-24 -rotate-90 origin-center accent-pink-400 cursor-pointer"
-                        style={{ touchAction: 'none' }}
-                      />
-                    </div>
-                    <span className="font-mono text-[9px] text-zinc-400 leading-none">
-                      {EQ_LABELS[idx]}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
+          {/* Custom vertical faders — all 10 fit natively without horizontal scrolling on mobile */}
+          <div className="grid grid-cols-10 gap-0.5 sm:gap-1.5 items-center pt-1">
+            {EQ_FREQS.map((freq, idx) => (
+              <VerticalEqFader
+                key={freq}
+                freqLabel={EQ_LABELS[idx]}
+                gain={eqState.gains[idx]}
+                enabled={eqState.enabled}
+                onChange={(val) => handleBandChange(idx, val)}
+              />
+            ))}
+          </div>
+          <div className="text-center text-[10px] text-zinc-500">
+            Arraste verticalmente · toque duplo em uma banda zera (0 dB)
           </div>
         </div>
       )}

@@ -337,6 +337,7 @@
       </a>
       <div class="nav-links">
         <a href="#recursos">Recursos</a>
+        <a href="#servicos">Serviços</a>
         <a href="#vr-ia">VR &amp; IA</a>
         <a href="#seguranca">Segurança</a>
         <a href="#instalar">Instalar</a>
@@ -352,7 +353,7 @@
     <div class="container">
       <div class="badge"><span class="dot"></span> v1.6 · Open Source · Android + Termux</div>
       <h1>Seu Android virou um <span class="gradient-text">servidor pessoal</span> de verdade.</h1>
-      <p>Painel estilo Portainer com interface translúcida refinada, Cofre AES-256-GCM, player VR 180°/360°, upscaling IA multimodelo e Worker PC zero-rastro — rodando em ~55 MB de RAM.</p>
+      <p>Painel estilo Portainer com interface translúcida refinada, suíte de ferramentas locais (<strong>BentoPDF</strong>, <strong>VERT</strong>, <strong>Squoosh</strong>), Cofre AES-256-GCM, player VR 180°/360°, player de áudio com <strong>EQ de 10 bandas</strong> e upscaling IA — rodando em ~55 MB de RAM.</p>
       <div class="hero-cta">
         <a href="#instalar" class="pill-btn pill-primary">Instalar em 1 comando</a>
         <a href="#recursos" class="pill-btn">Explorar recursos</a>
@@ -418,7 +419,63 @@
         <div class="glass b-card col-4">
           <span class="b-kicker">Automação &amp; Mídia</span>
           <h3>Duplicados, Cortes &amp; Lote</h3>
-          <p><code>yt-dlp</code> + imagens em lote, duplicados em <strong>4 etapas</strong> (SHA-256 + <strong>128-bit H+V + cor RGB</strong> + <strong>detecção de cortes de vídeo</strong>), varredura em 2º plano, comparador sincronizado (Cortina, Zoom 6×, FPS/bitrate) e <strong>movimentação em 2º plano</strong> com revisão de conflitos.</p>
+          <p><code>yt-dlp</code> + imagens em lote, duplicados em <strong>4 etapas</strong> (SHA-256 + <strong>128-bit H+V + cor RGB</strong> + <strong>detecção de cortes de vídeo</strong>), varredura em 2º plano com checagem de integridade, comparador sincronizado (Cortina, Zoom 6×, FPS/bitrate) e <strong>movimentação em 2º plano</strong> com revisão de conflitos.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="servicos">
+    <div class="container">
+      <div class="sec-head">
+        <h2>Todos os serviços e ferramentas em um só painel.</h2>
+        <p>Serviços pesados rodam apenas sob demanda (0 MB quando parados) e ferramentas WebAssembly executam 100% no seu navegador — seus arquivos nunca saem da sua rede local.</p>
+      </div>
+      <div class="svc-grid">
+        <div class="glass b-card">
+          <span class="b-kicker">Mídia Sob Demanda · :8096</span>
+          <h3>Cinema (Jellyfin)</h3>
+          <p>Streaming de filmes, séries e músicas na sua TV, PC ou celular via <code>proot-distro</code>. Liga em um toque e desliga completamente quando você não está assistindo para economizar RAM.</p>
+        </div>
+        <div class="glass b-card">
+          <span class="b-kicker">Ferramenta WASM · :8082</span>
+          <h3>BentoPDF (Suite PDF Local)</h3>
+          <p>Edite, junte, divida, comprima, assine e converta PDFs diretamente no navegador via WebAssembly — sem enviar documentos sensíveis para sites externos.</p>
+        </div>
+        <div class="glass b-card">
+          <span class="b-kicker">Ferramenta WASM · :8081</span>
+          <h3>VERT (Conversor Universal)</h3>
+          <p>Conversor offline de vídeos, áudios, imagens e documentos rodando no dispositivo do cliente, sem filas e sem sobrecarregar o celular servidor.</p>
+        </div>
+        <div class="glass b-card">
+          <span class="b-kicker">Ferramenta WASM · :8083</span>
+          <h3>Squoosh (Otimizador de Imagens)</h3>
+          <p>Compressão avançada para WebP, AVIF, MozJPEG e OxiPNG com comparação visual antes/depois em tempo real e redimensionamento preciso.</p>
+        </div>
+        <div class="glass b-card">
+          <span class="b-kicker">Downloads &amp; Scraper</span>
+          <h3>Downloader Universal (yt-dlp)</h3>
+          <p>Baixe vídeos, áudios, playlists organizadas em subpasta e imagens em lote por URL. Verifica integridade automaticamente, bloqueia arquivos quebrados no Cofre e rebaixa em 1 clique.</p>
+        </div>
+        <div class="glass b-card">
+          <span class="b-kicker">Torrents · :9091</span>
+          <h3>Transmission Integrado</h3>
+          <p>Adicione links magnet, URLs ou arquivos <code>.torrent</code> com limite de banda, destino direto no Cofre (com criptografia automática A → B) e privacidade total enquanto trancado.</p>
+        </div>
+        <div class="glass b-card">
+          <span class="b-kicker">Administração · :2121 / :8022</span>
+          <h3>FTP, SSH, Terminal &amp; Logs</h3>
+          <p>Servidor FTP (<code>pyftpdlib</code>) configurável pela interface, SSH protegido contra parada acidental, terminal interativo PTY (<code>xterm.js</code>) e logs em tempo real via SSE.</p>
+        </div>
+        <div class="glass b-card">
+          <span class="b-kicker">Arquivos &amp; Proteção</span>
+          <h3>Compactação, Lote &amp; Lixeira</h3>
+          <p>Crie arquivos <code>.zip</code>, <code>.7z</code> (senha AES-256) e <code>.tar.gz</code>, baixe pastas inteiras ou seleções em <code>.zip</code> e recupere exclusões na Lixeira com player embutido e auto-limpeza.</p>
+        </div>
+        <div class="glass b-card">
+          <span class="b-kicker">Áudio Nativo · Web Audio API</span>
+          <h3>Equalizador Gráfico 10 Bandas</h3>
+          <p>Player dedicado (<code>32 Hz – 16 kHz</code>) com pré-amp, limitador anti-clipping, bypass, 7 presets salvos localmente e visualizador de espectro logarítmico (4096-pt FFT) que segue seu tema.</p>
         </div>
       </div>
     </div>
@@ -509,6 +566,18 @@
           <div class="mini-card">
             <div class="svc-row"><strong>FTP (pyftpdlib)</strong><span class="status-pill">● online</span></div>
             <div class="mini-label">Porta :2121 · chmod 600</div>
+          </div>
+          <div class="mini-card">
+            <div class="svc-row"><strong>VERT (Conversor)</strong><span class="status-pill">● :8081</span></div>
+            <div class="mini-label">WebAssembly offline · vídeos, áudios, docs</div>
+          </div>
+          <div class="mini-card">
+            <div class="svc-row"><strong>BentoPDF (Suite PDF)</strong><span class="status-pill">● :8082</span></div>
+            <div class="mini-label">WebAssembly offline · editar, juntar, dividir</div>
+          </div>
+          <div class="mini-card">
+            <div class="svc-row"><strong>Squoosh (Imagens)</strong><span class="status-pill">● :8083</span></div>
+            <div class="mini-label">WebAssembly offline · WebP, AVIF, MozJPEG</div>
           </div>
         </div>`;
       document.getElementById('jfToggleBtn').addEventListener('click', () => {

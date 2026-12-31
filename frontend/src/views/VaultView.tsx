@@ -1260,7 +1260,17 @@ export function VaultView({
         }
         setActiveMediaKey(null);
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        if (activeMedia.is_video && !e.shiftKey) return;
+        const tgt = e.target as HTMLElement | null;
+        if (
+          tgt &&
+          (tgt.tagName === 'INPUT' ||
+            tgt.tagName === 'TEXTAREA' ||
+            tgt.tagName === 'SELECT' ||
+            tgt.getAttribute('role') === 'slider')
+        ) {
+          return;
+        }
+        if ((activeMedia.is_video || activeMedia.is_audio) && !e.shiftKey) return;
         e.preventDefault();
         if (e.key === 'ArrowLeft') goPrev();
         else goNext();
@@ -2853,7 +2863,9 @@ export function VaultView({
       {/* Lightbox do Cofre (suporta stream AES-256 com seek!) */}
       {activeMedia && (
         <div
-          className="preserve-dark fixed inset-0 z-[60] flex items-center justify-center bg-black/92 backdrop-blur-md p-2.5 sm:p-6"
+          className={`${
+            activeMedia.is_audio ? 'bg-black/55' : 'preserve-dark bg-black/92'
+          } fixed inset-0 z-[60] flex items-center justify-center backdrop-blur-md p-2.5 sm:p-6`}
           onClick={() => setActiveMediaKey(null)}
         >
           {mediaItems.length > 1 && (
@@ -2885,8 +2897,8 @@ export function VaultView({
           <div
             className="glass-card w-full max-w-5xl max-h-[92dvh] overflow-hidden p-3.5 sm:p-4 flex flex-col gap-3"
             onClick={(e) => e.stopPropagation()}
-            onTouchStart={onTouchStart}
-            onTouchEnd={onTouchEnd}
+            onTouchStart={activeMedia.is_audio ? undefined : onTouchStart}
+            onTouchEnd={activeMedia.is_audio ? undefined : onTouchEnd}
           >
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
               <div className="flex items-center justify-between gap-2.5 min-w-0 sm:flex-1">
