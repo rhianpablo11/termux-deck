@@ -68,6 +68,9 @@ interface Props {
   leftIdx: number;
   rightIdx: number;
   selectedPaths: Set<string>;
+  readOnlyDecisions?: boolean;
+  leftLabel?: string;
+  rightLabel?: string;
   onChangeSideIdx: (side: 'left' | 'right', idx: number) => void;
   onTogglePath: (path: string) => void;
   onClose: () => void;
@@ -79,6 +82,9 @@ export function DuplicateCompareModal({
   leftIdx,
   rightIdx,
   selectedPaths,
+  readOnlyDecisions = false,
+  leftLabel = 'ESQ.',
+  rightLabel = 'DIR.',
   onChangeSideIdx,
   onTogglePath,
   onClose,
@@ -625,7 +631,7 @@ export function DuplicateCompareModal({
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
             <span className={side === 'left' ? 'text-sky-300' : 'text-violet-300'}>
-              {side === 'left' ? 'ESQ.' : 'DIR.'}
+              {side === 'left' ? leftLabel : rightLabel}
             </span>
             {item.suggested_keep && (
               <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-semibold normal-case text-emerald-300">
@@ -680,36 +686,38 @@ export function DuplicateCompareModal({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              if (checked) onTogglePath(item.path);
-            }}
-            className={`inline-flex items-center justify-center gap-1 rounded-lg border py-1.5 text-[11px] font-medium transition ${
-              !checked
-                ? 'border-emerald-500/45 bg-emerald-500/20 text-emerald-300'
-                : 'border-white/[0.08] bg-white/[0.04] text-zinc-400 hover:text-zinc-100'
-            }`}
-          >
-            <Check className="h-3.5 w-3.5" />
-            Manter
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (!checked) onTogglePath(item.path);
-            }}
-            className={`inline-flex items-center justify-center gap-1 rounded-lg border py-1.5 text-[11px] font-medium transition ${
-              checked
-                ? 'border-red-500/45 bg-red-500/20 text-red-300'
-                : 'border-white/[0.08] bg-white/[0.04] text-zinc-400 hover:text-zinc-100'
-            }`}
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Apagar
-          </button>
-        </div>
+        {!readOnlyDecisions && (
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (checked) onTogglePath(item.path);
+              }}
+              className={`inline-flex items-center justify-center gap-1 rounded-lg border py-1.5 text-[11px] font-medium transition ${
+                !checked
+                  ? 'border-emerald-500/45 bg-emerald-500/20 text-emerald-300'
+                  : 'border-white/[0.08] bg-white/[0.04] text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              <Check className="h-3.5 w-3.5" />
+              Manter
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!checked) onTogglePath(item.path);
+              }}
+              className={`inline-flex items-center justify-center gap-1 rounded-lg border py-1.5 text-[11px] font-medium transition ${
+                checked
+                  ? 'border-red-500/45 bg-red-500/20 text-red-300'
+                  : 'border-white/[0.08] bg-white/[0.04] text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Apagar
+            </button>
+          </div>
+        )}
       </div>
     );
   };
@@ -1354,9 +1362,18 @@ export function DuplicateCompareModal({
 
         {/* Decision cards */}
         {!isFullscreen && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {renderDecisionCard(left, leftIdx, 'left')}
-            {renderDecisionCard(right, rightIdx, 'right')}
+          <div className="space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {renderDecisionCard(left, leftIdx, 'left')}
+              {renderDecisionCard(right, rightIdx, 'right')}
+            </div>
+            {readOnlyDecisions && (
+              <div className="flex justify-end">
+                <button type="button" onClick={onClose} className="btn-secondary text-xs">
+                  Fechar e resolver conflito
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

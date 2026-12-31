@@ -15,6 +15,10 @@ import type {
   MediaCacheStats,
   MediaMetadata,
   MediaSettings,
+  MoveConflictAction,
+  MoveJob,
+  MoveJobsResponse,
+  MovePolicy,
   OnlineSubtitleCandidate,
   ServiceDiscoveryResult,
   ServiceFormPayload,
@@ -309,6 +313,28 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ sources, destination }),
     }),
+  startMoveJob: (sources: string[], destinationDir: string, policy: MovePolicy = 'review') =>
+    request<MoveJob>('/api/files/move-jobs', {
+      method: 'POST',
+      body: JSON.stringify({ sources, destination_dir: destinationDir, policy }),
+    }),
+  listMoveJobs: () => request<MoveJobsResponse>('/api/files/move-jobs'),
+  resolveMoveConflicts: (jobId: string, action: MoveConflictAction, conflictIds?: string[]) =>
+    request<{ ok: boolean; resolved: number; failed: number; errors: { id: string; error: string }[]; job: MoveJob }>(
+      `/api/files/move-jobs/${encodeURIComponent(jobId)}/resolve`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action, conflict_ids: conflictIds }),
+      }
+    ),
+  deleteMoveJob: (jobId: string) =>
+    request<{ ok: boolean }>(`/api/files/move-jobs/${encodeURIComponent(jobId)}`, {
+      method: 'DELETE',
+    }),
+  clearMoveJobs: () =>
+    request<{ ok: boolean; removed: number }>('/api/files/move-jobs', {
+      method: 'DELETE',
+    }),
   batchDeleteFiles: (paths: string[]) =>
     request<BatchOpResult>('/api/files/batch-delete', {
       method: 'POST',
@@ -536,6 +562,28 @@ export const api = {
     request<BatchOpResult>('/api/vault/open/batch-move', {
       method: 'POST',
       body: JSON.stringify({ sources, destination }),
+    }),
+  vaultStartMoveJob: (sources: string[], destinationDir = '', policy: MovePolicy = 'review') =>
+    request<MoveJob>('/api/vault/open/move-jobs', {
+      method: 'POST',
+      body: JSON.stringify({ sources, destination_dir: destinationDir, policy }),
+    }),
+  vaultListMoveJobs: () => request<MoveJobsResponse>('/api/vault/open/move-jobs'),
+  vaultResolveMoveConflicts: (jobId: string, action: MoveConflictAction, conflictIds?: string[]) =>
+    request<{ ok: boolean; resolved: number; failed: number; errors: { id: string; error: string }[]; job: MoveJob }>(
+      `/api/vault/open/move-jobs/${encodeURIComponent(jobId)}/resolve`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action, conflict_ids: conflictIds }),
+      }
+    ),
+  vaultDeleteMoveJob: (jobId: string) =>
+    request<{ ok: boolean }>(`/api/vault/open/move-jobs/${encodeURIComponent(jobId)}`, {
+      method: 'DELETE',
+    }),
+  vaultClearMoveJobs: () =>
+    request<{ ok: boolean; removed: number }>('/api/vault/open/move-jobs', {
+      method: 'DELETE',
     }),
   vaultOpenBatchDelete: (paths: string[]) =>
     request<BatchOpResult>('/api/vault/open/batch-delete', {

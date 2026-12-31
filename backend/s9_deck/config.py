@@ -30,6 +30,7 @@ DEFAULT_MEDIA_SETTINGS: Dict[str, Any] = {
     "vault_locked_storage_mode": "cache", # "cache" | "hidden"
     "grid_cols_mobile": "auto",           # "auto" | "1" | "2" | "3" | "4"
     "grid_cols_desktop": "auto",          # "auto" | "3" | "4" | "5" | "6"
+    "move_case_insensitive_conflict": False,
 }
 
 _MEDIA_SETTINGS_LOCK = threading.Lock()
@@ -145,6 +146,12 @@ def normalize_media_settings(raw: Any) -> Dict[str, Any]:
     g_desk = str(src.get("grid_cols_desktop", DEFAULT_MEDIA_SETTINGS["grid_cols_desktop"])).lower()
     if g_desk not in ("auto", "3", "4", "5", "6"):
         g_desk = "auto"
+    move_ci = bool(
+        src.get(
+            "move_case_insensitive_conflict",
+            DEFAULT_MEDIA_SETTINGS["move_case_insensitive_conflict"],
+        )
+    )
     return {
         "frames_mode": mode,
         "min_frames": min_f,
@@ -161,6 +168,7 @@ def normalize_media_settings(raw: Any) -> Dict[str, Any]:
         "vault_locked_storage_mode": v_mode,
         "grid_cols_mobile": g_mob,
         "grid_cols_desktop": g_desk,
+        "move_case_insensitive_conflict": move_ci,
     }
 
 

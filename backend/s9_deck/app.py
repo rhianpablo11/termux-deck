@@ -100,6 +100,8 @@ from .models import (
     LoginRequest,
     MediaSettingsUpdate,
     MkdirRequest,
+    MoveConflictResolveRequest,
+    MoveJobStartRequest,
     MoveRequest,
     ServiceCreate,
     ServiceRuntime,
@@ -139,7 +141,7 @@ from .models import (
 from .process_manager import process_manager
 from .telemetry import collect_telemetry
 from .terminal import terminal_websocket
-from . import archives, image_upscaler, storage_tools, subtitles, torrents, upscaler, vault
+from . import archives, image_upscaler, move_jobs, storage_tools, subtitles, torrents, upscaler, vault
 
 ensure_dirs()
 
@@ -776,6 +778,77 @@ def files_batch_delete(
 ) -> Dict[str, Any]:
     scope, root = _user_files_access(user)
     return batch_delete_entries(body.paths, scope=scope, custom_root=root)
+
+
+@app.post("/api/files/move-jobs")
+def files_move_jobs_start(
+    body: MoveJobStartRequest,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    return move_jobs.start_move_job(
+        body.sources,
+        body.destination_dir,
+        policy=body.policy,
+        is_vault=False,
+        owner=user["username"],
+        scope=scope,
+        custom_root=root,
+    )
+
+
+@app.get("/api/files/move-jobs")
+def files_move_jobs_list(
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    return move_jobs.list_jobs(
+        is_vault=False,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
+
+
+@app.post("/api/files/move-jobs/{job_id}/resolve")
+def files_move_jobs_resolve(
+    job_id: str,
+    body: MoveConflictResolveRequest,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    return move_jobs.resolve_conflicts(
+        job_id,
+        body.action,
+        conflict_ids=body.conflict_ids,
+        is_vault=False,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+        scope=scope,
+        custom_root=root,
+    )
+
+
+@app.delete("/api/files/move-jobs/{job_id}")
+def files_move_jobs_delete(
+    job_id: str,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    return move_jobs.delete_job(
+        job_id,
+        is_vault=False,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
+
+
+@app.delete("/api/files/move-jobs")
+def files_move_jobs_clear(
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    return move_jobs.clear_finished_jobs(
+        is_vault=False,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
 
 
 def _passive_vault_context(request: Request, user: Dict[str, Any]):
@@ -1481,6 +1554,81 @@ def api_vault_open_batch_delete(
 ) -> Dict[str, Any]:
     vault.require_unlocked_key(user["username"], _vault_sid(request))
     return vault.open_batch_delete(body.paths)
+
+
+@app.post("/api/vault/open/move-jobs")
+def api_vault_open_move_jobs_start(
+    body: MoveJobStartRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    return move_jobs.start_move_job(
+        body.sources,
+        body.destination_dir,
+        policy=body.policy,
+        is_vault=True,
+        owner=user["username"],
+    )
+
+
+@app.get("/api/vault/open/move-jobs")
+def api_vault_open_move_jobs_list(
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    return move_jobs.list_jobs(
+        is_vault=True,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
+
+
+@app.post("/api/vault/open/move-jobs/{job_id}/resolve")
+def api_vault_open_move_jobs_resolve(
+    job_id: str,
+    body: MoveConflictResolveRequest,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    return move_jobs.resolve_conflicts(
+        job_id,
+        body.action,
+        conflict_ids=body.conflict_ids,
+        is_vault=True,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
+
+
+@app.delete("/api/vault/open/move-jobs/{job_id}")
+def api_vault_open_move_jobs_delete(
+    job_id: str,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    return move_jobs.delete_job(
+        job_id,
+        is_vault=True,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
+
+
+@app.delete("/api/vault/open/move-jobs")
+def api_vault_open_move_jobs_clear(
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    return move_jobs.clear_finished_jobs(
+        is_vault=True,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
+    )
 
 
 @app.post("/api/vault/open/batch-encrypt")

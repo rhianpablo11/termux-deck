@@ -384,6 +384,31 @@ class MediaSettingsUpdate(BaseModel):
     vault_locked_storage_mode: Optional[str] = None
     grid_cols_mobile: Optional[str] = None
     grid_cols_desktop: Optional[str] = None
+    move_case_insensitive_conflict: Optional[bool] = None
+
+
+class MoveJobStartRequest(BaseModel):
+    sources: List[str] = Field(..., min_items=1, max_items=2000)
+    destination_dir: str = Field(default="", max_length=1000)
+    policy: str = Field(default="review")
+
+    @validator("policy")
+    def validate_policy(cls, v: str) -> str:
+        val = (v or "review").strip().lower()
+        return val if val in ("review", "rename", "overwrite") else "review"
+
+
+class MoveConflictResolveRequest(BaseModel):
+    action: str = Field(..., min_length=1, max_length=32)
+    conflict_ids: Optional[List[str]] = None
+
+    @validator("action")
+    def validate_action(cls, v: str) -> str:
+        val = (v or "").strip().lower()
+        allowed = {"replace", "rename", "keep_dest_delete_src", "ignore", "apply_recommended"}
+        if val not in allowed:
+            raise ValueError(f"Ação inválida: {val}")
+        return val
 
 
 class ArchiveExtractRequest(BaseModel):

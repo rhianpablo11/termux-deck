@@ -439,6 +439,59 @@ export interface MediaSettings {
   vault_locked_storage_mode?: 'cache' | 'hidden';
   grid_cols_mobile?: 'auto' | '1' | '2' | '3' | '4';
   grid_cols_desktop?: 'auto' | '3' | '4' | '5' | '6';
+  move_case_insensitive_conflict?: boolean;
+}
+
+export type MovePolicy = 'review' | 'rename' | 'overwrite';
+export type MoveConflictAction =
+  | 'replace'
+  | 'rename'
+  | 'keep_dest_delete_src'
+  | 'ignore'
+  | 'apply_recommended';
+
+export interface MoveConflict {
+  id: string;
+  status: 'pending' | 'resolved';
+  resolution?: string | null;
+  resolved_at?: number | null;
+  collision_reason: 'exact_name' | 'case_collision';
+  analysis_kind: 'identical' | 'visual_similar' | 'different' | 'directory';
+  similarity_pct?: number | null;
+  recommended_action: 'replace' | 'rename' | 'keep_dest_delete_src' | 'ignore';
+  summary: string;
+  type_mismatch?: boolean;
+  src: DuplicateItem;
+  dst: DuplicateItem;
+}
+
+export interface MoveJob {
+  id: string;
+  status: 'queued' | 'running' | 'completed' | 'completed_with_conflicts' | 'failed' | 'interrupted';
+  owner: string;
+  policy: MovePolicy;
+  case_insensitive: boolean;
+  destination_dir: string;
+  destination_display: string;
+  total: number;
+  processed: number;
+  moved: number;
+  renamed: number;
+  replaced: number;
+  conflict_count: number;
+  pending_conflicts: number;
+  error_count: number;
+  conflicts: MoveConflict[];
+  errors: { path: string; error: string }[];
+  created_at: number;
+  updated_at: number;
+  finished_at?: number | null;
+}
+
+export interface MoveJobsResponse {
+  jobs: MoveJob[];
+  active_count: number;
+  pending_conflicts_count: number;
 }
 
 export interface ArchiveExtractResult {

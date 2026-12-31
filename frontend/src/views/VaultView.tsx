@@ -1,5 +1,6 @@
 import { FormEvent, TouchEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Archive,
   ArrowDown,
   ArrowLeftRight,
@@ -54,10 +55,11 @@ import {
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
 import { ImageUpscaleModal } from '../components/ImageUpscaleModal';
 import { MediaMetadataModal } from '../components/MediaMetadataModal';
+import { MoveJobsModal } from '../components/MoveJobsModal';
 import { StorageManagerModal } from '../components/StorageManagerModal';
 import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
 import { clearVaultPreviewCache, VideoHoverThumb } from '../components/VideoHoverThumb';
-import type { FileBookmark, FileEntry, SubtitleTrack, UpscalePreviewStatus, UpscaleStatus, VaultEncryptedEntry, VaultNavTarget, VaultStatus } from '../lib/types';
+import type { FileBookmark, FileEntry, MoveJobsResponse, MovePolicy, SubtitleTrack, UpscalePreviewStatus, UpscaleStatus, VaultEncryptedEntry, VaultNavTarget, VaultStatus } from '../lib/types';
 
 interface Props {
   canFiles?: boolean;
@@ -170,7 +172,11 @@ export function VaultView({
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [batchMoveOpen, setBatchMoveOpen] = useState(false);
   const [batchMoveDest, setBatchMoveDest] = useState('');
+  const [batchMovePolicy, setBatchMovePolicy] = useState<MovePolicy>('review');
   const [batchBusy, setBatchBusy] = useState(false);
+  const [moveJobsData, setMoveJobsData] = useState<MoveJobsResponse | null>(null);
+  const [moveJobsOpen, setMoveJobsOpen] = useState(false);
+  const prevMoveActiveRef = useRef(0);
   const [metadataTarget, setMetadataTarget] = useState<{ path: string; name: string } | null>(null);
   const [storageOpen, setStorageOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -265,6 +271,9 @@ export function VaultView({
     setSelectMode(false);
     setSelectedKeys(new Set());
     setBatchMoveOpen(false);
+    setMoveJobsOpen(false);
+    setMoveJobsData(null);
+    prevMoveActiveRef.current = 0;
     setMetadataTarget(null);
     setStorageOpen(false);
     setUpscaleStatus(null);
@@ -427,21 +436,61 @@ export function VaultView({
     });
   };
 
+  const loadVaultMoveJobs = useCallback(async () => {
+    if (!status?.unlocked) return;
+    try {
+      const data = await api.vaultListMoveJobs();
+      const prevAct = prevMoveActiveRef.current;
+      prevMoveActiveRef.current = data.active_count;
+      setMoveJobsData(data);
+      if (prevAct > 0 && data.active_count === 0) {
+        const latest = data.jobs[0];
+        if (latest) {
+          onNotify(
+            latest.pending_conflicts > 0 || latest.error_count > 0 ? 'err' : 'ok',
+            `Movimentação no Cofre concluída: ${latest.moved} movido(s)${
+              latest.pending_conflicts > 0 ? ` · ${latest.pending_conflicts} conflito(s) p/ revisar` : ''
+            }${latest.error_count > 0 ? ` · ${latest.error_count} erro(s)` : ''}.`
+          );
+        }
+        loadOpen(openPath);
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 423) {
+        setMoveJobsData(null);
+        setMoveJobsOpen(false);
+      }
+    }
+  }, [status?.unlocked, openPath, onNotify]);
+
+  useEffect(() => {
+    if (!status?.unlocked) return;
+    loadVaultMoveJobs();
+  }, [status?.unlocked, loadVaultMoveJobs]);
+
+  useEffect(() => {
+    if (!status?.unlocked || (moveJobsData?.active_count || 0) <= 0) return;
+    const id = window.setInterval(loadVaultMoveJobs, 1500);
+    return () => window.clearInterval(id);
+  }, [status?.unlocked, moveJobsData?.active_count, loadVaultMoveJobs]);
+
   const handleVaultBatchMove = async (e: FormEvent) => {
     e.preventDefault();
     if (selectedKeys.size === 0) return;
     setBatchBusy(true);
     try {
-      const res = await api.vaultOpenBatchMove(Array.from(selectedKeys), batchMoveDest);
+      const count = selectedKeys.size;
+      await api.vaultStartMoveJob(Array.from(selectedKeys), batchMoveDest, batchMovePolicy);
       bumpTimer();
       onNotify(
-        res.failed > 0 ? 'err' : 'ok',
-        `${res.moved || 0} item(ns) movido(s)${res.failed > 0 ? ` · ${res.failed} falha(s)` : ''}.`
+        'ok',
+        `Movendo ${count} item(ns) no Cofre em segundo plano.`
       );
       setBatchMoveOpen(false);
       setSelectMode(false);
       setSelectedKeys(new Set());
-      await loadOpen(openPath);
+      prevMoveActiveRef.current = Math.max(prevMoveActiveRef.current, 1);
+      await loadVaultMoveJobs();
     } catch (err) {
       handleVaultErr(err);
     } finally {
@@ -1320,6 +1369,42 @@ export function VaultView({
             <HardDrive className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Espaço & Duplicados</span>
           </button>
+
+          {moveJobsData &&
+            (moveJobsData.active_count > 0 ||
+              moveJobsData.pending_conflicts_count > 0 ||
+              moveJobsData.jobs.length > 0) && (
+              <button
+                type="button"
+                onClick={() => {
+                  loadVaultMoveJobs();
+                  setMoveJobsOpen(true);
+                }}
+                className={`btn-secondary py-1.5 px-2.5 text-xs ${
+                  moveJobsData.active_count > 0
+                    ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
+                    : moveJobsData.pending_conflicts_count > 0
+                    ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+                    : ''
+                }`}
+                title="Movimentações em segundo plano e conflitos dentro do Cofre"
+              >
+                {moveJobsData.active_count > 0 ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : moveJobsData.pending_conflicts_count > 0 ? (
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                ) : (
+                  <FolderInput className="h-3.5 w-3.5" />
+                )}
+                <span className="font-mono text-[11px]">
+                  {moveJobsData.active_count > 0
+                    ? `${moveJobsData.jobs[0]?.processed ?? 0}/${moveJobsData.jobs[0]?.total ?? 0}`
+                    : moveJobsData.pending_conflicts_count > 0
+                    ? `${moveJobsData.pending_conflicts_count} conflito(s)`
+                    : 'Movimentos'}
+                </span>
+              </button>
+            )}
 
           <button
             type="button"
@@ -3042,6 +3127,35 @@ export function VaultView({
                 </option>
               ))}
             </select>
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-zinc-400">Se houver conflito de nome:</div>
+              <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setBatchMovePolicy('review')}
+                  className={`rounded-lg border px-2.5 py-1.5 text-left transition ${
+                    batchMovePolicy === 'review'
+                      ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200'
+                      : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  <strong className="block">Revisar (padrão)</strong>
+                  <span className="text-[10px] opacity-80">Analisa e guarda p/ decidir</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBatchMovePolicy('rename')}
+                  className={`rounded-lg border px-2.5 py-1.5 text-left transition ${
+                    batchMovePolicy === 'rename'
+                      ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
+                      : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  <strong className="block">Renomear auto</strong>
+                  <span className="text-[10px] opacity-80">Adiciona (1), (2)...</span>
+                </button>
+              </div>
+            </div>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
@@ -3052,12 +3166,24 @@ export function VaultView({
                 Cancelar
               </button>
               <button type="submit" disabled={batchBusy} className="btn-primary text-xs">
-                {batchBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Mover'}
+                {batchBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Mover em 2º plano'}
               </button>
             </div>
           </form>
         </div>
       )}
+
+      {/* Modal Movimentações & Conflitos (Cofre destrancado) */}
+      <MoveJobsModal
+        open={Boolean(moveJobsOpen && status?.unlocked)}
+        source="vault"
+        jobsData={moveJobsData}
+        onRefresh={loadVaultMoveJobs}
+        onChanged={() => loadOpen(openPath)}
+        onClose={() => setMoveJobsOpen(false)}
+        onNotify={onNotify}
+        onError={handleVaultErr}
+      />
 
       {/* Modal Metadados (Cofre Opção A) */}
       <MediaMetadataModal

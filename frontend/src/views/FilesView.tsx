@@ -1,5 +1,6 @@
 import { DragEvent, FormEvent, TouchEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Archive,
   ArrowDown,
   ArrowUp,
@@ -64,6 +65,7 @@ import {
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
 import { ImageUpscaleModal } from '../components/ImageUpscaleModal';
 import { MediaMetadataModal } from '../components/MediaMetadataModal';
+import { MoveJobsModal } from '../components/MoveJobsModal';
 import { StorageManagerModal } from '../components/StorageManagerModal';
 import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
 import { VideoHoverThumb } from '../components/VideoHoverThumb';
@@ -71,6 +73,8 @@ import type {
   FileBookmark,
   FileEntry,
   FilesNavTarget,
+  MoveJobsResponse,
+  MovePolicy,
   NavTab,
   SubtitleTrack,
   UpscalePreviewStatus,
@@ -228,7 +232,11 @@ export function FilesView({
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   const [batchMoveOpen, setBatchMoveOpen] = useState(false);
   const [batchMoveDest, setBatchMoveDest] = useState('');
+  const [batchMovePolicy, setBatchMovePolicy] = useState<MovePolicy>('review');
   const [batchBusy, setBatchBusy] = useState(false);
+  const [moveJobsData, setMoveJobsData] = useState<MoveJobsResponse | null>(null);
+  const [moveJobsOpen, setMoveJobsOpen] = useState(false);
+  const prevMoveActiveRef = useRef(0);
   const [metadataTarget, setMetadataTarget] = useState<{ path: string; name: string } | null>(null);
   const [storageOpen, setStorageOpen] = useState(false);
   const [storageTab, setStorageTab] = useState<'storage' | 'duplicates'>('storage');
@@ -887,21 +895,56 @@ export function FilesView({
     [entries, selectedPaths]
   );
 
+  const loadMoveJobs = useCallback(async () => {
+    try {
+      const data = await api.listMoveJobs();
+      const prevAct = prevMoveActiveRef.current;
+      prevMoveActiveRef.current = data.active_count;
+      setMoveJobsData(data);
+      if (prevAct > 0 && data.active_count === 0) {
+        const latest = data.jobs[0];
+        if (latest) {
+          onNotify(
+            latest.pending_conflicts > 0 || latest.error_count > 0 ? 'err' : 'ok',
+            `Movimentação concluída: ${latest.moved} movido(s)${
+              latest.pending_conflicts > 0 ? ` · ${latest.pending_conflicts} conflito(s) p/ revisar` : ''
+            }${latest.error_count > 0 ? ` · ${latest.error_count} erro(s)` : ''}.`
+          );
+        }
+        invalidateAllDirs();
+        loadDir(currentPath, undefined, { force: true });
+      }
+    } catch {
+      // ignore transient errors while polling
+    }
+  }, [currentPath, loadDir, onNotify]);
+
+  useEffect(() => {
+    loadMoveJobs();
+  }, [loadMoveJobs]);
+
+  useEffect(() => {
+    if ((moveJobsData?.active_count || 0) <= 0) return;
+    const id = window.setInterval(loadMoveJobs, 1500);
+    return () => window.clearInterval(id);
+  }, [moveJobsData?.active_count, loadMoveJobs]);
+
   const handleBatchMove = async (e: FormEvent) => {
     e.preventDefault();
     if (selectedPaths.size === 0 || !batchMoveDest.trim()) return;
     setBatchBusy(true);
     try {
-      const res = await api.batchMoveFiles(Array.from(selectedPaths), batchMoveDest.trim());
+      const count = selectedPaths.size;
+      await api.startMoveJob(Array.from(selectedPaths), batchMoveDest.trim(), batchMovePolicy);
       onNotify(
-        res.failed > 0 ? 'err' : 'ok',
-        `${res.moved || 0} item(ns) movido(s)${res.failed > 0 ? ` · ${res.failed} falha(s)` : ''}.`
+        'ok',
+        `Movendo ${count} item(ns) em segundo plano. Você pode sair desta aba normalmente.`
       );
       setBatchMoveOpen(false);
       setSelectMode(false);
       setSelectedPaths(new Set());
-      invalidateAllDirs();
-      await loadDir(currentPath, undefined, { force: true });
+      prevMoveActiveRef.current = Math.max(prevMoveActiveRef.current, 1);
+      await loadMoveJobs();
     } catch (err) {
       handleError(err);
     } finally {
@@ -1604,6 +1647,42 @@ export function FilesView({
             <HardDrive className="h-3.5 w-3.5" />
             <span className="hidden lg:inline">Espaço</span>
           </button>
+
+          {moveJobsData &&
+            (moveJobsData.active_count > 0 ||
+              moveJobsData.pending_conflicts_count > 0 ||
+              moveJobsData.jobs.length > 0) && (
+              <button
+                type="button"
+                onClick={() => {
+                  loadMoveJobs();
+                  setMoveJobsOpen(true);
+                }}
+                className={`btn-secondary py-1.5 px-2.5 text-xs ${
+                  moveJobsData.active_count > 0
+                    ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
+                    : moveJobsData.pending_conflicts_count > 0
+                    ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+                    : ''
+                }`}
+                title="Movimentações em segundo plano e conflitos para revisar"
+              >
+                {moveJobsData.active_count > 0 ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : moveJobsData.pending_conflicts_count > 0 ? (
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                ) : (
+                  <FolderInput className="h-3.5 w-3.5" />
+                )}
+                <span className="font-mono text-[11px]">
+                  {moveJobsData.active_count > 0
+                    ? `${moveJobsData.jobs[0]?.processed ?? 0}/${moveJobsData.jobs[0]?.total ?? 0}`
+                    : moveJobsData.pending_conflicts_count > 0
+                    ? `${moveJobsData.pending_conflicts_count} conflito(s)`
+                    : 'Movimentos'}
+                </span>
+              </button>
+            )}
 
           <button
             type="button"
@@ -2340,6 +2419,35 @@ export function FilesView({
                 ))}
               </div>
             )}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-zinc-400">Se houver conflito de nome:</div>
+              <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setBatchMovePolicy('review')}
+                  className={`rounded-lg border px-2.5 py-1.5 text-left transition ${
+                    batchMovePolicy === 'review'
+                      ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200'
+                      : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  <strong className="block">Revisar (padrão)</strong>
+                  <span className="text-[10px] opacity-80">Analisa e guarda p/ decidir</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBatchMovePolicy('rename')}
+                  className={`rounded-lg border px-2.5 py-1.5 text-left transition ${
+                    batchMovePolicy === 'rename'
+                      ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
+                      : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  <strong className="block">Renomear auto</strong>
+                  <span className="text-[10px] opacity-80">Adiciona (1), (2)...</span>
+                </button>
+              </div>
+            </div>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
@@ -2350,12 +2458,27 @@ export function FilesView({
                 Cancelar
               </button>
               <button type="submit" disabled={batchBusy || !batchMoveDest.trim()} className="btn-primary text-xs">
-                {batchBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Mover aqui'}
+                {batchBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Mover em 2º plano'}
               </button>
             </div>
           </form>
         </div>
       )}
+
+      {/* Modal Movimentações & Conflitos */}
+      <MoveJobsModal
+        open={moveJobsOpen}
+        source="files"
+        jobsData={moveJobsData}
+        onRefresh={loadMoveJobs}
+        onChanged={() => {
+          invalidateAllDirs();
+          loadDir(currentPath, undefined, { force: true });
+        }}
+        onClose={() => setMoveJobsOpen(false)}
+        onNotify={onNotify}
+        onError={handleError}
+      />
 
       {/* Modal Metadados */}
       <MediaMetadataModal

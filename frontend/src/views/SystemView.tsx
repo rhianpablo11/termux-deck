@@ -2460,6 +2460,34 @@ export function SystemView({
             </div>
           </div>
 
+          {/* Conflito de maiúsculas/minúsculas ao mover */}
+          <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12]/60 p-4">
+            <label className="flex items-start justify-between gap-3 cursor-pointer">
+              <div className="space-y-0.5">
+                <div className="text-xs font-medium text-zinc-200">
+                  Conflito de maiúsculas/minúsculas ao mover (<code>abc.mp4</code> vs <code>ABC.mp4</code>)
+                </div>
+                <p className="text-[11px] text-zinc-500">
+                  Por padrão, no Linux e no Cofre arquivos que diferem apenas em maiúsculas/minúsculas coexistem. Ative para tratá-los como conflito e enviar para revisão.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={Boolean(mediaCfg.move_case_insensitive_conflict)}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  quickSaveMediaPatch(
+                    { move_case_insensitive_conflict: checked },
+                    checked
+                      ? 'Salvo: nomes que mudam só maiúsc./minúsc. serão enviados para revisão.'
+                      : 'Salvo: nomes com maiúsc./minúsc. diferentes voltarão a coexistir.'
+                  );
+                }}
+                className="mt-1 h-4 w-4 accent-emerald-500 shrink-0"
+              />
+            </label>
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             {mediaCfgMsg ? (
               <p className={`text-xs ${mediaCfgMsg.type === 'ok' ? 'text-emerald-400' : 'text-red-400'}`}>
