@@ -634,7 +634,7 @@ export function DownloaderView({
             </form>
 
             {imageProbe && (
-              <div className="rounded-2xl border border-sky-500/25 bg-[#0A0D14]/90 p-3.5 space-y-3 preserve-dark">
+              <div className="rounded-2xl border border-sky-500/25 bg-[#0A0D14]/90 p-3.5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="min-w-0">
                     <div className="font-semibold text-zinc-100 truncate max-w-md">
@@ -701,7 +701,7 @@ export function DownloaderView({
                     </label>
                     {imageCreateSubfolder && (
                       <input
-                        className="rounded-lg border border-white/[0.12] bg-black/50 px-2 py-1 font-mono text-[11px] text-zinc-100 w-44 outline-none focus:border-sky-500/60"
+                        className="input-dark py-1 px-2 font-mono text-[11px] w-44"
                         value={imageSubfolder}
                         onChange={(e) => setImageSubfolder(e.target.value)}
                         placeholder="nome_da_pasta"
@@ -756,7 +756,7 @@ export function DownloaderView({
                           >
                             <Check className="h-3 w-3" strokeWidth={3} />
                           </span>
-                          <span className="absolute bottom-1 right-1 rounded bg-black/70 px-1 py-0.5 font-mono text-[9px] uppercase text-white">
+                          <span className="preserve-dark absolute bottom-1 right-1 rounded bg-black/70 px-1 py-0.5 font-mono text-[9px] uppercase text-white">
                             {img.ext}
                           </span>
                         </div>

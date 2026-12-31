@@ -1,6 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Activity,
   ArrowDownUp,
   Check,
   Copy,
@@ -20,6 +19,7 @@ import {
   Sun,
   Terminal,
 } from 'lucide-react';
+import { DeckLogo } from './components/DeckLogo';
 import { LogDrawer } from './components/LogDrawer';
 import { LoginScreen } from './components/LoginScreen';
 import { clearAllPreviewCache } from './components/VideoHoverThumb';
@@ -424,7 +424,7 @@ export default function App() {
         <div className="min-h-0 overflow-y-auto no-scrollbar">
           <div className="flex items-center gap-3 px-2 py-1.5 mb-5">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500/25 to-sky-500/15 border border-emerald-500/30 shadow-inner">
-              <Activity className="h-5 w-5 text-emerald-400" />
+              <DeckLogo className="h-5 w-5 text-emerald-400" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
@@ -549,7 +549,7 @@ export default function App() {
         <header className="glass-chrome sticky top-0 z-30 flex items-center justify-between border-b px-4 sm:px-6 h-14 sm:h-16">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="md:hidden flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 border border-emerald-500/30">
-              <Activity className="h-4 w-4 text-emerald-400" />
+              <DeckLogo className="h-4 w-4 text-emerald-400" />
             </div>
             <h1 className="heading-section text-sm sm:text-base font-semibold text-zinc-100 truncate">
               {visibleNavItems.find((i) => i.id === tab)?.label}

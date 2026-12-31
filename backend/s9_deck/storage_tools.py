@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 
-from .config import DECK_DIR
+from .config import DECK_DIR, load_json, save_json_atomic
 from .file_manager import _AUDIO_EXTS, _IMAGE_EXTS, _VIDEO_EXTS, _is_forbidden, guess_media_type
 
 VAULT_DIR = (DECK_DIR / "vault").resolve()
@@ -794,6 +794,37 @@ def _compute_video_dhash(fp: Path, st: os.stat_result, cache_dir: Optional[Path]
     return None
 
 
+_DUP_CACHE_PUBLIC = (DECK_DIR / "dup_index.json").resolve()
+_DUP_CACHE_VAULT = (VAULT_DIR / ".cache" / "dup_index.json").resolve()
+_DUP_CACHE_MAX_ENTRIES = 12000
+
+
+def _load_dup_cache(cache_path: Path) -> Dict[str, Dict[str, Any]]:
+    try:
+        data = load_json(cache_path, {})
+        if isinstance(data, dict) and data.get("version") == 1 and isinstance(data.get("entries"), dict):
+            return data["entries"]
+    except Exception:
+        pass
+    return {}
+
+
+def _save_dup_cache(cache_path: Path, entries: Dict[str, Dict[str, Any]]) -> None:
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        if len(entries) > _DUP_CACHE_MAX_ENTRIES:
+            # Trim oldest-seen entries deterministically by insertion order
+            keep_keys = list(entries.keys())[-_DUP_CACHE_MAX_ENTRIES:]
+            entries = {k: entries[k] for k in keep_keys}
+        save_json_atomic(cache_path, {"version": 1, "entries": entries})
+        try:
+            os.chmod(cache_path, 0o600)
+        except OSError:
+            pass
+    except Exception:
+        pass
+
+
 def _visual_keep_sort_key(item: Tuple[Path, os.stat_result, Optional[int], Optional[int], Optional[float]]):
     fp, st, w, h, _dur = item
     pixels = (w or 0) * (h or 0)
@@ -808,14 +839,53 @@ def _scan_dup_root(
     max_groups: int = 100,
     include_visual: bool = False,
     max_distance: int = 8,
-) -> Tuple[List[Dict[str, Any]], int, int, List[Dict[str, Any]], int, int]:
+    recursive: bool = True,
+    exclude_dirs: Optional[List[str]] = None,
+) -> Tuple[List[Dict[str, Any]], int, int, List[Dict[str, Any]], int, int, List[str], int, int]:
     if not root_dir.exists() or not root_dir.is_dir():
-        return [], 0, 0, [], 0, 0
+        return [], 0, 0, [], 0, 0, [], 0, 0
+
+    cache_path = _DUP_CACHE_VAULT if is_vault else _DUP_CACHE_PUBLIC
+    dup_cache = _load_dup_cache(cache_path)
+    cache_hits = 0
+    cache_computed = 0
+    cache_dirty = False
+    exclude_set = {d.strip().strip("/") for d in (exclude_dirs or []) if d and d.strip()}
+    subfolders: List[str] = []
+    seen_cache_keys = set()
+
     by_size: Dict[int, List[Tuple[Path, os.stat_result]]] = defaultdict(list)
     all_visual_candidates: List[Tuple[Path, os.stat_result]] = []
     deck_s = str(DECK_DIR.resolve())
     vault_s = str(VAULT_DIR)
     scanned = 0
+
+    def _display_path(fp: Path) -> str:
+        if is_vault:
+            try:
+                return str(fp.relative_to(VAULT_OPEN_DIR)).replace("\\", "/")
+            except ValueError:
+                return fp.name
+        return str(fp)
+
+    def _cache_entry(fp: Path, st: os.stat_result) -> Tuple[str, Dict[str, Any], bool]:
+        key = _display_path(fp)
+        seen_cache_keys.add(key)
+        cur = dup_cache.get(key)
+        if cur and cur.get("s") == int(st.st_size) and cur.get("m") == int(st.st_mtime_ns):
+            return key, cur, True
+        fresh: Dict[str, Any] = {
+            "s": int(st.st_size),
+            "m": int(st.st_mtime_ns),
+            "ph": None,
+            "fh": None,
+            "dh": None,
+            "w": None,
+            "h": None,
+            "dur": None,
+        }
+        dup_cache[key] = fresh
+        return key, fresh, False
 
     for dirpath, dirnames, filenames in os.walk(root_dir, followlinks=False):
         dp = Path(dirpath)
@@ -836,9 +906,16 @@ def _scan_dup_root(
                 if _is_forbidden(cand):
                     continue
                 next_dirs.append(d)
-            dirnames[:] = next_dirs
+            dirnames[:] = sorted(next_dirs, key=str.lower)
         else:
-            dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            dirnames[:] = sorted((d for d in dirnames if not d.startswith(".")), key=str.lower)
+
+        if dp == root_dir:
+            subfolders = list(dirnames)
+            if not recursive:
+                dirnames[:] = []
+            elif exclude_set:
+                dirnames[:] = [d for d in dirnames if d not in exclude_set]
 
         for fname in filenames:
             if fname.startswith(".") or ".upscale.tmp." in fname:
@@ -860,33 +937,43 @@ def _scan_dup_root(
                 if suf in _IMAGE_EXTS or suf in _VIDEO_EXTS:
                     all_visual_candidates.append((fp, st))
 
-    # Stage 2: partial SHA-256 on colliding sizes
+    # Stage 2: partial SHA-256 on colliding sizes (cached!)
     by_partial: Dict[Tuple[int, str], List[Tuple[Path, os.stat_result]]] = defaultdict(list)
     for sz, items in by_size.items():
         if len(items) < 2:
             continue
         for fp, st in items:
-            ph = _partial_hash(fp, sz)
+            _k, centry, _was_hit = _cache_entry(fp, st)
+            ph = centry.get("ph")
+            if ph:
+                cache_hits += 1
+            else:
+                ph = _partial_hash(fp, sz)
+                if ph:
+                    centry["ph"] = ph
+                    cache_computed += 1
+                    cache_dirty = True
             if ph:
                 by_partial[(sz, ph)].append((fp, st))
 
-    # Stage 3: full SHA-256 on partial-hash collisions
+    # Stage 3: full SHA-256 on partial-hash collisions (cached!)
     by_full: Dict[str, List[Tuple[Path, os.stat_result]]] = defaultdict(list)
     for (_sz, _ph), items in by_partial.items():
         if len(items) < 2:
             continue
         for fp, st in items:
-            fh = _full_hash(fp)
+            _k, centry, _was_hit = _cache_entry(fp, st)
+            fh = centry.get("fh")
+            if fh:
+                cache_hits += 1
+            else:
+                fh = _full_hash(fp)
+                if fh:
+                    centry["fh"] = fh
+                    cache_computed += 1
+                    cache_dirty = True
             if fh:
                 by_full[fh].append((fp, st))
-
-    def _display_path(fp: Path) -> str:
-        if is_vault:
-            try:
-                return str(fp.relative_to(VAULT_OPEN_DIR)).replace("\\", "/")
-            except ValueError:
-                return fp.name
-        return str(fp)
 
     groups: List[Dict[str, Any]] = []
     wasted_total = 0
@@ -901,8 +988,30 @@ def _scan_dup_root(
         wasted = sz * (len(items) - 1)
         wasted_total += wasted
         files_out = []
-        # Identical bytes share identical media metadata — probe only first file!
-        rep_info = _quick_media_info(items[0][0], items[0][1])
+        # Reuse cached dimensions/duration when available
+        rep_fp, rep_st = items[0]
+        _rk, rep_ce, _wh = _cache_entry(rep_fp, rep_st)
+        ext_rep = rep_fp.suffix.lower().lstrip(".")
+        is_img_rep = rep_fp.suffix.lower() in _IMAGE_EXTS
+        is_vid_rep = rep_fp.suffix.lower() in _VIDEO_EXTS
+        if (is_img_rep and rep_ce.get("w") is not None) or (is_vid_rep and rep_ce.get("dur") is not None) or (not is_img_rep and not is_vid_rep):
+            rep_info = {
+                "ext": ext_rep,
+                "is_image": is_img_rep,
+                "is_video": is_vid_rep,
+                "width": rep_ce.get("w"),
+                "height": rep_ce.get("h"),
+                "duration": rep_ce.get("dur"),
+            }
+        else:
+            rep_info = _quick_media_info(rep_fp, rep_st)
+            if rep_info.get("width") is not None:
+                rep_ce["w"] = rep_info["width"]
+                rep_ce["h"] = rep_info["height"]
+                cache_dirty = True
+            if rep_info.get("duration") is not None:
+                rep_ce["dur"] = rep_info["duration"]
+                cache_dirty = True
         for idx, (fp, st) in enumerate(items):
             exact_group_map[fp] = sha[:16]
             media_info_cache[fp] = rep_info
@@ -934,7 +1043,7 @@ def _scan_dup_root(
     groups.sort(key=lambda g: g["wasted_bytes"], reverse=True)
     exact_groups_out = groups[:max_groups]
 
-    # Stage 4: Visual similarity (64-bit dHash perceptual clustering)
+    # Stage 4: Visual similarity (64-bit dHash perceptual clustering, cached!)
     visual_groups_out: List[Dict[str, Any]] = []
     visual_wasted = 0
     visual_scanned = 0
@@ -945,7 +1054,6 @@ def _scan_dup_root(
         cache_dir = (VAULT_DIR / ".cache" / "thumbs") if is_vault else THUMB_CACHE_DIR
         img_entries: List[Tuple[Path, os.stat_result, int, Optional[int], Optional[int]]] = []
         vid_entries: List[Tuple[Path, os.stat_result, int]] = []
-        # Representative per exact SHA-256 group avoids re-clustering exact twins
         seen_exact_rep = set()
         img_limit = 600
         vid_limit = 150
@@ -957,19 +1065,47 @@ def _scan_dup_root(
                     continue
                 seen_exact_rep.add(eg)
             suf = fp.suffix.lower()
+            _ck, centry, _wh = _cache_entry(fp, st)
             if suf in _IMAGE_EXTS and len(img_entries) < img_limit:
+                dh_hex = centry.get("dh")
+                if isinstance(dh_hex, str) and dh_hex:
+                    try:
+                        dh_val = int(dh_hex, 16)
+                        img_entries.append((fp, st, dh_val, centry.get("w"), centry.get("h")))
+                        visual_scanned += 1
+                        cache_hits += 1
+                        continue
+                    except ValueError:
+                        pass
                 res = _compute_image_dhash(fp)
                 if res is not None:
                     dh, w, h = res
+                    centry["dh"] = f"{dh:016x}"
+                    centry["w"] = w
+                    centry["h"] = h
+                    cache_computed += 1
+                    cache_dirty = True
                     img_entries.append((fp, st, dh, w, h))
                     visual_scanned += 1
             elif suf in _VIDEO_EXTS and len(vid_entries) < vid_limit:
+                dh_hex = centry.get("dh")
+                if isinstance(dh_hex, str) and dh_hex:
+                    try:
+                        dh_val = int(dh_hex, 16)
+                        vid_entries.append((fp, st, dh_val))
+                        visual_scanned += 1
+                        cache_hits += 1
+                        continue
+                    except ValueError:
+                        pass
                 allow_ff = ffmpeg_budget > 0
                 dh = _compute_video_dhash(fp, st, cache_dir=cache_dir, allow_ffmpeg=allow_ff)
                 if allow_ff and dh is not None:
-                    # Only decrement budget softly for uncached videos
                     ffmpeg_budget -= 1
                 if dh is not None:
+                    centry["dh"] = f"{dh:016x}"
+                    cache_computed += 1
+                    cache_dirty = True
                     vid_entries.append((fp, st, dh))
                     visual_scanned += 1
 
@@ -977,7 +1113,7 @@ def _scan_dup_root(
             entries: List[Tuple[Path, os.stat_result, int, Optional[int], Optional[int]]],
             kind_label: str,
         ) -> None:
-            nonlocal visual_wasted
+            nonlocal visual_wasted, cache_dirty
             n = len(entries)
             if n < 2:
                 return
@@ -1021,14 +1157,35 @@ def _scan_dup_root(
                     fp, st, _dh, w, h = entries[idx]
                     info = media_info_cache.get(fp)
                     if info is None:
-                        info = _quick_media_info(fp, st) if kind_label == "videos" else {
-                            "ext": fp.suffix.lower().lstrip("."),
-                            "is_image": True,
-                            "is_video": False,
-                            "width": w,
-                            "height": h,
-                            "duration": None,
-                        }
+                        _ck, ce, _wh = _cache_entry(fp, st)
+                        if kind_label == "videos":
+                            if ce.get("dur") is not None:
+                                info = {
+                                    "ext": fp.suffix.lower().lstrip("."),
+                                    "is_image": False,
+                                    "is_video": True,
+                                    "width": ce.get("w"),
+                                    "height": ce.get("h"),
+                                    "duration": ce.get("dur"),
+                                }
+                            else:
+                                info = _quick_media_info(fp, st)
+                                if info.get("width") is not None:
+                                    ce["w"] = info["width"]
+                                    ce["h"] = info["height"]
+                                    cache_dirty = True
+                                if info.get("duration") is not None:
+                                    ce["dur"] = info["duration"]
+                                    cache_dirty = True
+                        else:
+                            info = {
+                                "ext": fp.suffix.lower().lstrip("."),
+                                "is_image": True,
+                                "is_video": False,
+                                "width": w if w is not None else ce.get("w"),
+                                "height": h if h is not None else ce.get("h"),
+                                "duration": None,
+                            }
                         media_info_cache[fp] = info
                     detailed.append((fp, st, info.get("width"), info.get("height"), info.get("duration")))
 
@@ -1073,7 +1230,35 @@ def _scan_dup_root(
         visual_groups_out.sort(key=lambda g: g["wasted_bytes"], reverse=True)
         visual_groups_out = visual_groups_out[:50]
 
-    return exact_groups_out, wasted_total, scanned, visual_groups_out, visual_wasted, visual_scanned
+    # Prune deleted paths under root_dir on full recursive scans
+    if recursive and not exclude_set:
+        root_prefix = "" if is_vault else (str(root_dir).rstrip(os.sep) + os.sep)
+        stale_keys = [
+            k
+            for k in list(dup_cache.keys())
+            if k not in seen_cache_keys
+            and (is_vault or k.startswith(root_prefix))
+            and not (VAULT_OPEN_DIR / k if is_vault else Path(k)).exists()
+        ]
+        if stale_keys:
+            for sk in stale_keys:
+                dup_cache.pop(sk, None)
+            cache_dirty = True
+
+    if cache_dirty:
+        _save_dup_cache(cache_path, dup_cache)
+
+    return (
+        exact_groups_out,
+        wasted_total,
+        scanned,
+        visual_groups_out,
+        visual_wasted,
+        visual_scanned,
+        subfolders,
+        cache_hits,
+        cache_computed,
+    )
 
 
 def find_duplicates(
@@ -1081,6 +1266,8 @@ def find_duplicates(
     vault_unlocked: bool = False,
     include_visual: bool = False,
     vault_only: bool = False,
+    recursive: bool = True,
+    exclude_dirs: Optional[List[str]] = None,
     min_size_bytes: int = 1024,
     max_groups: int = 100,
 ) -> Dict[str, Any]:
@@ -1090,14 +1277,29 @@ def find_duplicates(
     vis_groups: List[Dict[str, Any]] = []
     vis_wasted = 0
     vis_scanned = 0
+    pub_subfolders: List[str] = []
+    c_hits = 0
+    c_comp = 0
 
     if not vault_only:
-        groups, wasted, scanned, vis_groups, vis_wasted, vis_scanned = _scan_dup_root(
+        (
+            groups,
+            wasted,
+            scanned,
+            vis_groups,
+            vis_wasted,
+            vis_scanned,
+            pub_subfolders,
+            c_hits,
+            c_comp,
+        ) = _scan_dup_root(
             scan_root.resolve(),
             is_vault=False,
             min_size=min_size_bytes,
             max_groups=max_groups,
             include_visual=include_visual,
+            recursive=recursive,
+            exclude_dirs=exclude_dirs,
         )
 
     v_groups: List[Dict[str, Any]] = []
@@ -1106,13 +1308,28 @@ def find_duplicates(
     v_vis_groups: List[Dict[str, Any]] = []
     v_vis_wasted = 0
     v_vis_scanned = 0
+    v_subfolders: List[str] = []
+    vc_hits = 0
+    vc_comp = 0
     if vault_unlocked:
-        v_groups, v_wasted, v_scanned, v_vis_groups, v_vis_wasted, v_vis_scanned = _scan_dup_root(
+        (
+            v_groups,
+            v_wasted,
+            v_scanned,
+            v_vis_groups,
+            v_vis_wasted,
+            v_vis_scanned,
+            v_subfolders,
+            vc_hits,
+            vc_comp,
+        ) = _scan_dup_root(
             VAULT_OPEN_DIR,
             is_vault=True,
             min_size=min_size_bytes,
             max_groups=max_groups,
             include_visual=include_visual,
+            recursive=recursive,
+            exclude_dirs=exclude_dirs if vault_only else None,
         )
 
     return {
@@ -1128,4 +1345,8 @@ def find_duplicates(
         "visual_groups": vis_groups,
         "vault_visual_wasted_bytes": v_vis_wasted,
         "vault_visual_groups": v_vis_groups,
+        "subfolders": v_subfolders if vault_only else pub_subfolders,
+        "recursive": recursive,
+        "cache_hits": vc_hits if vault_only else (c_hits + vc_hits),
+        "cache_computed": vc_comp if vault_only else (c_comp + vc_comp),
     }

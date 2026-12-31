@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Check,
   Columns2,
   Copy,
   Film,
@@ -15,6 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { DuplicateCompareModal } from './DuplicateCompareModal';
 import { ApiError, api } from '../lib/api';
 import { formatBytes, formatVideoDuration } from '../lib/format';
 import type { DuplicateGroup, DuplicateItem, DuplicatesReport, StorageAnalysis } from '../lib/types';
@@ -69,6 +69,8 @@ export function StorageManagerModal({
   const [tab, setTab] = useState<'storage' | 'duplicates'>(initialTab);
   const [scope, setScope] = useState<'all' | 'folder'>('all');
   const [includeVisual, setIncludeVisual] = useState(false);
+  const [recursive, setRecursive] = useState(true);
+  const [excludedDirs, setExcludedDirs] = useState<Set<string>>(new Set());
 
   const [storage, setStorage] = useState<StorageAnalysis | null>(null);
   const [storageLoading, setStorageLoading] = useState(false);
@@ -91,8 +93,13 @@ export function StorageManagerModal({
     setTab(vaultOnly ? 'duplicates' : initialTab);
     setCompareState(null);
     setErr('');
+    setExcludedDirs(new Set());
     setScope(initialTab === 'duplicates' && currentPath && !vaultOnly ? 'folder' : 'all');
   }, [open, initialTab, currentPath, vaultOnly]);
+
+  useEffect(() => {
+    setExcludedDirs(new Set());
+  }, [scope, currentPath]);
 
   const loadStorage = useCallback(async (useFolder: boolean) => {
     setStorageLoading(true);
@@ -111,40 +118,53 @@ export function StorageManagerModal({
     }
   }, [currentPath, onError]);
 
-  const loadDuplicates = useCallback(async (useFolder: boolean, visual = includeVisual) => {
-    setDupsLoading(true);
-    setErr('');
-    try {
-      const res = await api.findDuplicates(
-        !vaultOnly && useFolder && currentPath ? currentPath : undefined,
-        { includeVisual: visual, vaultOnly }
-      );
-      setDups(res);
-      // Pre-select extra exact copies (keep visual similar groups unchecked for safe user review)
-      const pubSel = new Set<string>();
-      for (const g of res.groups) {
-        for (const f of g.files) {
-          if (!f.suggested_keep) pubSel.add(f.path);
+  const loadDuplicates = useCallback(
+    async (
+      useFolder: boolean,
+      visual = includeVisual,
+      rec = recursive,
+      excl: Set<string> = excludedDirs
+    ) => {
+      setDupsLoading(true);
+      setErr('');
+      try {
+        const res = await api.findDuplicates(
+          !vaultOnly && useFolder && currentPath ? currentPath : undefined,
+          {
+            includeVisual: visual,
+            vaultOnly,
+            recursive: rec,
+            excludeDirs: rec ? Array.from(excl) : [],
+          }
+        );
+        setDups(res);
+        // Pre-select extra exact copies (keep visual similar groups unchecked for safe user review)
+        const pubSel = new Set<string>();
+        for (const g of res.groups) {
+          for (const f of g.files) {
+            if (!f.suggested_keep) pubSel.add(f.path);
+          }
         }
-      }
-      const vSel = new Set<string>();
-      for (const g of res.vault_groups) {
-        for (const f of g.files) {
-          if (!f.suggested_keep) vSel.add(f.path);
+        const vSel = new Set<string>();
+        for (const g of res.vault_groups) {
+          for (const f of g.files) {
+            if (!f.suggested_keep) vSel.add(f.path);
+          }
         }
+        setSelectedDupPaths(pubSel);
+        setSelectedVaultDupPaths(vSel);
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 423) {
+          onError?.(e);
+          return;
+        }
+        setErr(e instanceof Error ? e.message : 'Erro ao buscar duplicados.');
+      } finally {
+        setDupsLoading(false);
       }
-      setSelectedDupPaths(pubSel);
-      setSelectedVaultDupPaths(vSel);
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 423) {
-        onError?.(e);
-        return;
-      }
-      setErr(e instanceof Error ? e.message : 'Erro ao buscar duplicados.');
-    } finally {
-      setDupsLoading(false);
-    }
-  }, [currentPath, onError, includeVisual, vaultOnly]);
+    },
+    [currentPath, onError, includeVisual, vaultOnly, recursive, excludedDirs]
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -152,9 +172,9 @@ export function StorageManagerModal({
     if (tab === 'storage' && !vaultOnly) {
       loadStorage(useFolder);
     } else {
-      loadDuplicates(useFolder, includeVisual);
+      loadDuplicates(useFolder, includeVisual, recursive, excludedDirs);
     }
-  }, [open, tab, scope, currentPath, vaultOnly, includeVisual, loadStorage, loadDuplicates]);
+  }, [open, tab, scope, currentPath, vaultOnly, includeVisual, recursive, excludedDirs, loadStorage, loadDuplicates]);
 
   const totalSelectedCount = selectedDupPaths.size + selectedVaultDupPaths.size;
   const totalSelectedBytes = useMemo(() => {
@@ -676,26 +696,78 @@ export function StorageManagerModal({
 
           {tab === 'duplicates' && (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  disabled={dupsLoading}
-                  onClick={() => setIncludeVisual((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
-                    includeVisual
-                      ? 'border-violet-500/45 bg-violet-500/20 text-violet-200'
-                      : 'border-white/[0.08] bg-white/[0.04] text-zinc-300 hover:bg-white/[0.08]'
-                  }`}
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>Comparação visual (4ª etapa · dHash)</span>
-                  <span className="rounded-full bg-black/30 px-1.5 py-0.5 text-[9px] font-mono">
-                    {includeVisual ? 'ON' : 'OFF'}
-                  </span>
-                </button>
-                <span className="text-[10px] text-zinc-500">
-                  Detecta fotos/vídeos parecidos mesmo com resolução ou formato diferente.
-                </span>
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={dupsLoading}
+                    onClick={() => setIncludeVisual((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                      includeVisual
+                        ? 'border-violet-500/45 bg-violet-500/20 text-violet-200'
+                        : 'border-white/[0.08] bg-white/[0.04] text-zinc-300 hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>Comparação visual (dHash)</span>
+                    <span className="rounded-full bg-black/25 px-1.5 py-0.5 text-[9px] font-mono">
+                      {includeVisual ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={dupsLoading}
+                    onClick={() => setRecursive((r) => !r)}
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                      recursive
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-white/[0.08] bg-white/[0.04] text-zinc-300 hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    <Folder className="h-3.5 w-3.5" />
+                    <span>Incluir subpastas</span>
+                    <span className="rounded-full bg-black/25 px-1.5 py-0.5 text-[9px] font-mono">
+                      {recursive ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                </div>
+
+                {recursive && dups?.subfolders && dups.subfolders.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="text-zinc-500 mr-0.5">Subpastas:</span>
+                    {dups.subfolders.map((sf) => {
+                      const included = !excludedDirs.has(sf);
+                      return (
+                        <button
+                          key={sf}
+                          type="button"
+                          disabled={dupsLoading}
+                          onClick={() =>
+                            setExcludedDirs((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(sf)) next.delete(sf);
+                              else next.add(sf);
+                              return next;
+                            })
+                          }
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 font-mono transition ${
+                            included
+                              ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300'
+                              : 'border-white/[0.08] bg-white/[0.03] text-zinc-500 line-through'
+                          }`}
+                          title={
+                            included
+                              ? `Clique para ignorar "${sf}" na busca`
+                              : `Clique para incluir "${sf}" na busca`
+                          }
+                        >
+                          <span>{included ? '✓' : '×'}</span>
+                          <span>{sf}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {dupsLoading && (
@@ -724,6 +796,11 @@ export function StorageManagerModal({
                           ? ` · ${dups.visual_scanned} mídia(s) visuais`
                           : ''}
                       </span>
+                      {(dups.cache_hits || 0) > 0 && (
+                        <span className="rounded-full border border-sky-500/25 bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] text-sky-300">
+                          ⚡ {dups.cache_hits} em cache
+                        </span>
+                      )}
                     </div>
                     <span className="font-mono text-[11px] text-amber-300">
                       Recuperável:{' '}
@@ -812,153 +889,25 @@ export function StorageManagerModal({
       </div>
     </div>
 
-    {/* Comparador Visual Lado a Lado (fora do glass-card para nunca ser cortado por backdrop-filter) */}
-    {compareState && (() => {
-          const { group, isVault, leftIdx, rightIdx } = compareState;
-          const left = group.files[leftIdx] || group.files[0];
-          const right = group.files[rightIdx] || group.files[1] || group.files[0];
-          const renderSide = (item: DuplicateItem, idx: number, side: 'left' | 'right') => {
-            const other = side === 'left' ? right : left;
-            const checked = isVault
-              ? selectedVaultDupPaths.has(item.path)
-              : selectedDupPaths.has(item.path);
-            const imgUrl = previewUrlFor(item, isVault, true);
-            const sizeDiffPct =
-              other && other.size > 0 && other.size !== item.size
-                ? Math.round(((item.size - other.size) / other.size) * 100)
-                : 0;
-            return (
-              <div
-                className={`rounded-xl border p-3 space-y-2.5 ${
-                  checked
-                    ? 'border-red-500/45 bg-red-500/[0.06]'
-                    : 'border-emerald-500/35 bg-emerald-500/[0.04]'
-                }`}
-              >
-                {group.files.length > 2 && (
-                  <select
-                    className="input-dark py-1 text-[11px]"
-                    value={idx}
-                    onChange={(e) => {
-                      const nextIdx = Number(e.target.value);
-                      setCompareState((s) =>
-                        s ? { ...s, [side === 'left' ? 'leftIdx' : 'rightIdx']: nextIdx } : s
-                      );
-                    }}
-                  >
-                    {group.files.map((gf, gi) => (
-                      <option key={gf.path} value={gi}>
-                        #{gi + 1} · {gf.name} ({formatBytes(gf.size)})
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <div className="relative aspect-[4/3] w-full overflow-hidden rounded-lg bg-black/60 flex items-center justify-center">
-                  {imgUrl ? (
-                    <img
-                      src={imgUrl}
-                      alt={item.name}
-                      className="h-full w-full object-contain"
-                    />
-                  ) : (
-                    <Copy className="h-8 w-8 text-zinc-500" />
-                  )}
-                  {item.width && item.height && (
-                    <span className="preserve-dark absolute top-2 left-2 rounded-md bg-black/70 px-1.5 py-0.5 font-mono text-[10px] text-white">
-                      {item.width}×{item.height}
-                    </span>
-                  )}
-                  <span className="preserve-dark absolute bottom-2 right-2 rounded-md bg-black/70 px-1.5 py-0.5 font-mono text-[10px] text-white">
-                    {formatBytes(item.size)}
-                    {sizeDiffPct !== 0 ? ` (${sizeDiffPct > 0 ? '+' : ''}${sizeDiffPct}%)` : ''}
-                  </span>
-                </div>
-                <div className="space-y-1 text-[11px]">
-                  <div className="truncate font-semibold text-zinc-100" title={item.name}>
-                    {item.name}
-                  </div>
-                  <div className="truncate font-mono text-[10px] text-zinc-500" title={item.path}>
-                    {item.path}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[10px] text-zinc-400">
-                    {item.duration != null && item.duration > 0 && (
-                      <span>{formatVideoDuration(item.duration)}</span>
-                    )}
-                    {item.modified > 0 && <span>{formatDate(item.modified)}</span>}
-                    {item.ext && <span className="uppercase">{item.ext}</span>}
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (checked) toggleDup(isVault, item.path);
-                    }}
-                    className={`inline-flex items-center justify-center gap-1 rounded-lg border py-1.5 text-[11px] font-medium transition ${
-                      !checked
-                        ? 'border-emerald-500/45 bg-emerald-500/20 text-emerald-300'
-                        : 'border-white/[0.08] bg-white/[0.04] text-zinc-400 hover:text-zinc-100'
-                    }`}
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    Manter
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!checked) toggleDup(isVault, item.path);
-                    }}
-                    className={`inline-flex items-center justify-center gap-1 rounded-lg border py-1.5 text-[11px] font-medium transition ${
-                      checked
-                        ? 'border-red-500/45 bg-red-500/20 text-red-300'
-                        : 'border-white/[0.08] bg-white/[0.04] text-zinc-400 hover:text-zinc-100'
-                    }`}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Apagar
-                  </button>
-                </div>
-              </div>
-            );
-          };
-
-          return (
-            <div
-              className="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 backdrop-blur-md p-3 sm:p-5"
-              onClick={() => setCompareState(null)}
-            >
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="glass-card w-full max-w-4xl max-h-[92dvh] overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2 min-w-0">
-                    <Columns2 className="h-4 w-4 text-sky-400 shrink-0" />
-                    <h4 className="text-sm font-semibold text-zinc-100">
-                      Comparação visual lado a lado
-                    </h4>
-                    <span className="rounded-full border border-violet-500/30 bg-violet-500/15 px-2 py-0.5 font-mono text-[10px] text-violet-200">
-                      {group.match_type === 'visual'
-                        ? `~${group.similarity_pct ?? 90}% similar`
-                        : 'SHA-256 exato'}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setCompareState(null)}
-                    className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {renderSide(left, leftIdx, 'left')}
-                  {renderSide(right, rightIdx, 'right')}
-                </div>
-              </div>
-            </div>
-          );
-        })()}
+    {/* Comparador Visual & Vídeos Sincronizados (fora do glass-card para nunca ser cortado por backdrop-filter) */}
+    {compareState && (
+      <DuplicateCompareModal
+        group={compareState.group}
+        isVault={compareState.isVault}
+        leftIdx={compareState.leftIdx}
+        rightIdx={compareState.rightIdx}
+        selectedPaths={
+          compareState.isVault ? selectedVaultDupPaths : selectedDupPaths
+        }
+        onChangeSideIdx={(side, idx) =>
+          setCompareState((s) =>
+            s ? { ...s, [side === 'left' ? 'leftIdx' : 'rightIdx']: idx } : s
+          )
+        }
+        onTogglePath={(p) => toggleDup(compareState.isVault, p)}
+        onClose={() => setCompareState(null)}
+      />
+    )}
     </>
   );
 }

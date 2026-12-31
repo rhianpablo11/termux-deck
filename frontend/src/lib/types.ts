@@ -888,6 +888,10 @@ export interface DuplicatesReport {
   visual_groups?: DuplicateGroup[];
   vault_visual_wasted_bytes?: number;
   vault_visual_groups?: DuplicateGroup[];
+  subfolders?: string[];
+  recursive?: boolean;
+  cache_hits?: number;
+  cache_computed?: number;
 }
 
 export interface FilesNavTarget {

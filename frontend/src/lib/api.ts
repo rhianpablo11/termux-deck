@@ -320,11 +320,23 @@ export const api = {
     request<StorageAnalysis>(
       `/api/files/storage${path ? `?path=${encodeURIComponent(path)}` : ''}`
     ),
-  findDuplicates: (path?: string, opts?: { includeVisual?: boolean; vaultOnly?: boolean }) => {
+  findDuplicates: (
+    path?: string,
+    opts?: {
+      includeVisual?: boolean;
+      vaultOnly?: boolean;
+      recursive?: boolean;
+      excludeDirs?: string[];
+    }
+  ) => {
     const params = new URLSearchParams();
     if (path) params.set('path', path);
     if (opts?.includeVisual) params.set('include_visual', 'true');
     if (opts?.vaultOnly) params.set('vault_only', 'true');
+    if (opts?.recursive === false) params.set('recursive', 'false');
+    if (opts?.excludeDirs && opts.excludeDirs.length > 0) {
+      for (const d of opts.excludeDirs) params.append('exclude_dir', d);
+    }
     const qs = params.toString();
     return request<DuplicatesReport>(`/api/files/duplicates${qs ? `?${qs}` : ''}`);
   },

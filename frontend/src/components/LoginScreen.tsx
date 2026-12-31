@@ -1,6 +1,5 @@
 import { FormEvent, useState } from 'react';
 import {
-  Activity,
   Cpu,
   Eye,
   EyeOff,
@@ -15,6 +14,7 @@ import {
   Terminal,
   User,
 } from 'lucide-react';
+import { DeckLogo } from './DeckLogo';
 import { api } from '../lib/api';
 import type { ThemePreference } from '../lib/theme';
 import type { AuthStatus } from '../lib/types';
@@ -118,7 +118,7 @@ export function LoginScreen({
       <header className="glass-chrome sticky top-0 z-20 flex items-center justify-between border-b px-4 sm:px-8 h-14">
         <div className="flex items-center gap-2.5">
           <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500/25 to-sky-500/15 border border-emerald-500/30">
-            <Activity className="h-4 w-4 text-emerald-400" />
+            <DeckLogo className="h-4 w-4 text-emerald-400" />
           </div>
           <span className="text-sm font-semibold tracking-tight text-zinc-50">
             Termux Deck
