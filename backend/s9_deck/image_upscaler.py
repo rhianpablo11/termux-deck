@@ -137,7 +137,14 @@ def probe_image(src: Path) -> Dict[str, Any]:
     }
 
 
-def _estimate_image_seconds(in_w: int, in_h: int, scale: int, profile: str, ai_model: str = "general_v3") -> int:
+def _estimate_image_seconds(
+    in_w: int,
+    in_h: int,
+    scale: int,
+    profile: str,
+    ai_model: str = "general_v3",
+    has_alpha: bool = False,
+) -> int:
     in_px = float(in_w * in_h)
     dst_px = in_px * float(scale * scale)
     if profile == "fast":
@@ -148,11 +155,19 @@ def _estimate_image_seconds(in_w: int, in_h: int, scale: int, profile: str, ai_m
     l_mult = float(spec.get("local_mult", 0.56))
     passes = 1 if int(spec.get("scale", 4)) >= scale else 2
     base_pxs = 88_900.0 * l_mult
-    return max(2, int(round((in_px / max(1000.0, base_pxs)) * passes + 2.0)))
+    alpha_mult = 1.85 if has_alpha else 1.0
+    load_overhead = 4.0 if ai_model == "high_fidelity" else 2.0
+    return max(2, int(round((in_px / max(1000.0, base_pxs)) * passes * alpha_mult + load_overhead)))
 
 
 def _estimate_remote_image_seconds(
-    in_w: int, in_h: int, scale: int, profile: str, worker: Optional[Dict[str, Any]], ai_model: str = "high_fidelity"
+    in_w: int,
+    in_h: int,
+    scale: int,
+    profile: str,
+    worker: Optional[Dict[str, Any]],
+    ai_model: str = "high_fidelity",
+    has_alpha: bool = False,
 ) -> Optional[int]:
     if not worker:
         return None
@@ -165,8 +180,9 @@ def _estimate_remote_image_seconds(
     r_mult = float(spec.get("remote_mult", 0.06))
     in_px = float(in_w * in_h)
     passes = 1 if int(spec.get("scale", 4)) >= scale else 2
+    alpha_mult = 1.75 if has_alpha else 1.0
     load_overhead = 7.0 if ai_model == "high_fidelity" else 2.5
-    return max(2, int(round((in_px / max(5000.0, ai_in_pxs * r_mult)) * passes + load_overhead)))
+    return max(2, int(round((in_px / max(5000.0, ai_in_pxs * r_mult)) * passes * alpha_mult + load_overhead)))
 
 
 def estimate_image(src: Path, is_vault: bool = False) -> Dict[str, Any]:
@@ -201,13 +217,41 @@ def estimate_image(src: Path, is_vault: bool = False) -> Dict[str, Any]:
                 remote_blocked = "Nenhum Worker PC compatível online."
             local_model = resolve_ai_model("auto", "image", on_remote_worker=False)
             remote_model = resolve_ai_model("auto", "image", on_remote_worker=True)
-            profiles[prof] = {
-                "seconds": _estimate_image_seconds(info["width"], info["height"], scale, prof, local_model) if not local_blocked else 0,
+            has_a = bool(info.get("has_alpha"))
+            prof_entry: Dict[str, Any] = {
+                "seconds": (
+                    _estimate_image_seconds(info["width"], info["height"], scale, prof, local_model, has_a)
+                    if not local_blocked
+                    else 0
+                ),
                 "blocked": local_blocked,
-                "remote_seconds": _estimate_remote_image_seconds(info["width"], info["height"], scale, prof, w_pick, remote_model) if not remote_blocked else None,
+                "remote_seconds": (
+                    _estimate_remote_image_seconds(info["width"], info["height"], scale, prof, w_pick, remote_model, has_a)
+                    if not remote_blocked
+                    else None
+                ),
                 "remote_blocked": remote_blocked,
                 "remote_worker_name": str(w_pick.get("name") or "") if w_pick else "",
             }
+            if prof == "ai":
+                m_sec: Dict[str, int] = {}
+                rm_sec: Dict[str, Optional[int]] = {}
+                for mk in ("auto", "high_fidelity", "general_v3", "lsdir_compact", "anime_fast"):
+                    lm = resolve_ai_model(mk, "image", on_remote_worker=False)
+                    rm = resolve_ai_model(mk, "image", on_remote_worker=True)
+                    m_sec[mk] = (
+                        _estimate_image_seconds(info["width"], info["height"], scale, "ai", lm, has_a)
+                        if not local_blocked
+                        else 0
+                    )
+                    rm_sec[mk] = (
+                        _estimate_remote_image_seconds(info["width"], info["height"], scale, "ai", w_pick, rm, has_a)
+                        if not remote_blocked
+                        else None
+                    )
+                prof_entry["model_seconds"] = m_sec
+                prof_entry["remote_model_seconds"] = rm_sec
+            profiles[prof] = prof_entry
         scales[str(scale)] = {
             "dst_w": dst_w,
             "dst_h": dst_h,
@@ -263,8 +307,13 @@ def _upscale_image_dsp(src: Path, dst: Path, scale: int, profile: str, fmt: str)
             up = up.filter(ImageFilter.UnsharpMask(radius=1.0, percent=85, threshold=3))
 
         if alpha_up is not None:
-            up = up.convert("RGBA")
-            up.putalpha(alpha_up)
+            import numpy as np  # type: ignore
+
+            alpha_up = alpha_up.filter(ImageFilter.UnsharpMask(radius=1.2, percent=140, threshold=2))
+            rgba_arr = np.array(up.convert("RGB"), dtype=np.uint8, copy=True)
+            a_arr = np.array(alpha_up, dtype=np.uint8)
+            rgba_arr[a_arr == 0] = 0
+            up = Image.fromarray(np.dstack((rgba_arr, a_arr)), mode="RGBA")
 
         _save_pil_atomic(up, dst, fmt)
     return f"{orig_w}×{orig_h}", f"{dst_w}×{dst_h}"
@@ -289,12 +338,19 @@ def _run_ai_subprocess(
         "--fmt",
         fmt,
         "--threads",
-        str(max(1, min(6, threads))),
+        str(max(1, min(4, threads))),
         "--tile",
         "256",
         "--model",
         ai_model,
     ]
+    def _lower_priority() -> None:
+        if hasattr(os, "nice"):
+            try:
+                os.nice(10)
+            except OSError:
+                pass
+
     with upscaler._GPU_LOCK:
         res = subprocess.run(
             cmd,
@@ -302,6 +358,7 @@ def _run_ai_subprocess(
             text=True,
             timeout=180.0,
             env=env,
+            preexec_fn=_lower_priority if hasattr(os, "nice") else None,
             check=False,
         )
     if res.returncode != 0 or not dst.is_file() or dst.stat().st_size == 0:
@@ -897,11 +954,21 @@ def _cli_main() -> int:
         orig_w, orig_h = im.size
         dst_w, dst_h = orig_w * args.scale, orig_h * args.scale
         keep_alpha = args.fmt in ("png", "webp") and _has_alpha_channel(im)
-        alpha_up: Optional[Image.Image] = None
+        alpha_np: Optional[Any] = None
         if keep_alpha:
             rgba = im.convert("RGBA")
-            alpha_up = rgba.getchannel("A").resize((dst_w, dst_h), Image.Resampling.LANCZOS)
-            rgb = rgba.convert("RGB")
+            alpha_cand = np.array(rgba.getchannel("A"), dtype=np.uint8)
+            rgb_arr = np.array(rgba.convert("RGB"), dtype=np.uint8, copy=True)
+            if int(alpha_cand.min()) < 255:
+                alpha_np = alpha_cand
+                # Fill fully transparent pixels with visible mean RGB so Real-ESRGAN avoids dark halos
+                vis_mask = alpha_np > 16
+                if bool(vis_mask.any()):
+                    mean_rgb = rgb_arr[vis_mask].mean(axis=0).astype(np.uint8)
+                    rgb_arr[alpha_np == 0] = mean_rgb
+                else:
+                    rgb_arr[alpha_np == 0] = 0
+            rgb = Image.fromarray(rgb_arr, mode="RGB")
         else:
             rgb = im.convert("RGB")
 
@@ -915,9 +982,21 @@ def _cli_main() -> int:
     out_img = Image.fromarray(out_rgb)
     if out_img.size != (dst_w, dst_h):
         out_img = out_img.resize((dst_w, dst_h), Image.Resampling.LANCZOS)
-    if alpha_up is not None:
-        out_img = out_img.convert("RGBA")
-        out_img.putalpha(alpha_up)
+
+    if alpha_np is not None:
+        # Upscale Alpha channel through the SAME AI model so sticker/text/logo edges are crisp!
+        alpha_bgr = np.ascontiguousarray(np.repeat(alpha_np[:, :, None], 3, axis=2))
+        cur_a = alpha_bgr
+        for _ in range(passes):
+            cur_a = _upscale_array_tiled(net, cur_a, model_scale, eff_tile, 8, ncnn, np)
+        alpha_up = Image.fromarray(cur_a[:, :, 0], mode="L")
+        if alpha_up.size != (dst_w, dst_h):
+            alpha_up = alpha_up.resize((dst_w, dst_h), Image.Resampling.LANCZOS)
+        rgb_out_arr = np.array(out_img.convert("RGB"), dtype=np.uint8, copy=True)
+        a_out_arr = np.array(alpha_up, dtype=np.uint8)
+        # Zero RGB under fully transparent pixels to remove fringe & shrink PNG size drastically
+        rgb_out_arr[a_out_arr == 0] = 0
+        out_img = Image.fromarray(np.dstack((rgb_out_arr, a_out_arr)), mode="RGBA")
 
     _save_pil_atomic(out_img, Path(args.output), args.fmt)
     return 0

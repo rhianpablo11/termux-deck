@@ -118,10 +118,22 @@ export function StorageManagerModal({
   const [bgEnabled, setBgEnabled] = useState(true);
   const prevBgRunningRef = useRef(false);
   const skipNextDupFetchRef = useRef(false);
+  const wasOpenRef = useRef(false);
+  const storageReqIdRef = useRef(0);
+  const dupReqIdRef = useRef(0);
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
   const [visibleCount, setVisibleCount] = useState(25);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
     setTab(vaultOnly || inVaultContext ? 'duplicates' : initialTab);
     setCompareState(null);
     setErr('');
@@ -138,21 +150,24 @@ export function StorageManagerModal({
   }, [scope, currentPath, vaultCurrentPath]);
 
   const loadStorage = useCallback(async (useFolder: boolean) => {
+    const reqId = ++storageReqIdRef.current;
     setStorageLoading(true);
     setErr('');
     try {
       const res = await api.analyzeStorage(useFolder && currentPath ? currentPath : undefined);
+      if (reqId !== storageReqIdRef.current) return;
       setStorage(res);
     } catch (e) {
+      if (reqId !== storageReqIdRef.current) return;
       if (e instanceof ApiError && e.status === 423) {
-        onError?.(e);
+        onErrorRef.current?.(e);
         return;
       }
       setErr(e instanceof Error ? e.message : 'Erro ao analisar armazenamento.');
     } finally {
-      setStorageLoading(false);
+      if (reqId === storageReqIdRef.current) setStorageLoading(false);
     }
-  }, [currentPath, onError]);
+  }, [currentPath]);
 
   const applyDuplicatesReport = useCallback((res: DuplicatesReport) => {
     setDups(res);
@@ -259,7 +274,7 @@ export function StorageManagerModal({
             skipNextDupFetchRef.current = true;
             setIncludeVisual(true);
             applyDuplicatesReport(full.result);
-            onNotify(
+            onNotifyRef.current(
               'ok',
               `Varredura visual concluída: ${full.groups_found} grupo(s)${
                 full.clip_groups_found > 0 ? ` (${full.clip_groups_found} corte(s))` : ''
@@ -274,7 +289,7 @@ export function StorageManagerModal({
         // ignore
       }
     },
-    [vaultOnly, scope, applyDuplicatesReport, onNotify]
+    [vaultOnly, scope, applyDuplicatesReport]
   );
 
   useEffect(() => {
@@ -352,6 +367,7 @@ export function StorageManagerModal({
       excl: Set<string> = excludedDirs,
       forceRefresh = false
     ) => {
+      const reqId = ++dupReqIdRef.current;
       setDupsLoading(true);
       setErr('');
       try {
@@ -370,18 +386,20 @@ export function StorageManagerModal({
             forceRefresh,
           }
         );
+        if (reqId !== dupReqIdRef.current) return;
         applyDuplicatesReport(res);
       } catch (e) {
+        if (reqId !== dupReqIdRef.current) return;
         if (e instanceof ApiError && e.status === 423) {
-          onError?.(e);
+          onErrorRef.current?.(e);
           return;
         }
         setErr(e instanceof Error ? e.message : 'Erro ao buscar duplicados.');
       } finally {
-        setDupsLoading(false);
+        if (reqId === dupReqIdRef.current) setDupsLoading(false);
       }
     },
-    [currentPath, vaultCurrentPath, onError, includeVisual, vaultOnly, recursive, excludedDirs, applyDuplicatesReport]
+    [currentPath, vaultCurrentPath, includeVisual, vaultOnly, recursive, excludedDirs, applyDuplicatesReport]
   );
 
   useEffect(() => {

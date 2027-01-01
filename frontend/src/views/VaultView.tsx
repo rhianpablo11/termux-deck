@@ -2864,7 +2864,7 @@ export function VaultView({
       {activeMedia && (
         <div
           className={`${
-            activeMedia.is_audio ? 'bg-black/55' : 'preserve-dark bg-black/92'
+            activeMedia.is_audio ? 'bg-black/55' : 'preserve-dark bg-black/90'
           } fixed inset-0 z-[60] flex items-center justify-center backdrop-blur-md p-2.5 sm:p-6`}
           onClick={() => setActiveMediaKey(null)}
         >

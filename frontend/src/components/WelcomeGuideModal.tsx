@@ -63,13 +63,14 @@ const TAB_TOUR_MAP: Record<NavTab, Omit<TourStep, 'id' | 'tab'>> = {
   },
   services: {
     badge: 'Administração',
-    title: 'Serviços & Auto-start',
+    title: 'Serviços, Ferramentas & Auto-start',
     icon: Server,
     summary:
-      'Inicie, pare, reinicie e defina quais serviços sobem automaticamente com o Termux Deck.',
+      'Inicie, pare, reinicie e defina quais serviços sobem automaticamente — incluindo FTP (pyftpdlib) e apps WebAssembly locais (VERT, BentoPDF e Squoosh).',
     tips: [
       'O SSH é protegido contra parada acidental para nunca perder acesso ao servidor.',
-      'Ao cadastrar um novo serviço, informe a porta e o painel tenta descobrir o processo automaticamente.',
+      'Ao cadastrar um novo serviço, informe a porta e o painel descobre o processo automaticamente.',
+      'VERT (conversor universal), BentoPDF (editor de PDF) e Squoosh (imagens) rodam 100% no navegador via WebAssembly, sem enviar arquivos para a nuvem.',
     ],
   },
   cinema: {
@@ -85,12 +86,13 @@ const TAB_TOUR_MAP: Record<NavTab, Omit<TourStep, 'id' | 'tab'>> = {
   },
   downloader: {
     badge: 'Mídia',
-    title: 'Downloader (yt-dlp + Scraper)',
+    title: 'Downloader (yt-dlp + Imagens + Integridade)',
     icon: Download,
     summary:
-      'Baixe vídeos, áudios e playlists de diversos sites diretamente para uma pasta do servidor.',
+      'Baixe vídeos, áudios, playlists organizadas em subpasta e imagens em lote de qualquer site — com verificação automática de integridade.',
     tips: [
-      'Use "Analisar" para ver formatos/qualidades ou detectar vídeos incorporados (iframes / JWPlayer).',
+      'Use "Analisar" para ver resoluções/formatos ou detectar vídeos incorporados (iframes / JWPlayer).',
+      'O histórico salva o link original e permite clicar em "Verificar integridade" para detectar vídeos antigos corrompidos e rebaixá-los com 1 clique ("Corrigir" / "Rebaixar todos").',
       'Consome 0 MB de RAM enquanto não há downloads em andamento.',
     ],
   },
@@ -107,15 +109,15 @@ const TAB_TOUR_MAP: Record<NavTab, Omit<TourStep, 'id' | 'tab'>> = {
   },
   files: {
     badge: 'Explorador',
-    title: 'Arquivos & Player Próprio',
+    title: 'Arquivos, Players VR/EQ & Compactação',
     icon: FolderOpen,
     summary:
-      'Navegue em Lista ou Grade, visualize fotos com zoom e assista vídeos com o player próprio em tela cheia.',
+      'Gerencie arquivos em Lista ou Grade com Lixeira embutida, compactação (.zip/.7z/.tar.gz), duplicados em 4 etapas, player VR 180°/360° e player de áudio com Equalizador de 10 bandas.',
     tips: [
-      'Deslize na barra de tempo para ver a prévia estilo YouTube (inclusive em tela cheia).',
-      'No celular, dê duplo toque nas laterais para voltar/avançar 10s e toque simples para abrir/fechar controles.',
-      'No Modo Grade, cada card tem ações completas: Download, Cofre, Extrair (.zip/.rar/.7z/.tar.*), Renomear/Mover e Excluir.',
-      'O player traz menus de Zoom/Tela, Realce HD+ (nitidez GPU) e Legendas (local, embutida e busca OpenSubtitles).',
+      'No player de vídeo: prévia na linha do tempo, legendas sincronizadas (CC + OpenSubtitles), modo VR 180°/360° (giroscópio / modo óculos) e marcador discreto A→B para vídeo mesclado.',
+      'No player de áudio: Equalizador Gráfico de 10 bandas (32 Hz–16 kHz) com pré-amp, 7 presets, toque duplo para zerar uma banda e espectro logarítmico (4096-pt FFT) que acompanha o tema.',
+      'Selecione vários itens para mover em 2º plano (com revisão de conflitos), baixar tudo em .zip, compactar (.zip, .7z com senha AES-256, .tar.gz), enviar ao Cofre ou apagar para a Lixeira.',
+      'Na Lixeira você pode assistir vídeos, ver fotos e ouvir áudios antes de restaurar ou apagar definitivamente.',
     ],
   },
   vault: {
@@ -125,9 +127,9 @@ const TAB_TOUR_MAP: Record<NavTab, Omit<TourStep, 'id' | 'tab'>> = {
     summary:
       'Guarde arquivos sensíveis em dois níveis: Espaço Isolado (Opção A, instantâneo) ou Criptografia AES-256-GCM (Opção B).',
     tips: [
-      'A senha do Cofre nunca é salva no disco e a chave é limpa automaticamente da memória ao trancar ou sair.',
-      'Você pode destrancar o Cofre diretamente dentro de Downloader e Torrents sem precisar sair da tela.',
-      'Ao baixar na Opção A, marque a automação para mover e criptografar automaticamente para a Opção B ao concluir.',
+      'Sessão exclusiva por dispositivo/navegador com auto-trava a partir de 1 min; invisível quando trancado.',
+      'A Opção A tem Lixeira, Duplicados/Cortes, Compactação/Download .zip, Metadados, Legendas e Upscaling IA totalmente isolados.',
+      'Ao baixar na Opção A (Downloader ou Torrents), marque a automação para mover e criptografar para a Opção B ao concluir (bloqueada se o arquivo vier corrompido).',
     ],
   },
   terminal: {
@@ -237,8 +239,16 @@ export function WelcomeGuideModal({
             text: 'Use o menu Zoom para alternar entre Fit, Fill e zooms (1.25× a 2.5×) ou faça pinça livre com 2 dedos. O menu Realce aplica filtros de nitidez/contraste na GPU do seu dispositivo (0% CPU no servidor). No menu CC, escolha legendas locais (.srt/.vtt/.ass) ou embutidas do MKV, ajuste atraso/adianto (±500 ms) e tamanho, ou busque online no OpenSubtitles.',
           },
           {
-            heading: 'Upscaling em segundo plano (DSP + IA Neural Vulkan)',
-            text: 'Em Arquivos ou no Cofre Opção A (e no cabeçalho do player), clique em Upscale: veja o tempo estimado para cada resolução/perfil, escolha HEVC (~50% menor) ou H.264 e gere a Prévia Antes/Depois em segundo plano (com barra de progresso). Tarefas do Cofre continuam rodando mesmo após trancar, ficando ocultas até você destrancar novamente.',
+            heading: 'Upscaling em segundo plano (DSP + IA Neural Vulkan + Worker PC)',
+            text: 'Em Arquivos ou no Cofre Opção A, amplie vídeos e imagens (incluindo canal de transparência PNG/WebP via IA!). Veja o tempo estimado por modelo (4xLSDIRCompact, RealESRGAN v3, High-Fidelity 4×), use o Worker PC zero-rastro para máxima velocidade e gere Prévia Antes/Depois sincronizada.',
+          },
+          {
+            heading: 'Player VR 180°/360° & Equalizador de Áudio 10 Bandas',
+            text: 'Vídeos VR suportam projeções 180° SBS, 360°, 360° TB e 360° SBS com giroscópio, arraste/pinça e modo óculos lado a lado. Áudios abrem com o DeckAudioPlayer: 10 bandas verticais (32 Hz–16 kHz), pré-amp, limitador anti-clipping, 7 presets, toque duplo para zerar e visualizador de espectro logarítmico (4096-pt FFT) que acompanha o tema.',
+          },
+          {
+            heading: 'Compactação, Lote, Lixeira & Duplicados (4 etapas)',
+            text: 'Compacte pastas/seleções em .zip, .7z (senha AES-256) ou .tar.gz e baixe pastas inteiras ou lotes em .zip. A Lixeira permite assistir/ver/ouvir arquivos antes de restaurar ou apagar. O localizador de Duplicados detecta cópias exatas (SHA-256), visuais (128-bit H+V + cor) e cortes/trechos de vídeo, com checagem de integridade e opção "Refazer" ignorando o cache.',
           },
         ],
       },

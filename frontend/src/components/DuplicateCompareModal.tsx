@@ -792,9 +792,9 @@ export function DuplicateCompareModal({
         onClick={(e) => e.stopPropagation()}
         className={`glass-card w-full flex flex-col ${
           pseudoFs
-            ? 'h-[100dvh] max-w-none rounded-none border-0 bg-[#06080D] p-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2'
+            ? 'preserve-dark h-[100dvh] max-w-none rounded-none border-0 bg-[#06080D] p-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2'
             : nativeFs
-            ? 'h-[100dvh] max-w-none rounded-none border-0 bg-[#06080D] p-4 space-y-2.5'
+            ? 'preserve-dark h-[100dvh] max-w-none rounded-none border-0 bg-[#06080D] p-4 space-y-2.5'
             : 'max-w-5xl max-h-[94dvh] overflow-y-auto overscroll-contain p-3 sm:p-5 space-y-3'
         }`}
       >

@@ -66,6 +66,19 @@ export function ImageUpscaleModal({
   const [previewing, setPreviewing] = useState(false);
   const [previewErr, setPreviewErr] = useState('');
   const [applying, setApplying] = useState(false);
+  const [busyElapsedSec, setBusyElapsedSec] = useState(0);
+
+  useEffect(() => {
+    if (!previewing && !applying) {
+      setBusyElapsedSec(0);
+      return;
+    }
+    const t0 = Date.now();
+    const id = window.setInterval(() => {
+      setBusyElapsedSec(Math.floor((Date.now() - t0) / 1000));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [previewing, applying]);
 
   // Comparator view state
   const [cmpMode, setCmpMode] = useState<'curtain' | 'side'>('curtain');
@@ -150,8 +163,19 @@ export function ImageUpscaleModal({
   }, [estimate, scale]);
 
   const profileEst = useMemo(() => {
-    return scaleEst?.profiles?.[profile] || null;
-  }, [scaleEst, profile]);
+    const raw = scaleEst?.profiles?.[profile];
+    if (!raw) return null;
+    if (profile === 'ai') {
+      const mSec = raw.model_seconds?.[aiModel];
+      const rmSec = raw.remote_model_seconds?.[aiModel];
+      return {
+        ...raw,
+        seconds: typeof mSec === 'number' ? mSec : raw.seconds,
+        remote_seconds: rmSec !== undefined ? rmSec : raw.remote_seconds,
+      };
+    }
+    return raw;
+  }, [scaleEst, profile, aiModel]);
 
   const compatOnlineWorkers = useMemo(() => {
     const list = estimate?.online_workers || [];
@@ -372,7 +396,7 @@ export function ImageUpscaleModal({
           </button>
         </div>
 
-        <div className="rounded-xl border border-white/[0.06] bg-[#0A0C12] px-3 py-2 text-xs text-zinc-300 space-y-0.5">
+        <div className="rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-2 text-xs text-zinc-300 space-y-0.5">
           <div className="truncate font-medium">{fileName}</div>
           <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-zinc-400">
             <span>{formatBytes(fileSize)}</span>
@@ -490,8 +514,10 @@ export function ImageUpscaleModal({
                   <div className="font-semibold truncate">{opt.label}</div>
                   <div className="flex items-center justify-between gap-1 text-[10px] opacity-80">
                     <span className="truncate">{opt.sub}</span>
-                    {pEst && !blocked && pEst.seconds > 0 && (
-                      <span className="font-mono shrink-0">~{pEst.seconds}s</span>
+                    {pEst && !blocked && (
+                      <span className="font-mono shrink-0">
+                        ~{opt.id === 'ai' ? (pEst.model_seconds?.[aiModel] ?? pEst.seconds) : pEst.seconds}s
+                      </span>
                     )}
                     {blocked && <span className="shrink-0">Indisp.</span>}
                   </div>
@@ -538,6 +564,11 @@ export function ImageUpscaleModal({
                 </button>
               ))}
             </div>
+            {aiModel === 'high_fidelity' && (execTarget === 'local' || !hasRemoteAi) && (
+              <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[10px] text-amber-200">
+                O modelo <strong>Máx Detalhe (32 MB)</strong> é pesado no celular. Para rapidez sem travar, use <strong>Realista</strong> ou um <strong>Worker PC</strong>.
+              </div>
+            )}
           </div>
         )}
 
@@ -632,7 +663,7 @@ export function ImageUpscaleModal({
         )}
 
         {preview && (
-          <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#07090E] p-2.5 sm:p-3">
+          <div className="preserve-dark space-y-2 rounded-xl border border-white/[0.08] bg-[#07090E] p-2.5 sm:p-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
               <div className="flex items-center gap-1.5">
                 <button
@@ -824,7 +855,7 @@ export function ImageUpscaleModal({
             {previewing ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Processando...
+                Processando...{busyElapsedSec > 0 ? ` ${busyElapsedSec}s` : ''}
               </>
             ) : (
               <>
@@ -850,7 +881,7 @@ export function ImageUpscaleModal({
               {applying ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Salvando...
+                  Salvando...{busyElapsedSec > 0 ? ` ${busyElapsedSec}s` : ''}
                 </>
               ) : (
                 'Salvar cópia ampliada'

@@ -385,12 +385,16 @@ export function TrashModal({
 
       {previewItem && (
         <div
-          className="fixed inset-0 z-[75] flex flex-col items-center justify-center bg-black/90 backdrop-blur-md p-3 sm:p-6 gap-3"
+          className={`${
+            previewItem.is_audio ? 'bg-black/55' : 'preserve-dark bg-black/90'
+          } fixed inset-0 z-[75] flex flex-col items-center justify-center backdrop-blur-md p-3 sm:p-6 gap-3`}
           onClick={() => setPreviewItem(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-4xl flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.12] bg-[#0B0E14]/90 px-3.5 py-2.5"
+            className={`${
+              previewItem.is_audio ? 'glass-card' : 'bg-[#0B0E14]/90'
+            } w-full max-w-4xl flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.12] px-3.5 py-2.5`}
           >
             <div className="min-w-0 flex-1">
               <div className="truncate text-sm font-semibold text-zinc-100">{previewItem.name}</div>

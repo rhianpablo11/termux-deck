@@ -406,7 +406,7 @@ export function UpscalePreviewCompare({ preview, onSaveAsVideo, savingVideo = fa
   const content = (
     <div
       ref={containerRef}
-      className={`rounded-2xl border border-white/[0.1] bg-[#06080D] p-2.5 sm:p-3.5 space-y-2 ${
+      className={`preserve-dark rounded-2xl border border-white/[0.1] bg-[#06080D] p-2.5 sm:p-3.5 space-y-2 ${
         pseudoFs
           ? 'fixed inset-0 z-[90] flex flex-col justify-between h-[100dvh] w-screen rounded-none border-0 bg-[#06080D] p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2'
           : nativeFs

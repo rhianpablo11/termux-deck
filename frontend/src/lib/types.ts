@@ -667,6 +667,8 @@ export interface ImageUpscaleEstimate {
           remote_seconds?: number | null;
           remote_blocked?: string | null;
           remote_worker_name?: string;
+          model_seconds?: Record<string, number>;
+          remote_model_seconds?: Record<string, number | null>;
         }
       >;
     }
