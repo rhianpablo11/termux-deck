@@ -1,3 +1,5 @@
+import logging
+logger = logging.getLogger(__name__)
 import argparse
 import os
 import signal
@@ -28,8 +30,8 @@ def _drain_stderr(pipe, buf: bytearray, max_bytes: int = 4096) -> None:
             buf.extend(chunk)
             if len(buf) > max_bytes:
                 del buf[: len(buf) - max_bytes]
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
 
 def _handle_sigterm(_signum, _frame) -> None:
@@ -45,8 +47,8 @@ def _pick_device() -> tuple[bool, str]:
             low = name.lower()
             if name and "llvmpipe" not in low and "swiftshader" not in low:
                 return True, name
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
     return False, "CPU NEON"
 
 
@@ -101,8 +103,8 @@ def upscale_frame_tiled(
 def _lower_prio() -> None:
     try:
         os.nice(15)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
 
 def main() -> int:
@@ -276,8 +278,8 @@ def main() -> int:
 
         try:
             enc_proc.stdin.close()
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
         enc_rc = enc_proc.wait(timeout=180.0)
         if stderr_thread is not None:
             stderr_thread.join(timeout=2.0)
@@ -285,15 +287,15 @@ def main() -> int:
         if enc_rc != 0:
             try:
                 enc_err = bytes(stderr_buf).decode("utf-8", errors="ignore").strip()[-300:]
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Ignored exception in %s: %s", __name__, _exc)
         dec_proc.wait(timeout=5.0)
 
         if _STOP:
             try:
                 Path(args.output).unlink(missing_ok=True)
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Ignored exception in %s: %s", __name__, _exc)
             return 143
         if enc_rc != 0:
             print(f"ERROR Encoder falhou ({enc_rc}): {enc_err or 'sem detalhes'}", flush=True)
@@ -314,8 +316,8 @@ def main() -> int:
                 except Exception:
                     try:
                         p.kill()
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
 
 if __name__ == "__main__":

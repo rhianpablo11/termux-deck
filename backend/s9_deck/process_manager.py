@@ -1,3 +1,5 @@
+import logging
+logger = logging.getLogger(__name__)
 import datetime
 import importlib.util
 import os
@@ -187,8 +189,8 @@ class ProcessManager:
             raw = ""
             try:
                 raw = exc.read(4096).decode("utf-8", errors="ignore")
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Ignored exception in %s: %s", __name__, _exc)
             if not use_https and exc.code == 400 and "https" in raw.lower():
                 return {"ok": False, "needs_https": True}
             m_title = re.search(r"<title[^>]*>(.*?)</title>", raw, re.IGNORECASE | re.DOTALL)

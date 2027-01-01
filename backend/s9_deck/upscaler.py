@@ -1,3 +1,5 @@
+import logging
+logger = logging.getLogger(__name__)
 import hashlib
 import hmac
 import json
@@ -235,8 +237,8 @@ def ai_info() -> Dict[str, Any]:
                             device = str(data.get("device") or "CPU NEON")
                             vulkan = bool(data.get("vulkan"))
                             break
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
     _AI_INFO_CACHE = {"available": available, "device": device, "vulkan": vulkan}
     return dict(_AI_INFO_CACHE)
 
@@ -1026,8 +1028,8 @@ def _copy_sidecar_subtitles(source: Path, output_path: Path) -> int:
                 continue
             shutil.copy2(str(item), str(dest_sub))
             copied += 1
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
     return copied
 
 
@@ -1319,8 +1321,8 @@ def clear_vault_previews() -> None:
     for proc in to_kill:
         try:
             proc.send_signal(signal.SIGTERM)
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
     if UPSCALE_PREVIEW_DIR.is_dir():
         for d in UPSCALE_PREVIEW_DIR.iterdir():
             if not d.is_dir():
@@ -1410,8 +1412,8 @@ def _run_preview_task(preview_id: str) -> None:
     def _lower_prio() -> None:
         try:
             os.nice(14)
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
     def _finish_error(msg: str) -> None:
         # Remove heavy broken media files, but keep entry persisted so user sees the error.
@@ -1568,8 +1570,8 @@ def _run_preview_task(preview_id: str) -> None:
                 if (_load_previews_unlocked().get(preview_id) or {}).get("cancel_requested"):
                     try:
                         proc.send_signal(signal.SIGTERM)
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
             assert proc.stdout is not None
             for raw_line in proc.stdout:
@@ -1584,8 +1586,8 @@ def _run_preview_task(preview_id: str) -> None:
                     if not t or t.get("cancel_requested"):
                         try:
                             proc.send_signal(signal.SIGTERM)
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            logger.debug("Ignored exception in %s: %s", __name__, _exc)
                         break
                     if is_ai and line.startswith("PROGRESS "):
                         parts = line.split()
@@ -1695,8 +1697,8 @@ def _run_preview_task(preview_id: str) -> None:
                     check=False,
                     preexec_fn=_lower_prio,
                 )
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
         with _LOCK:
             t = _load_previews_unlocked().get(preview_id)
@@ -1736,8 +1738,8 @@ def _generate_preview_view_mirror(pdir: Path, up_out: Path) -> None:
         def _lp() -> None:
             try:
                 os.nice(14)
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Ignored exception in %s: %s", __name__, _exc)
         subprocess.run(
             [
                 "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
@@ -1749,8 +1751,8 @@ def _generate_preview_view_mirror(pdir: Path, up_out: Path) -> None:
             check=False,
             preexec_fn=_lp,
         )
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
 
 def _prepare_preview_orig_clip(task: Dict[str, Any]) -> Path:
@@ -2060,8 +2062,8 @@ def delete_preview(preview_id: str) -> Dict[str, Any]:
     if proc is not None:
         try:
             proc.send_signal(signal.SIGTERM)
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
     pdir = (UPSCALE_PREVIEW_DIR / preview_id).resolve()
     try:
         pdir.relative_to(UPSCALE_PREVIEW_DIR)
@@ -2176,8 +2178,8 @@ def cancel_preview(preview_id: str) -> Dict[str, Any]:
     if proc is not None:
         try:
             proc.send_signal(signal.SIGTERM)
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
     return get_preview_status(preview_id)
 
 
@@ -2473,8 +2475,8 @@ def cancel_job(job_id: str) -> Dict[str, Any]:
     if proc_to_kill is not None:
         try:
             proc_to_kill.send_signal(signal.SIGTERM)
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
     return result
 
 
@@ -2668,8 +2670,8 @@ def _run_job(job: Dict[str, Any]) -> None:
     def _lower_prio() -> None:
         try:
             os.nice(15)
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
     proc: Optional[subprocess.Popen] = None
     requeued_thermal = False
@@ -2753,16 +2755,16 @@ def _run_job(job: Dict[str, Any]) -> None:
                 if cancelled:
                     try:
                         proc.send_signal(signal.SIGTERM)
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Ignored exception in %s: %s", __name__, _exc)
                     break
                 cur_temp = _current_temp_c()
                 if cur_temp is not None and cur_temp >= crit_temp:
                     requeued_thermal = True
                     try:
                         proc.send_signal(signal.SIGTERM)
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Ignored exception in %s: %s", __name__, _exc)
                     break
 
         try:
@@ -2926,8 +2928,8 @@ def worker_claim_job(worker: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         img_task = _img_up.claim_remote_image_task(wid, w_name, w_vault, w_ai)
         if img_task is not None:
             return img_task
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
     # Priority 1: queued previews (fast interactive feedback)
     candidate_pv: Optional[Dict[str, Any]] = None

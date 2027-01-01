@@ -47,19 +47,18 @@ import { formatBytes, formatVideoDuration } from '../lib/format';
 import { detectVrFromTitle, vrBadgeLabel } from '../lib/vr';
 import {
   getGridClasses,
-  GridPrefs,
-  loadGridPrefs,
-  saveGridPrefs,
-  subscribeGridPrefs,
+  useGridPrefs,
 } from '../lib/gridPrefs';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { CompressModal } from '../components/CompressModal';
 import { DeckAudioPlayer } from '../components/DeckAudioPlayer';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
+import { ExtractArchiveModal } from '../components/ExtractArchiveModal';
 import { ImageUpscaleModal } from '../components/ImageUpscaleModal';
 import { MediaMetadataModal } from '../components/MediaMetadataModal';
 import { MoveJobsModal } from '../components/MoveJobsModal';
 import { StorageManagerModal } from '../components/StorageManagerModal';
+import { TextEditorModal } from '../components/TextEditorModal';
 import { TrashModal } from '../components/TrashModal';
 import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
 import { clearVaultPreviewCache, VideoHoverThumb } from '../components/VideoHoverThumb';
@@ -96,25 +95,7 @@ export function VaultView({
   onAuthRequired,
   onNotify,
 }: Props) {
-  const [gridPrefs, setGridPrefs] = useState<GridPrefs>(() => loadGridPrefs());
-
-  useEffect(() => {
-    const unsub = subscribeGridPrefs(setGridPrefs);
-    api
-      .getMediaSettings()
-      .then((cfg) => {
-        if (cfg.grid_cols_mobile || cfg.grid_cols_desktop) {
-          setGridPrefs(
-            saveGridPrefs({
-              mobile: cfg.grid_cols_mobile,
-              desktop: cfg.grid_cols_desktop,
-            })
-          );
-        }
-      })
-      .catch(() => {});
-    return unsub;
-  }, []);
+  const gridPrefs = useGridPrefs();
   const [status, setStatus] = useState<VaultStatus | null>(null);
   const [mode, setMode] = useState<VaultMode>('open');
   const [pw, setPw] = useState('');
@@ -3181,29 +3162,15 @@ export function VaultView({
       )}
 
       {/* Modal Editor de Texto */}
-      {editing && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-          <div className="glass-card flex h-[80vh] w-full max-w-4xl flex-col p-5">
-            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
-              <span className="truncate text-sm font-semibold text-zinc-100">{editing.name}</span>
-              <div className="flex items-center gap-2">
-                <button type="button" disabled={savingEdit} onClick={handleSaveEdit} className="btn-primary py-1.5 px-3 text-xs">
-                  <Save className="h-3.5 w-3.5" />
-                  {savingEdit ? 'Salvando...' : 'Salvar'}
-                </button>
-                <button type="button" onClick={() => setEditing(null)} className="text-zinc-400 hover:text-zinc-100">
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-            <textarea
-              className="mt-3 flex-1 w-full resize-none rounded-xl bg-[#06070B] border border-white/[0.08] p-4 font-mono text-xs text-zinc-200 outline-none"
-              value={editing.content}
-              onChange={(e) => setEditing({ ...editing, content: e.target.value })}
-            />
-          </div>
-        </div>
-      )}
+      <TextEditorModal
+        open={Boolean(editing)}
+        title={editing?.name || ''}
+        content={editing?.content || ''}
+        saving={savingEdit}
+        onChange={(content) => setEditing((prev) => (prev ? { ...prev, content } : prev))}
+        onSave={handleSaveEdit}
+        onClose={() => setEditing(null)}
+      />
 
       {/* Modal Upscaling dentro do Cofre (Opção A) */}
       <UpscaleModal
@@ -3581,91 +3548,17 @@ export function VaultView({
       />
 
       {/* Modal Mover / Copiar entre Espaço Isolado (A) e AES-256 (B) */}
-      {extractTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
-          onClick={() => !extracting && setExtractTarget(null)}
-        >
-          <form
-            onSubmit={handleExtractOpen}
-            onClick={(e) => e.stopPropagation()}
-            className="glass-card w-full max-w-md p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Archive className="h-4 w-4 text-orange-400 shrink-0" />
-                <h3 className="text-sm font-semibold text-zinc-100 truncate">
-                  Extrair no Cofre: {extractTarget.name}
-                </h3>
-              </div>
-              <button
-                type="button"
-                disabled={extracting}
-                onClick={() => setExtractTarget(null)}
-                className="text-zinc-400 hover:text-zinc-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <button
-                type="button"
-                onClick={() => setExtractMode('subfolder')}
-                className={`rounded-xl border px-3 py-2 font-medium transition ${
-                  extractMode === 'subfolder'
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                    : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
-                }`}
-              >
-                Nova subpasta
-              </button>
-              <button
-                type="button"
-                onClick={() => setExtractMode('here')}
-                className={`rounded-xl border px-3 py-2 font-medium transition ${
-                  extractMode === 'here'
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                    : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
-                }`}
-              >
-                Pasta atual
-              </button>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-zinc-400">
-                Senha (opcional)
-              </label>
-              <input
-                type="password"
-                className="input-dark text-xs"
-                placeholder="Deixe vazio se não tiver senha"
-                value={extractPass}
-                onChange={(e) => setExtractPass(e.target.value)}
-              />
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={extracting}
-                onClick={() => setExtractTarget(null)}
-                className="btn-secondary text-xs"
-              >
-                Cancelar
-              </button>
-              <button type="submit" disabled={extracting} className="btn-primary text-xs">
-                {extracting ? (
-                  <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Extraindo...
-                  </>
-                ) : (
-                  'Extrair agora'
-                )}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      <ExtractArchiveModal
+        open={Boolean(extractTarget)}
+        title={`Extrair no Cofre: ${extractTarget?.name || ''}`}
+        mode={extractMode}
+        password={extractPass}
+        extracting={extracting}
+        onModeChange={setExtractMode}
+        onPasswordChange={setExtractPass}
+        onSubmit={handleExtractOpen}
+        onClose={() => setExtractTarget(null)}
+      />
 
       {transferTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">

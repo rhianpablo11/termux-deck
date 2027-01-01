@@ -1,3 +1,5 @@
+import logging
+logger = logging.getLogger(__name__)
 import argparse
 import os
 import re
@@ -936,8 +938,8 @@ def _cli_main() -> int:
             if name and "llvmpipe" not in name and "swiftshader" not in name:
                 use_vk = True
                 break
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
     net = ncnn.Net()
     net.opt.use_vulkan_compute = use_vk

@@ -1,3 +1,5 @@
+import logging
+logger = logging.getLogger(__name__)
 import hashlib
 import io
 import json
@@ -78,8 +80,8 @@ def _fast_probe_video_duration(target: Path) -> float:
         if res.returncode == 0 and res.stdout.strip():
             val = float(res.stdout.strip())
             return val if val > 0 else 0.0
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
     return 0.0
 
 
@@ -133,8 +135,8 @@ def populate_video_durations(
         try:
             _DURATION_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
             save_json_atomic(_DURATION_CACHE_FILE, cache, mode=0o600)
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
 _THUMB_MAX_CACHE_BYTES = 100 * 1024 * 1024  # 100 MB default
 _PREVIEW_PRESETS: Dict[str, Tuple[int, int, int, int]] = {
     # preset: (tile_w, tile_h, webp_quality, webp_compression_level)
@@ -652,8 +654,8 @@ def _probe_video_duration(target: Path) -> float:
             val = float(res.stdout.strip())
             if val > 0:
                 return val
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
     return 0.0
 
 
@@ -743,8 +745,8 @@ def _probe_video_meta(target: Path) -> Tuple[float, int, Optional[str]]:
             if cache_key:
                 _vr_cache_put(cache_key, vr_proj)
             return (dur, max_dim, vr_proj)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
     if cache_key:
         _vr_cache_put(cache_key, fn_vr)
     return (0.0, 0, fn_vr)
@@ -815,8 +817,8 @@ def _run_pillow_thumb(src: Path, out_tmp: Path, width: int) -> bool:
                             try:
                                 with Image.open(src) as parent:
                                     orient = int(parent.getexif().get(274, 1))
-                            except Exception:
-                                pass
+                            except Exception as _exc:
+                                logger.debug("Ignored exception in %s: %s", __name__, _exc)
                             tim.load()
                             if orient in (2, 3, 4, 5, 6, 7, 8):
                                 tim = _apply_exif_orient(tim, orient)
@@ -828,8 +830,8 @@ def _run_pillow_thumb(src: Path, out_tmp: Path, width: int) -> bool:
                             tim.save(out_tmp, format="JPEG", quality=82, optimize=False)
                             if out_tmp.is_file() and out_tmp.stat().st_size > 0:
                                 return True
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
     # Fallback otimizado: draft() + load() + redimensiona ANTES do exif_transpose() (~2x mais rápido)
     try:
@@ -837,13 +839,13 @@ def _run_pillow_thumb(src: Path, out_tmp: Path, width: int) -> bool:
             if img.format == "JPEG":
                 try:
                     img.draft("RGB", (width, width))
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Ignored exception in %s: %s", __name__, _exc)
             orient = 1
             try:
                 orient = int(img.getexif().get(274, 1))
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Ignored exception in %s: %s", __name__, _exc)
             img.load()
             if img.mode in ("RGBA", "LA", "P"):
                 rgba = img.convert("RGBA")
@@ -858,8 +860,8 @@ def _run_pillow_thumb(src: Path, out_tmp: Path, width: int) -> bool:
             else:
                 try:
                     img = ImageOps.exif_transpose(img)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Ignored exception in %s: %s", __name__, _exc)
             img.save(out_tmp, format="JPEG", quality=82, optimize=False)
         return out_tmp.is_file() and out_tmp.stat().st_size > 0
     except Exception:
@@ -1243,8 +1245,8 @@ def _run_ffmpeg_video_grid(
                     canvas.save(out_tmp, format="JPEG", quality=82, optimize=False)
                 if out_tmp.is_file() and out_tmp.stat().st_size > 0:
                     return True
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
             # Fallback via ffmpeg xstack caso Pillow não esteja disponível
             cmd_final = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-threads", "4"]
@@ -1754,8 +1756,8 @@ def _probe_video_codec(target: Path) -> str:
         )
         if res.returncode == 0:
             return (res.stdout or "").strip().lower()
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
     return ""
 
 
@@ -1863,8 +1865,8 @@ def get_video_info(
                             side_data_list = sd_raw
                     elif ctype == "audio" and not audio_codec:
                         audio_codec = (s.get("codec_name") or "").lower()
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
     vr_projection = _detect_vr_projection(target.name, side_data_list)
     needs_compat = (
         ext in (".mkv", ".avi")
@@ -1894,13 +1896,13 @@ def _kill_proc_quietly(proc: Optional[subprocess.Popen]) -> None:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=1.0)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
     try:
         if proc.stdout:
             proc.stdout.close()
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
 
 def stream_compat_video(
@@ -2476,8 +2478,8 @@ def _auto_cache_worker_loop() -> None:
                 if ext in _VIDEO_EXTS and not has_cached_video_preview(fp, cache_dir=cache_dir):
                     generate_video_preview_for_path(fp, cache_dir=cache_dir)
                 _prune_thumb_cache(cache_dir=cache_dir)
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Ignored exception in %s: %s", __name__, _exc)
             time.sleep(0.25)
 
 

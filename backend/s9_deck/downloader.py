@@ -1,3 +1,5 @@
+import logging
+logger = logging.getLogger(__name__)
 import base64
 import html as html_lib
 import ipaddress
@@ -221,8 +223,8 @@ def _probe_file_resolution(path: Path) -> Optional[str]:
         if res.returncode == 0 and res.stdout.strip():
             first = res.stdout.strip().splitlines()[0].strip()
             return _format_resolution(None, None, first)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
     return None
 
 
@@ -618,8 +620,8 @@ def _get_yt_dlp_version() -> Optional[str]:
         import yt_dlp  # type: ignore
 
         return getattr(yt_dlp.version, "__version__", None)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
     try:
         res = subprocess.run(
             [sys.executable, "-m", "yt_dlp", "--version"],
@@ -630,8 +632,8 @@ def _get_yt_dlp_version() -> Optional[str]:
         )
         if res.returncode == 0 and res.stdout.strip():
             return res.stdout.strip()
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
     return None
 
 
@@ -682,8 +684,8 @@ def _origin_from_url(url: Optional[str]) -> Optional[str]:
         p = urllib.parse.urlparse(url)
         if p.scheme in ("http", "https") and p.netloc:
             return f"{p.scheme}://{p.netloc}"
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
     return None
 
 
@@ -932,8 +934,8 @@ def _extract_media_from_html(raw_html: str, base_url: str) -> List[Dict[str, Any
             decoded = base64.b64decode(b64 + "=" * (-len(b64) % 4)).decode("utf-8", errors="ignore").strip()
             if decoded.startswith(("http://", "https://")) and _classify_known_media_url(decoded):
                 candidates.append(decoded)
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
     for u in candidates:
         if u in seen:
@@ -980,8 +982,8 @@ def _try_yt_dlp_embed(embed_url: str, referer: str) -> Optional[Dict[str, Any]]:
                 "engine": "yt-dlp",
                 "referer": referer,
             }
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
     return None
 
 
@@ -1223,8 +1225,8 @@ def probe_url(url: str, allow_playlist: bool = False) -> Dict[str, Any]:
             }
     except subprocess.TimeoutExpired:
         pass
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
     return _scraper_probe(clean_url)
 
@@ -1562,8 +1564,8 @@ class DownloadManager:
                 first = res.stdout.strip().splitlines()[0].strip()
                 if first and first.upper() not in ("NA", "N/A", "NONE"):
                     return _sanitize_filename(first, "playlist")[:90]
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
         return None
 
     def _build_yt_dlp_cmd(
@@ -1908,8 +1910,8 @@ class DownloadManager:
                                 cdir, fmode = THUMB_CACHE_DIR, 0o600
                             for dfp in downloaded_files:
                                 enqueue_auto_cache_file(dfp, cache_dir=cdir, file_mode=fmode)
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            logger.debug("Ignored exception in %s: %s", __name__, _exc)
                     j["finished_at"] = int(time.time())
                     self._save_locked()
                     return
@@ -2470,8 +2472,8 @@ class DownloadManager:
                 cdir, fmode = THUMB_CACHE_DIR, 0o600
             for dfp in downloaded_files:
                 enqueue_auto_cache_file(dfp, cache_dir=cdir, file_mode=fmode)
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
     def _run_direct(self, job_id: str) -> None:
         with self._lock:
@@ -2656,8 +2658,8 @@ class DownloadManager:
                         else:
                             cdir, fmode = THUMB_CACHE_DIR, 0o600
                         enqueue_auto_cache_file(final_path, cache_dir=cdir, file_mode=fmode)
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Ignored exception in %s: %s", __name__, _exc)
         except Exception as exc:
             if tmp_name and os.path.exists(tmp_name):
                 try:
@@ -2953,8 +2955,8 @@ class DownloadManager:
                 cdir, fmode = THUMB_CACHE_DIR, 0o600
             for dfp in ok_files:
                 enqueue_auto_cache_file(dfp, cache_dir=cdir, file_mode=fmode)
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
         with self._lock:
             j = self._find_locked(job_id)

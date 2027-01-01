@@ -286,23 +286,71 @@ export default function App() {
 
   useEffect(() => {
     if (!auth?.authenticated || !pageVisible) return;
-    refreshAll();
-    const intervalMs = isTelemetryTab ? 5000 : 20000;
-    const timer = setInterval(refreshAll, intervalMs);
-    return () => clearInterval(timer);
-  }, [auth?.authenticated, pageVisible, isTelemetryTab, refreshAll]);
+    if (!needsTelemetry && !needsServices && !canVault) {
+      setOnline(true);
+      return;
+    }
 
-  useEffect(() => {
-    if (!auth?.authenticated || !needsServices || !pageVisible) return;
-    const hasStarting = services.some(
-      (s) =>
-        s.status === 'starting' ||
-        (s.id === 'jellyfin' && s.status === 'running' && !s.port_open)
-    );
-    if (!hasStarting) return;
-    const fast = setInterval(refreshAll, 2000);
-    return () => clearInterval(fast);
-  }, [auth?.authenticated, needsServices, pageVisible, services, refreshAll]);
+    let closed = false;
+    let es: EventSource | null = null;
+    let fallbackTimer: number | null = null;
+    const intervalMs = isTelemetryTab ? 5000 : 20000;
+
+    const startFallback = () => {
+      if (closed || fallbackTimer !== null) return;
+      refreshAll();
+      fallbackTimer = window.setInterval(refreshAll, intervalMs);
+    };
+
+    if (typeof EventSource !== 'undefined') {
+      const mode = isTelemetryTab ? 'active' : 'idle';
+      try {
+        es = new EventSource(`/api/events/stream?mode=${mode}`, {
+          withCredentials: true,
+        });
+        es.addEventListener('snapshot', (ev) => {
+          if (closed) return;
+          try {
+            const data = JSON.parse((ev as MessageEvent).data || '{}') as {
+              telemetry?: TelemetryData;
+              services?: ServiceItem[];
+              vault_status?: VaultStatus;
+            };
+            if (data.telemetry) setTelemetry(data.telemetry);
+            if (data.services) setServices(data.services);
+            if (data.vault_status) setVaultStatus(data.vault_status);
+            setOnline(true);
+          } catch {
+            // ignore malformed event payload
+          }
+        });
+        es.onerror = () => {
+          if (closed) return;
+          es?.close();
+          es = null;
+          startFallback();
+        };
+      } catch {
+        startFallback();
+      }
+    } else {
+      startFallback();
+    }
+
+    return () => {
+      closed = true;
+      es?.close();
+      if (fallbackTimer !== null) window.clearInterval(fallbackTimer);
+    };
+  }, [
+    auth?.authenticated,
+    pageVisible,
+    isTelemetryTab,
+    needsTelemetry,
+    needsServices,
+    canVault,
+    refreshAll,
+  ]);
 
   const handleActionError = (err: unknown) => {
     if (err instanceof ApiError && err.status === 401) {

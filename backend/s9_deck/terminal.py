@@ -1,3 +1,5 @@
+import logging
+logger = logging.getLogger(__name__)
 import asyncio
 import codecs
 import fcntl
@@ -233,8 +235,8 @@ async def terminal_websocket(websocket: WebSocket) -> None:
         if reader_added and master_fd >= 0:
             try:
                 loop.remove_reader(master_fd)
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Ignored exception in %s: %s", __name__, _exc)
         if master_fd >= 0:
             try:
                 os.close(master_fd)

@@ -1,3 +1,5 @@
+import logging
+logger = logging.getLogger(__name__)
 import errno
 import os
 import shutil
@@ -157,8 +159,8 @@ def _auto_purge_worker() -> None:
         try:
             purge_expired(False)
             purge_expired(True)
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
         time.sleep(_PURGE_INTERVAL_SEC)
 
 

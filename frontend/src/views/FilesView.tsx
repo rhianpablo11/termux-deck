@@ -57,19 +57,19 @@ import { copyToClipboard, formatBytes, formatVideoDuration } from '../lib/format
 import { detectVrFromTitle, vrBadgeLabel } from '../lib/vr';
 import {
   getGridClasses,
-  GridPrefs,
-  loadGridPrefs,
-  saveGridPrefs,
-  subscribeGridPrefs,
+  useGridPrefs,
 } from '../lib/gridPrefs';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { CompressModal } from '../components/CompressModal';
 import { DeckAudioPlayer } from '../components/DeckAudioPlayer';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
+import { ExtractArchiveModal } from '../components/ExtractArchiveModal';
+import { FileEntryIcon, formatShortDate, VIDEO_EXTS } from '../components/FileEntryIcon';
 import { ImageUpscaleModal } from '../components/ImageUpscaleModal';
 import { MediaMetadataModal } from '../components/MediaMetadataModal';
 import { MoveJobsModal } from '../components/MoveJobsModal';
 import { StorageManagerModal } from '../components/StorageManagerModal';
+import { TextEditorModal } from '../components/TextEditorModal';
 import { TrashModal } from '../components/TrashModal';
 import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
 import { VideoHoverThumb } from '../components/VideoHoverThumb';
@@ -98,33 +98,8 @@ interface Props {
   onNotify: (type: 'ok' | 'err', text: string) => void;
 }
 
-const VIDEO_EXTS = /\.(mp4|mkv|avi|mov|webm|m4v|wmv|flv)$/i;
-const SUB_EXTS = /\.(srt|vtt|ass|sub)$/i;
-
-function EntryIcon({ entry }: { entry: FileEntry }) {
-  if (entry.is_dir) return <Folder className="h-5 w-5 text-amber-400 shrink-0" />;
-  if (entry.is_image) return <ImageIcon className="h-5 w-5 text-sky-400 shrink-0" />;
-  if (entry.is_video || VIDEO_EXTS.test(entry.name)) return <Film className="h-5 w-5 text-emerald-400 shrink-0" />;
-  if (entry.is_audio) return <Music className="h-5 w-5 text-pink-400 shrink-0" />;
-  if (entry.is_archive) return <Archive className="h-5 w-5 text-orange-400 shrink-0" />;
-  if (SUB_EXTS.test(entry.name)) return <FileText className="h-5 w-5 text-violet-400 shrink-0" />;
-  if (entry.editable) return <FileCode className="h-5 w-5 text-zinc-300 shrink-0" />;
-  return <FileIcon className="h-5 w-5 text-zinc-500 shrink-0" />;
-}
-
-function formatDate(ts: number): string {
-  try {
-    return new Date(ts * 1000).toLocaleString('pt-BR', {
-      day: '2-digit',
-      month: '2-digit',
-      year: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  } catch {
-    return '—';
-  }
-}
+const EntryIcon = FileEntryIcon;
+const formatDate = formatShortDate;
 
 export function FilesView({
   initialPath,
@@ -137,25 +112,7 @@ export function FilesView({
 }: Props) {
   const [highlightName, setHighlightName] = useState<string | null>(null);
   const lastTargetTsRef = useRef<number>(0);
-  const [gridPrefs, setGridPrefs] = useState<GridPrefs>(() => loadGridPrefs());
-
-  useEffect(() => {
-    const unsub = subscribeGridPrefs(setGridPrefs);
-    api
-      .getMediaSettings()
-      .then((cfg) => {
-        if (cfg.grid_cols_mobile || cfg.grid_cols_desktop) {
-          setGridPrefs(
-            saveGridPrefs({
-              mobile: cfg.grid_cols_mobile,
-              desktop: cfg.grid_cols_desktop,
-            })
-          );
-        }
-      })
-      .catch(() => {});
-    return unsub;
-  }, []);
+  const gridPrefs = useGridPrefs();
   const [bookmarks, setBookmarks] = useState<FileBookmark[]>([]);
   const [currentPath, setCurrentPath] = useState<string>('');
   const [parentPath, setParentPath] = useState<string | null>(null);
@@ -2792,94 +2749,18 @@ export function FilesView({
       />
 
       {/* Modal Extrair Arquivo Compactado */}
-      {extractTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
-          onClick={() => !extracting && setExtractTarget(null)}
-        >
-          <form
-            onSubmit={handleExtract}
-            onClick={(e) => e.stopPropagation()}
-            className="glass-card w-full max-w-md p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Archive className="h-4 w-4 text-orange-400 shrink-0" />
-                <h3 className="text-sm font-semibold text-zinc-100 truncate">
-                  Extrair: {extractTarget.name}
-                </h3>
-              </div>
-              <button
-                type="button"
-                disabled={extracting}
-                onClick={() => setExtractTarget(null)}
-                className="text-zinc-400 hover:text-zinc-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <button
-                type="button"
-                onClick={() => setExtractMode('subfolder')}
-                className={`rounded-xl border px-3 py-2 font-medium transition ${
-                  extractMode === 'subfolder'
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                    : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
-                }`}
-              >
-                Nova subpasta
-              </button>
-              <button
-                type="button"
-                onClick={() => setExtractMode('here')}
-                className={`rounded-xl border px-3 py-2 font-medium transition ${
-                  extractMode === 'here'
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                    : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
-                }`}
-              >
-                Pasta atual
-              </button>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-zinc-400">
-                Senha (opcional, caso o arquivo esteja protegido)
-              </label>
-              <input
-                type="password"
-                className="input-dark text-xs"
-                placeholder="Deixe vazio se não tiver senha"
-                value={extractPass}
-                onChange={(e) => setExtractPass(e.target.value)}
-              />
-            </div>
-            <p className="text-[11px] text-zinc-500">
-              Protegido contra Zip Slip, symlinks maliciosos e arquivos-bomba. Suporta .zip, .rar, .7z e .tar.*.
-            </p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={extracting}
-                onClick={() => setExtractTarget(null)}
-                className="btn-secondary text-xs"
-              >
-                Cancelar
-              </button>
-              <button type="submit" disabled={extracting} className="btn-primary text-xs">
-                {extracting ? (
-                  <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Extraindo...
-                  </>
-                ) : (
-                  'Extrair agora'
-                )}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      <ExtractArchiveModal
+        open={Boolean(extractTarget)}
+        title={`Extrair: ${extractTarget?.name || ''}`}
+        mode={extractMode}
+        password={extractPass}
+        extracting={extracting}
+        hint="Protegido contra Zip Slip, symlinks maliciosos e arquivos-bomba. Suporta .zip, .rar, .7z e .tar.*."
+        onModeChange={setExtractMode}
+        onPasswordChange={setExtractPass}
+        onSubmit={handleExtract}
+        onClose={() => setExtractTarget(null)}
+      />
 
       {/* Modal Enviar para o Cofre Seguro */}
       {vaultTargets.length > 0 && (
@@ -3120,41 +3001,16 @@ export function FilesView({
       )}
 
       {/* Modal Editor de Texto */}
-      {editing && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-          <div className="glass-card flex h-[80vh] w-full max-w-4xl flex-col p-5">
-            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
-              <div className="min-w-0">
-                <h3 className="truncate text-sm font-semibold text-zinc-100">{editing.name}</h3>
-                <p className="truncate font-mono text-[11px] text-zinc-500">{editing.path}</p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={savingEdit}
-                  onClick={handleSaveEdit}
-                  className="btn-primary py-1.5 px-3 text-xs"
-                >
-                  <Save className="h-3.5 w-3.5" />
-                  {savingEdit ? 'Salvando...' : 'Salvar'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setEditing(null)}
-                  className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-            <textarea
-              className="mt-3 flex-1 w-full resize-none rounded-xl bg-[#06070B] border border-white/[0.08] p-4 font-mono text-xs leading-relaxed text-zinc-200 outline-none focus:border-emerald-500/50"
-              value={editing.content}
-              onChange={(e) => setEditing({ ...editing, content: e.target.value })}
-            />
-          </div>
-        </div>
-      )}
+      <TextEditorModal
+        open={Boolean(editing)}
+        title={editing?.name || ''}
+        subtitle={editing?.path}
+        content={editing?.content || ''}
+        saving={savingEdit}
+        onChange={(content) => setEditing((prev) => (prev ? { ...prev, content } : prev))}
+        onSave={handleSaveEdit}
+        onClose={() => setEditing(null)}
+      />
 
       {/* Modal Lightbox de Mídia (Imagem, Vídeo, Áudio) */}
       {activeMedia && (

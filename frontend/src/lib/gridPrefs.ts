@@ -1,3 +1,6 @@
+import { useEffect, useState } from 'react';
+import { api } from './api';
+
 export type GridColsMobile = 'auto' | '1' | '2' | '3' | '4';
 export type GridColsDesktop = 'auto' | '3' | '4' | '5' | '6';
 
@@ -79,4 +82,28 @@ const DESK_CLASS: Record<GridColsDesktop, string> = {
 
 export function getGridClasses(prefs: GridPrefs): string {
   return `grid ${MOB_CLASS[prefs.mobile]} ${DESK_CLASS[prefs.desktop]} gap-3`;
+}
+
+export function useGridPrefs(): GridPrefs {
+  const [gridPrefs, setGridPrefs] = useState<GridPrefs>(() => loadGridPrefs());
+
+  useEffect(() => {
+    const unsub = subscribeGridPrefs(setGridPrefs);
+    api
+      .getMediaSettings()
+      .then((cfg) => {
+        if (cfg.grid_cols_mobile || cfg.grid_cols_desktop) {
+          setGridPrefs(
+            saveGridPrefs({
+              mobile: cfg.grid_cols_mobile,
+              desktop: cfg.grid_cols_desktop,
+            })
+          );
+        }
+      })
+      .catch(() => {});
+    return unsub;
+  }, []);
+
+  return gridPrefs;
 }

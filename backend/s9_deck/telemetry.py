@@ -1,3 +1,5 @@
+import logging
+logger = logging.getLogger(__name__)
 import ipaddress
 import os
 import platform
@@ -41,8 +43,8 @@ def _run_cmd(cmd: List[str], timeout: float = 2.0) -> Optional[str]:
         )
         if res.returncode == 0:
             return res.stdout.strip()
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
     return None
 
 
@@ -161,8 +163,8 @@ def _get_battery_info() -> Dict[str, Any]:
             _BATTERY_CACHE["ts"] = now
             _BATTERY_CACHE["data"] = data
             return data
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
     data = {
         "available": False,

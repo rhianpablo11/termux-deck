@@ -1,3 +1,5 @@
+import logging
+logger = logging.getLogger(__name__)
 import hashlib
 import io
 import json
@@ -250,8 +252,8 @@ def get_media_metadata(target: Path, display_path: str = "") -> Dict[str, Any]:
                             if sub_ifd:
                                 for tid, val in sub_ifd.items():
                                     kv[str(tag_map.get(tid, tid))] = val
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
                         if kv.get("Make"):
                             exif_out["make"] = _safe_json_val(kv["Make"])
@@ -289,13 +291,13 @@ def get_media_metadata(target: Path, display_path: str = "") -> Dict[str, Any]:
                                 lon = _gps_to_decimal(gps_ifd.get(4), str(gps_ifd.get(3) or "E"))
                                 if lat is not None and lon is not None:
                                     exif_out["gps"] = {"lat": lat, "lon": lon}
-                        except Exception:
-                            pass
-                except Exception:
-                    pass
+                        except Exception as _exc:
+                            logger.debug("Ignored exception in %s: %s", __name__, _exc)
+                except Exception as _exc:
+                    logger.debug("Ignored exception in %s: %s", __name__, _exc)
                 out["exif"] = exif_out if exif_out else None
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
         return out
 
     if kind in ("video", "audio") and shutil.which("ffprobe"):
@@ -393,8 +395,8 @@ def get_media_metadata(target: Path, display_path: str = "") -> Dict[str, Any]:
                                 "title": str(stags.get("title") or "")[:80],
                             }
                         )
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
     return out
 
 
@@ -667,11 +669,11 @@ def _quick_media_info(fp: Path, st: Optional[os.stat_result] = None) -> Dict[str
                     orient = im.getexif().get(274)
                     if orient in (5, 6, 7, 8):
                         w, h = h, w
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Ignored exception in %s: %s", __name__, _exc)
                 width, height = int(w), int(h)
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
     elif is_vid and shutil.which("ffprobe"):
         try:
             res = subprocess.run(
@@ -727,8 +729,8 @@ def _quick_media_info(fp: Path, st: Optional[os.stat_result] = None) -> Dict[str
                             bitrate_kbps = est_br
                     except OSError:
                         pass
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
     return {
         "ext": ext,
         "is_image": is_img,
@@ -759,8 +761,8 @@ def _dhash_image_64(img: Any) -> int:
 
     try:
         img = ImageOps.exif_transpose(img)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
     gray = img.convert("L").resize((9, 8), Image.Resampling.BILINEAR)
     px = list(gray.getdata())
     bits = 0
@@ -777,8 +779,8 @@ def _dhash_vertical_64(img: Any) -> int:
 
     try:
         img = ImageOps.exif_transpose(img)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
     gray = img.convert("L").resize((8, 9), Image.Resampling.BILINEAR)
     px = list(gray.getdata())
     bits = 0
@@ -795,8 +797,8 @@ def _color_sig_hex(img: Any) -> str:
 
     try:
         img = ImageOps.exif_transpose(img)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
     rgb = img.convert("RGB").resize((2, 2), Image.Resampling.BILINEAR)
     return bytes(v for px in rgb.getdata() for v in px[:3]).hex()
 
@@ -867,8 +869,8 @@ def _compute_image_fingerprint(
                 orient = im.getexif().get(274)
                 if orient in (5, 6, 7, 8):
                     w, h = h, w
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Ignored exception in %s: %s", __name__, _exc)
             dh = _dhash_image_64(im)
             dv = _dhash_vertical_64(im)
             col_hex = _color_sig_hex(im)
@@ -990,8 +992,8 @@ def _compute_video_dhashes(fp: Path, duration: Optional[float] = None) -> List[i
     for item in tl:
         try:
             out.append(int(item[1], 16))
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Ignored exception in %s: %s", __name__, _exc)
     return out
 
 
@@ -1180,8 +1182,8 @@ def _load_dup_cache(cache_path: Path) -> Dict[str, Dict[str, Any]]:
             and isinstance(data.get("entries"), dict)
         ):
             return data["entries"]
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
     return {}
 
 
@@ -1196,8 +1198,8 @@ def _save_dup_cache(cache_path: Path, entries: Dict[str, Dict[str, Any]]) -> Non
             os.chmod(cache_path, 0o600)
         except OSError:
             pass
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Ignored exception in %s: %s", __name__, _exc)
 
 
 def _res_tag(w: Optional[int], h: Optional[int]) -> str:
