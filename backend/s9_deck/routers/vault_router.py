@@ -28,6 +28,7 @@ from .. import (
     trash_manager,
     upscaler,
     vault,
+    watch_history,
 )
 from ..auth import (
     COOKIE_NAME,
@@ -161,6 +162,7 @@ from ..models import (
     VaultSettingsRequest,
     VaultSetupRequest,
     VaultUnlockRequest,
+    WatchProgressUpdate,
 )
 from ..process_manager import process_manager
 from ..telemetry import collect_telemetry
@@ -324,7 +326,62 @@ def api_vault_open_list(
     user: Dict[str, Any] = Depends(require_permission("vault")),
 ) -> Dict[str, Any]:
     vault.require_unlocked_key(user["username"], _vault_sid(request))
-    return vault.open_list(path)
+    res = vault.open_list(path)
+    watch_history.annotate_entries(res.get("entries", []), user["username"], is_vault=True)
+    return res
+
+
+@router.get("/api/vault/open/continue-watching")
+def api_vault_open_continue_watching(
+    request: Request,
+    limit: int = Query(default=12, ge=1, le=50),
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+
+    def _validate(rel: str) -> Optional[Path]:
+        try:
+            fp = vault._resolve_open_path(rel)
+            return fp if fp.is_file() else None
+        except (HTTPException, OSError):
+            return None
+
+    items = watch_history.list_continue_watching(
+        user["username"], is_vault=True, limit=limit, path_validator=_validate
+    )
+    return {"items": items}
+
+
+@router.put("/api/vault/open/watch-progress")
+def api_vault_open_save_watch_progress(
+    body: WatchProgressUpdate,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    target = vault._resolve_open_path(body.path)
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Arquivo de vídeo não encontrado no Cofre.")
+    rel = str(target.relative_to(vault.VAULT_OPEN_DIR)).replace("\\", "/")
+    return watch_history.update_progress(
+        user["username"],
+        rel,
+        position=body.position,
+        duration=body.duration,
+        watched=body.watched,
+        is_vault=True,
+    )
+
+
+@router.delete("/api/vault/open/watch-progress")
+def api_vault_open_delete_watch_progress(
+    request: Request,
+    path: Optional[str] = Query(default=None),
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    key = path.replace("\\", "/").strip("/") if path and path.strip() else None
+    return watch_history.delete_progress(user["username"], key, is_vault=True)
 
 
 @router.get("/api/vault/open/dirs")

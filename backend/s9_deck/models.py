@@ -418,6 +418,13 @@ class MoveJobStartRequest(BaseModel):
         return val if val in ("review", "rename", "overwrite") else "review"
 
 
+class WatchProgressUpdate(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1500)
+    position: float = Field(default=0.0, ge=0.0)
+    duration: float = Field(default=0.0, ge=0.0)
+    watched: Optional[bool] = None
+
+
 class MoveConflictResolveRequest(BaseModel):
     action: str = Field(..., min_length=1, max_length=32)
     conflict_ids: Optional[List[str]] = None

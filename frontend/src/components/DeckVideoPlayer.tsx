@@ -89,6 +89,12 @@ interface Props {
   onDownloadOnlineSubtitle?: (candidate: OnlineSubtitleCandidate) => Promise<void>;
   onUpscaleSegment?: (startSec: number, endSec: number) => void;
   detectedVrProjection?: VrProjection | null;
+  initialTime?: number;
+  onSaveProgress?: (
+    position: number,
+    duration: number,
+    opts?: { ended?: boolean; keepalive?: boolean }
+  ) => void;
 }
 
 type MenuKind = null | 'speed' | 'zoom' | 'subtitles' | 'enhance';
@@ -196,6 +202,8 @@ export function DeckVideoPlayer({
   onDownloadOnlineSubtitle,
   onUpscaleSegment,
   detectedVrProjection = null,
+  initialTime = 0,
+  onSaveProgress,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -221,6 +229,60 @@ export function DeckVideoPlayer({
   const loadingRef = useRef(false);
   const mountedRef = useRef(true);
   const autoSelectedSubForRef = useRef<string | null>(null);
+  const resumedAppliedRef = useRef(false);
+  const resumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestTimeRef = useRef(0);
+  const latestDurRef = useRef(0);
+  const lastSavedTimeRef = useRef(0);
+  const lastSavedAtRef = useRef(0);
+  const onSaveProgressRef = useRef(onSaveProgress);
+  onSaveProgressRef.current = onSaveProgress;
+  const [resumeBanner, setResumeBanner] = useState<number | null>(null);
+
+  const flushProgress = useCallback(
+    (force = false, ended = false, keepalive = false) => {
+      const cb = onSaveProgressRef.current;
+      if (!cb) return;
+      const pos = latestTimeRef.current;
+      const dur = latestDurRef.current;
+      if (dur <= 0) return;
+      if (!ended && pos < 3) return;
+      const now = Date.now();
+      if (
+        !force &&
+        (now - lastSavedAtRef.current < 5000 ||
+          Math.abs(pos - lastSavedTimeRef.current) < 2)
+      ) {
+        return;
+      }
+      lastSavedAtRef.current = now;
+      lastSavedTimeRef.current = pos;
+      try {
+        cb(ended ? dur : pos, dur, { ended, keepalive });
+      } catch {
+        // ignore callback errors
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    resumedAppliedRef.current = false;
+    setResumeBanner(null);
+    latestTimeRef.current = compatMode ? compatStart : 0;
+    lastSavedTimeRef.current = compatMode ? compatStart : 0;
+    lastSavedAtRef.current = 0;
+  }, [src, compatMode, compatStart]);
+
+  useEffect(() => {
+    const onPageHide = () => flushProgress(true, false, true);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      if (resumeTimerRef.current) clearTimeout(resumeTimerRef.current);
+      flushProgress(true, false, true);
+    };
+  }, [flushProgress]);
 
   const [playing, setPlaying] = useState(false);
   const [buffering, setBuffering] = useState(false);
@@ -1118,6 +1180,12 @@ export function DeckVideoPlayer({
         onPause={() => {
           setPlaying(false);
           setHudVisible(true);
+          flushProgress(true);
+        }}
+        onEnded={() => {
+          setPlaying(false);
+          setHudVisible(true);
+          flushProgress(true, true);
         }}
         onWaiting={() => setBuffering(true)}
         onSeeking={() => setBuffering(true)}
@@ -1128,17 +1196,42 @@ export function DeckVideoPlayer({
         onPlaying={() => setBuffering(false)}
         onLoadedMetadata={(e) => {
           setBuffering(false);
-          if (!compatMode && Number.isFinite(e.currentTarget.duration)) {
-            setLocalDuration(e.currentTarget.duration);
+          const v = e.currentTarget;
+          if (!compatMode && Number.isFinite(v.duration)) {
+            setLocalDuration(v.duration);
+            latestDurRef.current = v.duration;
+          } else if (compatMode && externalDuration > 0) {
+            latestDurRef.current = externalDuration;
           }
-          e.currentTarget.volume = volume;
-          e.currentTarget.muted = muted;
-          e.currentTarget.playbackRate = speed;
-          tryAutoPlay(e.currentTarget);
+          if (
+            !compatMode &&
+            !resumedAppliedRef.current &&
+            initialTime &&
+            initialTime >= 5 &&
+            (!Number.isFinite(v.duration) || initialTime < v.duration * 0.92)
+          ) {
+            try {
+              v.currentTime = initialTime;
+              resumedAppliedRef.current = true;
+              latestTimeRef.current = initialTime;
+              lastSavedTimeRef.current = initialTime;
+              setLocalTime(initialTime);
+              setResumeBanner(initialTime);
+              if (resumeTimerRef.current) clearTimeout(resumeTimerRef.current);
+              resumeTimerRef.current = setTimeout(() => setResumeBanner(null), 6000);
+            } catch {
+              // ignore seek error before ready
+            }
+          }
+          v.volume = volume;
+          v.muted = muted;
+          v.playbackRate = speed;
+          tryAutoPlay(v);
         }}
         onDurationChange={(e) => {
           if (!compatMode && Number.isFinite(e.currentTarget.duration)) {
             setLocalDuration(e.currentTarget.duration);
+            latestDurRef.current = e.currentTarget.duration;
           }
         }}
         onProgress={(e) => {
@@ -1151,7 +1244,13 @@ export function DeckVideoPlayer({
         onTimeUpdate={(e) => {
           const t = e.currentTarget.currentTime || 0;
           setLocalTime(t);
-          onTimeChange?.(compatMode ? compatStart + t : t);
+          const absT = compatMode ? compatStart + t : t;
+          latestTimeRef.current = absT;
+          if (compatMode && externalDuration > 0) {
+            latestDurRef.current = externalDuration;
+          }
+          onTimeChange?.(absT);
+          flushProgress(false);
         }}
         onError={() => {
           setBuffering(false);
@@ -1169,6 +1268,35 @@ export function DeckVideoPlayer({
           />
         )}
       </video>
+
+      {/* Aviso discreto de retomada automática */}
+      {resumeBanner !== null && !vrMode && (
+        <div
+          data-hud="true"
+          onClick={(e) => e.stopPropagation()}
+          className="preserve-dark absolute top-3 left-3 z-30 flex items-center gap-2 rounded-full border border-emerald-400/35 bg-black/75 px-3 py-1.5 text-[11px] text-zinc-100 backdrop-blur-md shadow-lg"
+        >
+          <span>
+            Retomado em <strong className="font-mono text-emerald-300">{formatTime(resumeBanner)}</strong>
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const v = videoRef.current;
+              if (v) v.currentTime = 0;
+              latestTimeRef.current = 0;
+              lastSavedTimeRef.current = 0;
+              setLocalTime(0);
+              setResumeBanner(null);
+              if (resumeTimerRef.current) clearTimeout(resumeTimerRef.current);
+              onSaveProgressRef.current?.(0, latestDurRef.current, { ended: false });
+            }}
+            className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-medium text-emerald-200 hover:bg-white/20"
+          >
+            Recomeçar
+          </button>
+        </div>
+      )}
 
       {/* Visualizador VR (180° / 360° / Óculos) — carregado sob demanda (lazy) */}
       {vrMode && (

@@ -55,6 +55,7 @@ import type {
   VaultEncryptedEntry,
   VaultStatus,
   VideoInfo,
+  WatchHistoryItem,
 } from './types';
 
 import { getClientCacheEpoch } from './clientCache';
@@ -253,6 +254,36 @@ export const api = {
     if (hidden) qs.set('hidden', 'true');
     const q = qs.toString();
     return request<FileListResponse>(`/api/files/list${q ? `?${q}` : ''}`);
+  },
+  getContinueWatching: (limit = 12) =>
+    request<{ items: WatchHistoryItem[] }>(
+      `/api/files/continue-watching?limit=${limit}`
+    ),
+  saveWatchProgress: async (
+    payload: { path: string; position?: number; duration?: number; watched?: boolean },
+    keepalive = false
+  ): Promise<WatchHistoryItem> => {
+    if (keepalive) {
+      const res = await fetch('/api/files/watch-progress', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new ApiError(res.status, 'Erro ao salvar progresso.');
+      return res.json();
+    }
+    return request<WatchHistoryItem>('/api/files/watch-progress', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteWatchProgress: (path?: string) => {
+    const q = path ? `?path=${encodeURIComponent(path)}` : '';
+    return request<{ ok: boolean; removed: number }>(`/api/files/watch-progress${q}`, {
+      method: 'DELETE',
+    });
   },
   listFilesConditional: async (
     path?: string,
@@ -636,6 +667,36 @@ export const api = {
     request<FileListResponse>(
       `/api/vault/open/list?path=${encodeURIComponent(path)}`
     ),
+  vaultGetContinueWatching: (limit = 12) =>
+    request<{ items: WatchHistoryItem[] }>(
+      `/api/vault/open/continue-watching?limit=${limit}`
+    ),
+  vaultSaveWatchProgress: async (
+    payload: { path: string; position?: number; duration?: number; watched?: boolean },
+    keepalive = false
+  ): Promise<WatchHistoryItem> => {
+    if (keepalive) {
+      const res = await fetch('/api/vault/open/watch-progress', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new ApiError(res.status, 'Erro ao salvar progresso no Cofre.');
+      return res.json();
+    }
+    return request<WatchHistoryItem>('/api/vault/open/watch-progress', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+  vaultDeleteWatchProgress: (path?: string) => {
+    const q = path ? `?path=${encodeURIComponent(path)}` : '';
+    return request<{ ok: boolean; removed: number }>(`/api/vault/open/watch-progress${q}`, {
+      method: 'DELETE',
+    });
+  },
   vaultOpenDirs: () => request<string[]>('/api/vault/open/dirs'),
   vaultOpenMkdir: (path: string, name: string) =>
     request<{ ok: boolean; path: string }>('/api/vault/open/mkdir', {

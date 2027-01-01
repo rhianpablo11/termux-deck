@@ -9,8 +9,10 @@ import {
   Thermometer,
   Unlock,
 } from 'lucide-react';
+import { api } from '../lib/api';
 import { batteryStatusLabel, formatMb } from '../lib/format';
-import type { NavTab, ServiceItem, TelemetryData, VaultStatus } from '../lib/types';
+import type { NavTab, ServiceItem, TelemetryData, VaultStatus, WatchHistoryItem } from '../lib/types';
+import { ContinueWatchingStrip } from '../components/ContinueWatchingStrip';
 import { ServiceCard } from '../components/ServiceCard';
 
 interface Props {
@@ -24,6 +26,8 @@ interface Props {
   onOpenTab?: (tab: NavTab) => void;
   vaultStatus?: VaultStatus | null;
   onLockVault?: () => Promise<void> | void;
+  canFiles?: boolean;
+  onOpenFileMedia?: (parentPath: string, fileName: string) => void;
 }
 
 function barColor(percent: number): string {
@@ -43,9 +47,29 @@ export function DashboardView({
   onOpenTab,
   vaultStatus,
   onLockVault,
+  canFiles = false,
+  onOpenFileMedia,
 }: Props) {
   const [vaultRemaining, setVaultRemaining] = useState(0);
   const [lockingVault, setLockingVault] = useState(false);
+  const [continueItems, setContinueItems] = useState<WatchHistoryItem[]>([]);
+
+  useEffect(() => {
+    if (!canFiles) {
+      setContinueItems([]);
+      return;
+    }
+    let alive = true;
+    api
+      .getContinueWatching(10)
+      .then((res) => {
+        if (alive) setContinueItems(res.items || []);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [canFiles]);
 
   useEffect(() => {
     if (!vaultStatus?.unlocked) {
@@ -155,6 +179,37 @@ export function DashboardView({
             )}
           </div>
         </div>
+      )}
+
+      {/* Continuar assistindo (apenas arquivos fora do Cofre) */}
+      {canFiles && continueItems.length > 0 && (
+        <ContinueWatchingStrip
+          items={continueItems}
+          getThumbUrl={(item) =>
+            api.thumbUrl(
+              item.path,
+              360,
+              item.modified ? `${item.modified}_${item.size || 0}` : undefined
+            )
+          }
+          onOpen={(item) => onOpenFileMedia?.(item.parent, item.name)}
+          onMarkWatched={async (item) => {
+            setContinueItems((prev) => prev.filter((x) => x.path !== item.path));
+            try {
+              await api.saveWatchProgress({ path: item.path, watched: true });
+            } catch {
+              // ignore
+            }
+          }}
+          onRemove={async (item) => {
+            setContinueItems((prev) => prev.filter((x) => x.path !== item.path));
+            try {
+              await api.deleteWatchProgress(item.path);
+            } catch {
+              // ignore
+            }
+          }}
+        />
       )}
 
       {/* Telemetria — 2×2 Bento no mobile, 4 colunas no desktop */}

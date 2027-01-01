@@ -6,6 +6,7 @@ import {
   ArrowUp,
   ArrowUpDown,
   Check,
+  CheckCircle2,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
@@ -69,6 +70,7 @@ import { ImageUpscaleModal } from '../components/ImageUpscaleModal';
 import { MediaMetadataModal } from '../components/MediaMetadataModal';
 import { MoveJobsModal } from '../components/MoveJobsModal';
 import { StorageManagerModal } from '../components/StorageManagerModal';
+import { ContinueWatchingStrip } from '../components/ContinueWatchingStrip';
 import { TextEditorModal } from '../components/TextEditorModal';
 import { TrashModal } from '../components/TrashModal';
 import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
@@ -86,6 +88,7 @@ import type {
   UpscaleStatus,
   VaultStatus,
   VideoInfo,
+  WatchHistoryItem,
 } from '../lib/types';
 
 interface Props {
@@ -112,6 +115,8 @@ export function FilesView({
 }: Props) {
   const [highlightName, setHighlightName] = useState<string | null>(null);
   const lastTargetTsRef = useRef<number>(0);
+  const pendingAutoOpenRef = useRef<string | null>(null);
+  const [continueItems, setContinueItems] = useState<WatchHistoryItem[]>([]);
   const gridPrefs = useGridPrefs();
   const [bookmarks, setBookmarks] = useState<FileBookmark[]>([]);
   const [currentPath, setCurrentPath] = useState<string>('');
@@ -307,6 +312,126 @@ export function FilesView({
     [showHidden, handleError]
   );
 
+  const loadContinueWatching = useCallback(async () => {
+    try {
+      const res = await api.getContinueWatching(12);
+      setContinueItems(res.items || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    loadContinueWatching();
+  }, [loadContinueWatching]);
+
+  const handleToggleWatched = useCallback(
+    async (entry: FileEntry) => {
+      const nextWatched = !entry.watched;
+      setEntries((prev) =>
+        prev.map((x) =>
+          x.path === entry.path
+            ? {
+                ...x,
+                watched: nextWatched,
+                watch_position: 0,
+                watch_percent: nextWatched ? 100 : 0,
+              }
+            : x
+        )
+      );
+      if (nextWatched) {
+        setContinueItems((prev) => prev.filter((x) => x.path !== entry.path));
+      }
+      try {
+        await api.saveWatchProgress({ path: entry.path, watched: nextWatched });
+        onNotify('ok', nextWatched ? 'Marcado como visto.' : 'Marca de visto removida.');
+      } catch (err) {
+        handleError(err);
+      }
+    },
+    [handleError, onNotify]
+  );
+
+  const handleSaveVideoProgress = useCallback(
+    (
+      entry: FileEntry,
+      position: number,
+      duration: number,
+      opts?: { ended?: boolean; keepalive?: boolean }
+    ) => {
+      const dur = duration > 0 ? duration : entry.duration || 0;
+      const pct = dur > 0 ? Math.min(100, Math.round((position / dur) * 1000) / 10) : 0;
+      const isWatched =
+        Boolean(opts?.ended) ||
+        (dur > 0 && (position / dur >= 0.9 || (dur >= 120 && dur - position <= 20)));
+      const savedPos = isWatched ? 0 : position;
+      const savedPct = isWatched ? 100 : pct;
+
+      setEntries((prev) =>
+        prev.map((x) =>
+          x.path === entry.path
+            ? {
+                ...x,
+                watch_position: savedPos,
+                watch_percent: savedPct,
+                watched: isWatched,
+              }
+            : x
+        )
+      );
+
+      setContinueItems((prev) => {
+        const rest = prev.filter((x) => x.path !== entry.path);
+        if (isWatched || savedPos < 5) return rest;
+        const parent =
+          entry.path.lastIndexOf('/') >= 0
+            ? entry.path.slice(0, entry.path.lastIndexOf('/')) || '/'
+            : currentPath;
+        return [
+          {
+            path: entry.path,
+            name: entry.name,
+            parent,
+            position: savedPos,
+            duration: dur,
+            percent: savedPct,
+            watched: false,
+            updated_at: Math.floor(Date.now() / 1000),
+            size: entry.size,
+            modified: entry.modified,
+          },
+          ...rest,
+        ].slice(0, 12);
+      });
+
+      api
+        .saveWatchProgress(
+          {
+            path: entry.path,
+            position: isWatched ? dur : position,
+            duration: dur,
+            watched: opts?.ended ? true : undefined,
+          },
+          Boolean(opts?.keepalive)
+        )
+        .catch(() => {});
+    },
+    [currentPath]
+  );
+
+  useEffect(() => {
+    const pending = pendingAutoOpenRef.current;
+    if (!pending || loading || entries.length === 0) return;
+    const match = entries.find(
+      (e) => !e.is_dir && (e.name === pending || e.path === pending)
+    );
+    if (match) {
+      pendingAutoOpenRef.current = null;
+      setActiveMediaPath(match.path);
+    }
+  }, [entries, loading]);
+
   useEffect(() => {
     const cachedBms = getCachedBookmarks();
     const initialTargetDir = initialTarget?.path || initialPath;
@@ -314,6 +439,9 @@ export function FilesView({
       setBookmarks(cachedBms);
       if (initialTargetDir) {
         if (initialTarget?.ts) lastTargetTsRef.current = initialTarget.ts;
+        if (initialTarget?.autoOpenMedia) {
+          pendingAutoOpenRef.current = initialTarget.autoOpenMedia;
+        }
         if (initialTarget?.highlight) {
           setSearch('');
           setTypeFilter('all');
@@ -335,6 +463,9 @@ export function FilesView({
         const targetDir = initialTarget?.path || initialPath;
         if (targetDir) {
           if (initialTarget?.ts) lastTargetTsRef.current = initialTarget.ts;
+          if (initialTarget?.autoOpenMedia) {
+            pendingAutoOpenRef.current = initialTarget.autoOpenMedia;
+          }
           if (initialTarget?.highlight) {
             setSearch('');
             setTypeFilter('all');
@@ -358,6 +489,9 @@ export function FilesView({
   useEffect(() => {
     if (!initialTarget || initialTarget.ts === lastTargetTsRef.current) return;
     lastTargetTsRef.current = initialTarget.ts;
+    if (initialTarget.autoOpenMedia) {
+      pendingAutoOpenRef.current = initialTarget.autoOpenMedia;
+    }
     if (initialTarget.highlight) {
       setSearch('');
       setTypeFilter('all');
@@ -1801,6 +1935,54 @@ export function FilesView({
         )}
       </div>
 
+      {/* Faixa Continuar Assistindo */}
+      {continueItems.length > 0 && (
+        <ContinueWatchingStrip
+          items={continueItems}
+          getThumbUrl={(item) =>
+            api.thumbUrl(
+              item.path,
+              360,
+              item.modified ? `${item.modified}_${item.size || 0}` : undefined
+            )
+          }
+          onOpen={(item) => {
+            if (item.parent === currentPath) {
+              const found = entries.find((e) => e.path === item.path);
+              if (found) {
+                setActiveMediaPath(found.path);
+                return;
+              }
+            }
+            pendingAutoOpenRef.current = item.name;
+            loadDir(item.parent);
+          }}
+          onMarkWatched={async (item) => {
+            setContinueItems((prev) => prev.filter((x) => x.path !== item.path));
+            setEntries((prev) =>
+              prev.map((x) =>
+                x.path === item.path
+                  ? { ...x, watched: true, watch_position: 0, watch_percent: 100 }
+                  : x
+              )
+            );
+            try {
+              await api.saveWatchProgress({ path: item.path, watched: true });
+            } catch (err) {
+              handleError(err);
+            }
+          }}
+          onRemove={async (item) => {
+            setContinueItems((prev) => prev.filter((x) => x.path !== item.path));
+            try {
+              await api.deleteWatchProgress(item.path);
+            } catch (err) {
+              handleError(err);
+            }
+          }}
+        />
+      )}
+
       {/* Lista ou Grade de arquivos */}
       <div
         className={`glass-card overflow-hidden transition ${
@@ -1877,6 +2059,8 @@ export function FilesView({
                             sizeLabel={formatBytes(entry.size)}
                             durationLabel={formatVideoDuration(entry.duration)}
                             vrBadge={entryVrBadge}
+                            watchPercent={entry.watch_percent}
+                            watched={entry.watched}
                           />
                         ) : hasThumb ? (
                           <>
@@ -1916,6 +2100,23 @@ export function FilesView({
                           {entry.name}
                         </button>
                         <div className="flex items-center justify-end gap-0.5 border-t border-white/[0.05] px-1.5 py-1">
+                          {!entry.is_dir && entry.is_video && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleWatched(entry);
+                              }}
+                              className={`rounded-md p-1 transition ${
+                                entry.watched
+                                  ? 'text-emerald-400 bg-emerald-500/15 hover:bg-emerald-500/25'
+                                  : 'text-zinc-400 hover:bg-emerald-500/15 hover:text-emerald-300'
+                              }`}
+                              title={entry.watched ? 'Desmarcar como visto' : 'Marcar como visto'}
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                           {!entry.is_dir && (entry.is_video || entry.is_image || entry.is_audio) && (
                             <button
                               type="button"
@@ -2126,6 +2327,21 @@ export function FilesView({
                       <span className="truncate text-[13px] text-zinc-200 group-hover:text-emerald-300">
                         {entry.name}
                       </span>
+                      {!entry.is_dir && entry.is_video && entry.watched && (
+                        <span className="shrink-0 inline-flex items-center gap-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-300">
+                          <Check className="h-2.5 w-2.5" />
+                          Visto
+                        </span>
+                      )}
+                      {!entry.is_dir &&
+                        entry.is_video &&
+                        !entry.watched &&
+                        typeof entry.watch_percent === 'number' &&
+                        entry.watch_percent >= 2 && (
+                          <span className="shrink-0 rounded-md border border-sky-500/30 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[9.5px] text-sky-300">
+                            {Math.round(entry.watch_percent)}%
+                          </span>
+                        )}
                     </button>
                   </td>
                   <td className="hidden sm:table-cell px-4 py-2.5 font-mono text-zinc-400">
@@ -2142,6 +2358,20 @@ export function FilesView({
                   </td>
                   <td className="px-4 py-2.5">
                     <div className="flex items-center justify-end gap-1">
+                      {!entry.is_dir && entry.is_video && (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleWatched(entry)}
+                          className={`rounded-lg p-1.5 transition ${
+                            entry.watched
+                              ? 'text-emerald-400 bg-emerald-500/15 hover:bg-emerald-500/25'
+                              : 'text-zinc-400 hover:bg-emerald-500/15 hover:text-emerald-300'
+                          }`}
+                          title={entry.watched ? 'Desmarcar como visto' : 'Marcar como visto'}
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       {!entry.is_dir && (entry.is_video || entry.is_image || entry.is_audio) && (
                         <button
                           type="button"
@@ -3247,6 +3477,14 @@ export function FilesView({
                     setCompatStart(sec);
                   }}
                   onTimeChange={(sec) => setPlayerTime(sec)}
+                  initialTime={
+                    !activeMedia.watched && (activeMedia.watch_position || 0) >= 5
+                      ? activeMedia.watch_position || 0
+                      : 0
+                  }
+                  onSaveProgress={(pos, dur, opts) =>
+                    handleSaveVideoProgress(activeMedia, pos, dur, opts)
+                  }
                   onError={() => {
                     if (!compatMode && !autoCompatTried) {
                       setAutoCompatTried(true);

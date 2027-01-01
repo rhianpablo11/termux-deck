@@ -28,6 +28,7 @@ from .. import (
     trash_manager,
     upscaler,
     vault,
+    watch_history,
 )
 from ..auth import (
     COOKIE_NAME,
@@ -161,6 +162,7 @@ from ..models import (
     VaultSettingsRequest,
     VaultSetupRequest,
     VaultUnlockRequest,
+    WatchProgressUpdate,
 )
 from ..process_manager import process_manager
 from ..telemetry import collect_telemetry
@@ -215,16 +217,78 @@ def files_list(
     scope, root = _user_files_access(user)
     is_adm = user.get("role") == "admin"
     res = list_directory(path, show_hidden=hidden, scope=scope, custom_root=root, is_admin=is_adm)
+    watch_history.annotate_entries(res.get("entries", []), user["username"], is_vault=False)
     sig_parts = [res.get("path", ""), "1" if hidden else "0"]
     for ent in res.get("entries", []):
         sig_parts.append(
-            f"{ent.get('name','')}|{1 if ent.get('is_dir') else 0}|{ent.get('size',0)}|{ent.get('modified',0)}|{ent.get('duration') or 0}"
+            f"{ent.get('name','')}|{1 if ent.get('is_dir') else 0}|{ent.get('size',0)}|{ent.get('modified',0)}|{ent.get('duration') or 0}|{1 if ent.get('watched') else 0}|{ent.get('watch_percent') or 0}"
         )
     etag = f'W/"{hashlib.sha1(";".join(sig_parts).encode("utf-8", errors="ignore")).hexdigest()[:16]}"'
     inm = request.headers.get("if-none-match")
     if inm and inm == etag:
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-cache"})
     return JSONResponse(content=res, headers={"ETag": etag, "Cache-Control": "private, no-cache"})
+
+
+@router.get("/api/files/continue-watching")
+def files_continue_watching(
+    limit: int = Query(default=12, ge=1, le=50),
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    is_adm = user.get("role") == "admin"
+
+    def _validate(p: str) -> Optional[Path]:
+        try:
+            resolved = _resolve_path(p, scope=scope, custom_root=root, is_admin=is_adm)
+            return resolved if resolved.is_file() else None
+        except (HTTPException, OSError):
+            return None
+
+    items = watch_history.list_continue_watching(
+        user["username"], is_vault=False, limit=limit, path_validator=_validate
+    )
+    return {"items": items}
+
+
+@router.put("/api/files/watch-progress")
+def files_save_watch_progress(
+    body: WatchProgressUpdate,
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    is_adm = user.get("role") == "admin"
+    target = _resolve_path(body.path, scope=scope, custom_root=root, is_admin=is_adm)
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Arquivo de vídeo não encontrado.")
+    return watch_history.update_progress(
+        user["username"],
+        str(target),
+        position=body.position,
+        duration=body.duration,
+        watched=body.watched,
+        is_vault=False,
+    )
+
+
+@router.delete("/api/files/watch-progress")
+def files_delete_watch_progress(
+    path: Optional[str] = Query(default=None),
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    if path and path.strip():
+        scope, root = _user_files_access(user)
+        is_adm = user.get("role") == "admin"
+        try:
+            target = _resolve_path(path, scope=scope, custom_root=root, is_admin=is_adm)
+            key = str(target)
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                key = path.strip()
+            else:
+                raise
+        return watch_history.delete_progress(user["username"], key, is_vault=False)
+    return watch_history.delete_progress(user["username"], None, is_vault=False)
 
 
 @router.get("/api/files/download")

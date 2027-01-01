@@ -196,7 +196,23 @@ export interface FileEntry {
   is_audio: boolean;
   is_archive?: boolean;
   duration?: number | null;
+  watch_position?: number | null;
+  watch_percent?: number | null;
+  watched?: boolean;
   protected: boolean;
+}
+
+export interface WatchHistoryItem {
+  path: string;
+  name: string;
+  parent: string;
+  position: number;
+  duration: number;
+  percent: number;
+  watched: boolean;
+  updated_at: number;
+  size?: number;
+  modified?: number;
 }
 
 export interface FileListResponse {
@@ -1046,6 +1062,7 @@ export interface DupBgScanStatus {
 export interface FilesNavTarget {
   path: string;
   highlight?: string;
+  autoOpenMedia?: string | null;
   ts: number;
 }
 
@@ -1053,6 +1070,7 @@ export interface VaultNavTarget {
   mode: 'open' | 'encrypted';
   path?: string;
   highlight?: string;
+  autoOpenMedia?: string | null;
   ts: number;
 }
 

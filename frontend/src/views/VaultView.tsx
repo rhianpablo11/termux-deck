@@ -7,6 +7,7 @@ import {
   ArrowUp,
   ArrowUpDown,
   Check,
+  CheckCircle2,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
@@ -51,6 +52,7 @@ import {
 } from '../lib/gridPrefs';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { CompressModal } from '../components/CompressModal';
+import { ContinueWatchingStrip } from '../components/ContinueWatchingStrip';
 import { DeckAudioPlayer } from '../components/DeckAudioPlayer';
 import { DeckVideoPlayer } from '../components/DeckVideoPlayer';
 import { ExtractArchiveModal } from '../components/ExtractArchiveModal';
@@ -62,7 +64,7 @@ import { TextEditorModal } from '../components/TextEditorModal';
 import { TrashModal } from '../components/TrashModal';
 import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
 import { clearVaultPreviewCache, VideoHoverThumb } from '../components/VideoHoverThumb';
-import type { DupBgScanStatus, FileBookmark, FileEntry, MoveJobsResponse, MovePolicy, SubtitleTrack, UpscalePreviewStatus, UpscaleStatus, VaultEncryptedEntry, VaultNavTarget, VaultStatus } from '../lib/types';
+import type { DupBgScanStatus, FileBookmark, FileEntry, MoveJobsResponse, MovePolicy, SubtitleTrack, UpscalePreviewStatus, UpscaleStatus, VaultEncryptedEntry, VaultNavTarget, VaultStatus, WatchHistoryItem } from '../lib/types';
 
 interface Props {
   canFiles?: boolean;
@@ -108,6 +110,8 @@ export function VaultView({
   const [openPath, setOpenPath] = useState('');
   const [openParent, setOpenParent] = useState<string | null>(null);
   const [openEntries, setOpenEntries] = useState<FileEntry[]>([]);
+  const [vaultContinueItems, setVaultContinueItems] = useState<WatchHistoryItem[]>([]);
+  const pendingAutoOpenRef = useRef<string | null>(null);
   // Option B (encrypted)
   const [encEntries, setEncEntries] = useState<VaultEncryptedEntry[]>([]);
 
@@ -262,6 +266,8 @@ export function VaultView({
   const clearVaultUiState = useCallback(() => {
     clearVaultPreviewCache();
     setOpenEntries([]);
+    setVaultContinueItems([]);
+    pendingAutoOpenRef.current = null;
     setEncEntries([]);
     setOpenPath('');
     setOpenParent(null);
@@ -348,6 +354,101 @@ export function VaultView({
       }
     },
     [openPath, handleVaultErr]
+  );
+
+  const loadVaultContinue = useCallback(async () => {
+    try {
+      const res = await api.vaultGetContinueWatching(12);
+      setVaultContinueItems(res.items || []);
+    } catch {
+      // ignore (locked or unavailable)
+    }
+  }, []);
+
+  useEffect(() => {
+    if (status?.unlocked) {
+      loadVaultContinue();
+    } else {
+      setVaultContinueItems([]);
+    }
+  }, [status?.unlocked, loadVaultContinue]);
+
+  useEffect(() => {
+    const pending = pendingAutoOpenRef.current;
+    if (!pending || mode !== 'open' || openEntries.length === 0) return;
+    const match = openEntries.find(
+      (x) => !x.is_dir && (x.name === pending || x.path === pending)
+    );
+    if (match) {
+      pendingAutoOpenRef.current = null;
+      setActiveMediaKey(`open:${match.path}`);
+    }
+  }, [openEntries, mode]);
+
+  const handleVaultSaveVideoProgress = useCallback(
+    (
+      relPath: string,
+      position: number,
+      duration: number,
+      opts?: { ended?: boolean; keepalive?: boolean }
+    ) => {
+      const found = openEntries.find((x) => x.path === relPath);
+      const dur = duration > 0 ? duration : found?.duration || 0;
+      const pct = dur > 0 ? Math.min(100, Math.round((position / dur) * 1000) / 10) : 0;
+      const isWatched =
+        Boolean(opts?.ended) ||
+        (dur > 0 && (position / dur >= 0.9 || (dur >= 120 && dur - position <= 20)));
+      const savedPos = isWatched ? 0 : position;
+      const savedPct = isWatched ? 100 : pct;
+
+      setOpenEntries((prev) =>
+        prev.map((x) =>
+          x.path === relPath
+            ? {
+                ...x,
+                watch_position: savedPos,
+                watch_percent: savedPct,
+                watched: isWatched,
+              }
+            : x
+        )
+      );
+
+      setVaultContinueItems((prev) => {
+        const rest = prev.filter((x) => x.path !== relPath);
+        if (isWatched || savedPos < 5) return rest;
+        const slash = relPath.lastIndexOf('/');
+        const parent = slash >= 0 ? relPath.slice(0, slash) : '';
+        return [
+          {
+            path: relPath,
+            name: found?.name || relPath.slice(slash + 1),
+            parent,
+            position: savedPos,
+            duration: dur,
+            percent: savedPct,
+            watched: false,
+            updated_at: Math.floor(Date.now() / 1000),
+            size: found?.size,
+            modified: found?.modified,
+          },
+          ...rest,
+        ].slice(0, 12);
+      });
+
+      api
+        .vaultSaveWatchProgress(
+          {
+            path: relPath,
+            position: isWatched ? dur : position,
+            duration: dur,
+            watched: opts?.ended ? true : undefined,
+          },
+          Boolean(opts?.keepalive)
+        )
+        .catch(() => {});
+    },
+    [openEntries]
   );
 
   const loadEncrypted = useCallback(async () => {
@@ -687,6 +788,35 @@ export function VaultView({
     }
   }, [status]);
 
+  const handleVaultToggleWatched = useCallback(
+    async (entry: FileEntry) => {
+      bumpTimer();
+      const nextWatched = !entry.watched;
+      setOpenEntries((prev) =>
+        prev.map((x) =>
+          x.path === entry.path
+            ? {
+                ...x,
+                watched: nextWatched,
+                watch_position: 0,
+                watch_percent: nextWatched ? 100 : 0,
+              }
+            : x
+        )
+      );
+      if (nextWatched) {
+        setVaultContinueItems((prev) => prev.filter((x) => x.path !== entry.path));
+      }
+      try {
+        await api.vaultSaveWatchProgress({ path: entry.path, watched: nextWatched });
+        onNotify('ok', nextWatched ? 'Marcado como visto.' : 'Marca de visto removida.');
+      } catch (err) {
+        handleVaultErr(err);
+      }
+    },
+    [bumpTimer, handleVaultErr, onNotify]
+  );
+
   const handleSetup = async (e: FormEvent) => {
     e.preventDefault();
     setGateError('');
@@ -737,6 +867,8 @@ export function VaultView({
     await api.vaultLock().catch(() => {});
     clearVaultPreviewCache();
     setOpenEntries([]);
+    setVaultContinueItems([]);
+    pendingAutoOpenRef.current = null;
     setEncEntries([]);
     setActiveMediaKey(null);
     setEditing(null);
@@ -1930,6 +2062,55 @@ export function VaultView({
             );
           })()}
 
+          {/* Faixa Continuar Assistindo (isolada no Cofre Opção A) */}
+          {status?.unlocked && vaultContinueItems.length > 0 && (
+            <div className="border-b border-white/[0.06] p-3 sm:p-3.5">
+              <ContinueWatchingStrip
+                items={vaultContinueItems}
+                title="Continuar assistindo (Cofre)"
+                isVault
+                getThumbUrl={(item) => api.vaultOpenThumbUrl(item.path, 360)}
+                onOpen={(item) => {
+                  bumpTimer();
+                  if (item.parent === openPath) {
+                    const found = openEntries.find((x) => x.path === item.path);
+                    if (found) {
+                      setActiveMediaKey(`open:${found.path}`);
+                      return;
+                    }
+                  }
+                  pendingAutoOpenRef.current = item.name;
+                  loadOpen(item.parent);
+                }}
+                onMarkWatched={async (item) => {
+                  bumpTimer();
+                  setVaultContinueItems((prev) => prev.filter((x) => x.path !== item.path));
+                  setOpenEntries((prev) =>
+                    prev.map((x) =>
+                      x.path === item.path
+                        ? { ...x, watched: true, watch_position: 0, watch_percent: 100 }
+                        : x
+                    )
+                  );
+                  try {
+                    await api.vaultSaveWatchProgress({ path: item.path, watched: true });
+                  } catch (err) {
+                    handleVaultErr(err);
+                  }
+                }}
+                onRemove={async (item) => {
+                  bumpTimer();
+                  setVaultContinueItems((prev) => prev.filter((x) => x.path !== item.path));
+                  try {
+                    await api.vaultDeleteWatchProgress(item.path);
+                  } catch (err) {
+                    handleVaultErr(err);
+                  }
+                }}
+              />
+            </div>
+          )}
+
           {/* Filtro e ordenação (Opção A) */}
           <div className="flex flex-wrap items-center gap-2 border-b border-white/[0.06] px-3.5 py-2.5">
             <div className="relative flex-1 min-w-[150px]">
@@ -2076,6 +2257,8 @@ export function VaultView({
                               sizeLabel={formatBytes(e.size)}
                               durationLabel={formatVideoDuration(e.duration)}
                               vrBadge={vrBadgeLabel(detectVrFromTitle(e.name))}
+                              watchPercent={e.watch_percent}
+                              watched={e.watched}
                             />
                           ) : !e.is_dir && e.is_image && !failedThumbs[thumbKey] ? (
                             <>
@@ -2112,6 +2295,23 @@ export function VaultView({
                             {e.name}
                           </button>
                           <div className="flex items-center justify-end gap-0.5 border-t border-white/[0.05] px-1.5 py-1">
+                            {!e.is_dir && e.is_video && (
+                              <button
+                                type="button"
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  handleVaultToggleWatched(e);
+                                }}
+                                className={`rounded-md p-1 transition ${
+                                  e.watched
+                                    ? 'text-emerald-400 bg-emerald-500/15 hover:bg-emerald-500/25'
+                                    : 'text-zinc-400 hover:bg-emerald-500/15 hover:text-emerald-300'
+                                }`}
+                                title={e.watched ? 'Desmarcar como visto' : 'Marcar como visto'}
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                             {!e.is_dir && (e.is_video || e.is_image || e.is_audio) && (
                               <button
                                 type="button"
@@ -2322,6 +2522,21 @@ export function VaultView({
                   <span className="truncate text-[13px] text-zinc-200 group-hover:text-emerald-300">
                     {e.name}
                   </span>
+                  {!e.is_dir && e.is_video && e.watched && (
+                    <span className="shrink-0 inline-flex items-center gap-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-300">
+                      <Check className="h-2.5 w-2.5" />
+                      Visto
+                    </span>
+                  )}
+                  {!e.is_dir &&
+                    e.is_video &&
+                    !e.watched &&
+                    typeof e.watch_percent === 'number' &&
+                    e.watch_percent >= 2 && (
+                      <span className="shrink-0 rounded-md border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9.5px] text-amber-300">
+                        {Math.round(e.watch_percent)}%
+                      </span>
+                    )}
                 </button>
                 <span className="hidden sm:inline font-mono text-[11px] text-zinc-500 shrink-0">
                   {e.is_dir
@@ -2331,6 +2546,20 @@ export function VaultView({
                       }`}
                 </span>
                 <div className="flex items-center gap-1 shrink-0">
+                  {!e.is_dir && e.is_video && (
+                    <button
+                      type="button"
+                      onClick={() => handleVaultToggleWatched(e)}
+                      className={`rounded-lg p-1.5 transition ${
+                        e.watched
+                          ? 'text-emerald-400 bg-emerald-500/15 hover:bg-emerald-500/25'
+                          : 'text-zinc-400 hover:bg-emerald-500/15 hover:text-emerald-300'
+                      }`}
+                      title={e.watched ? 'Desmarcar como visto' : 'Marcar como visto'}
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                   {!e.is_dir && (e.is_video || e.is_image || e.is_audio) && (
                     <button
                       type="button"
@@ -3103,6 +3332,29 @@ export function VaultView({
                             setUpscaleTarget(found);
                           }
                         }
+                      : undefined
+                  }
+                  initialTime={
+                    mode === 'open' && activeMedia.key.startsWith('open:')
+                      ? (() => {
+                          const found = openEntries.find(
+                            (x) => x.path === activeMedia.key.slice(5)
+                          );
+                          return found && !found.watched && (found.watch_position || 0) >= 5
+                            ? found.watch_position || 0
+                            : 0;
+                        })()
+                      : 0
+                  }
+                  onSaveProgress={
+                    mode === 'open' && activeMedia.key.startsWith('open:')
+                      ? (pos, dur, opts) =>
+                          handleVaultSaveVideoProgress(
+                            activeMedia.key.slice(5),
+                            pos,
+                            dur,
+                            opts
+                          )
                       : undefined
                   }
                   onError={() => setVideoError(true)}

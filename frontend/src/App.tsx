@@ -680,6 +680,16 @@ export default function App() {
               onOpenTab={(t) => setTab(t)}
               vaultStatus={canVault ? vaultStatus : null}
               onLockVault={handleLockVault}
+              canFiles={can('files')}
+              onOpenFileMedia={(parentPath, fileName) => {
+                setFilesInitialTarget({
+                  path: parentPath,
+                  highlight: fileName,
+                  autoOpenMedia: fileName,
+                  ts: Date.now(),
+                });
+                setTab('files');
+              }}
             />
           )}
           {tab === 'services' && can('services') && (

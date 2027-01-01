@@ -1,5 +1,5 @@
 import { KeyboardEvent, MouseEvent, ReactNode, TouchEvent, useCallback, useEffect, useId, useRef, useState } from 'react';
-import { Loader2, Play, Square } from 'lucide-react';
+import { Check, Loader2, Play, Square } from 'lucide-react';
 import type { MediaSettings } from '../lib/types';
 
 interface Props {
@@ -11,6 +11,8 @@ interface Props {
   sizeLabel?: string;
   durationLabel?: string;
   vrBadge?: string | null;
+  watchPercent?: number | null;
+  watched?: boolean;
 }
 
 export interface PreviewAsset {
@@ -272,6 +274,8 @@ export function VideoHoverThumb({
   sizeLabel,
   durationLabel,
   vrBadge,
+  watchPercent,
+  watched,
 }: Props) {
   const instanceId = useId();
   const [isTouch, setIsTouch] = useState<boolean>(() => _isTouchDevice());
@@ -684,10 +688,29 @@ export function VideoHoverThumb({
         </div>
       )}
 
-      {vrBadge && (
-        <span className="preserve-dark pointer-events-none absolute top-1.5 right-1.5 rounded-md border border-violet-400/35 bg-violet-950/75 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wide text-violet-200 backdrop-blur-sm">
-          {vrBadge}
-        </span>
+      {!showStrip && !watched && typeof watchPercent === 'number' && watchPercent >= 2 && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-black/55 z-[4]">
+          <div
+            className="h-full bg-emerald-400"
+            style={{ width: `${Math.min(100, Math.max(2, watchPercent))}%` }}
+          />
+        </div>
+      )}
+
+      {(vrBadge || watched) && (
+        <div className="pointer-events-none absolute top-1.5 right-1.5 flex items-center gap-1">
+          {watched && (
+            <span className="preserve-dark inline-flex items-center gap-0.5 rounded-md border border-emerald-400/35 bg-emerald-950/80 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-200 backdrop-blur-sm">
+              <Check className="h-2.5 w-2.5" />
+              Visto
+            </span>
+          )}
+          {vrBadge && (
+            <span className="preserve-dark rounded-md border border-violet-400/35 bg-violet-950/75 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wide text-violet-200 backdrop-blur-sm">
+              {vrBadge}
+            </span>
+          )}
+        </div>
       )}
 
       {durationLabel && (
