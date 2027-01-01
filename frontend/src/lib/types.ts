@@ -173,6 +173,7 @@ export interface AuthStatus {
   username?: string | null;
   role?: 'admin' | 'user' | null;
   permissions?: UserPermissions | null;
+  setup_code_required?: boolean;
 }
 
 export interface FileBookmark {
@@ -326,6 +327,7 @@ export interface VaultStatus {
   expires_in_seconds: number;
   open_count: number;
   encrypted_count: number;
+  legacy_v1_count?: number;
 }
 
 export interface VaultEncryptedEntry {
@@ -1071,6 +1073,8 @@ export interface FtpConfig {
   has_password: boolean;
   host: string;
   url: string;
+  is_sensitive_root?: boolean;
+  default_safe_dir?: string;
 }
 
 export interface FtpConfigUpdate {
@@ -1081,4 +1085,5 @@ export interface FtpConfigUpdate {
   write_enabled: boolean;
   autostart: boolean;
   enabled?: boolean | null;
+  confirm_password?: string;
 }

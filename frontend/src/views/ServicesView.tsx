@@ -20,6 +20,7 @@ import type { NavTab, ServiceFormPayload, ServiceItem } from '../lib/types';
 interface Props {
   services: ServiceItem[];
   busyIds: Record<string, boolean>;
+  isAdmin?: boolean;
   onStart: (id: string) => void;
   onStop: (id: string) => void;
   onRestart: (id: string) => void;
@@ -35,6 +36,7 @@ const CATEGORIES = ['all', 'tools', 'system', 'media', 'storage', 'cinema', 'cus
 export function ServicesView({
   services,
   busyIds,
+  isAdmin = false,
   onStart,
   onStop,
   onRestart,
@@ -72,17 +74,19 @@ export function ServicesView({
             Controle processos reais, auto-start e cadastre novos daemons no servidor.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setEditing(null);
-            setModalOpen(true);
-          }}
-          className="btn-primary self-start sm:self-auto"
-        >
-          <Plus className="h-4 w-4" />
-          Novo Serviço
-        </button>
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(null);
+              setModalOpen(true);
+            }}
+            className="btn-primary self-start sm:self-auto"
+          >
+            <Plus className="h-4 w-4" />
+            Novo Serviço
+          </button>
+        )}
       </div>
 
       <div className="flex flex-col md:flex-row md:items-center gap-3">
@@ -239,18 +243,20 @@ export function ServicesView({
                   >
                     <ScrollText className="h-3.5 w-3.5" />
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditing(svc);
-                      setModalOpen(true);
-                    }}
-                    title="Editar"
-                    className="btn-secondary py-2 px-2.5 text-xs"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </button>
-                  {!svc.protected && (
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditing(svc);
+                        setModalOpen(true);
+                      }}
+                      title="Editar"
+                      className="btn-secondary py-2 px-2.5 text-xs"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  {isAdmin && !svc.protected && (
                     <button
                       type="button"
                       onClick={() => setDeleteTarget(svc)}

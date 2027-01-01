@@ -43,14 +43,19 @@ VAULT_ENC_DIR = (VAULT_DIR / "encrypted").resolve()
 VAULT_CACHE_DIR = (VAULT_DIR / ".cache" / "thumbs").resolve()
 VAULT_CONFIG = (VAULT_DIR / "config.json").resolve()
 
-_PBKDF2_ITERS = 150_000
+_PBKDF2_ITERS = 600_000
+_LEGACY_PBKDF2_ITERS = 150_000
 _MAGIC = b"S9VT1"
+_MAGIC_V2 = b"S9VT2"
 _CHUNK_SIZE = 256 * 1024  # 256 KB
 _GCM_TAG_SIZE = 16
 _NONCE_SIZE = 12
-_HEADER_PREFIX_FMT = "<5sI12sI"  # magic(5), chunk_size(4), base_nonce(12), meta_ct_len(4)
+_HEADER_PREFIX_FMT = "<5sI12sI"  # V1: magic(5), chunk_size(4), base_nonce(12), meta_ct_len(4)
 _HEADER_PREFIX_SIZE = struct.calcsize(_HEADER_PREFIX_FMT)
+_HEADER_PREFIX_FMT_V2 = "<5sI12s12sI"  # V2: magic(5), chunk_size(4), body_base_nonce(12), meta_nonce(12), meta_ct_len(4)
+_HEADER_PREFIX_SIZE_V2 = struct.calcsize(_HEADER_PREFIX_FMT_V2)
 _META_AAD = b"S9VT1-META"
+_META_AAD_V2 = b"S9VT2-META"
 _SAFE_FILE_ID_RE = re.compile(r"^[a-f0-9]{12,64}$")
 
 _LOCK = threading.RLock()
@@ -83,9 +88,9 @@ def open_generate_video_preview(rel_path: str) -> PreviewSprite:
     return generate_video_preview_for_path(target, cache_dir=VAULT_CACHE_DIR)
 
 
-def _derive_bytes(password: str, salt_hex: str) -> bytes:
+def _derive_bytes(password: str, salt_hex: str, iterations: int = _PBKDF2_ITERS) -> bytes:
     return hashlib.pbkdf2_hmac(
-        "sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), _PBKDF2_ITERS, dklen=32
+        "sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), int(iterations), dklen=32
     )
 
 
@@ -172,13 +177,23 @@ def get_status(username: str, session_id: str = "") -> Dict[str, Any]:
 
     open_count = 0
     enc_count = 0
+    legacy_v1_count = 0
     if unlocked:
         try:
             open_count = sum(1 for _ in os.scandir(VAULT_OPEN_DIR))
         except OSError:
             pass
         try:
-            enc_count = sum(1 for f in os.scandir(VAULT_ENC_DIR) if f.name.endswith(".s9enc"))
+            for f in os.scandir(VAULT_ENC_DIR):
+                if not f.name.endswith(".s9enc"):
+                    continue
+                enc_count += 1
+                try:
+                    with open(f.path, "rb") as fh:
+                        if fh.read(5) == _MAGIC:
+                            legacy_v1_count += 1
+                except OSError:
+                    pass
         except OSError:
             pass
 
@@ -189,6 +204,7 @@ def get_status(username: str, session_id: str = "") -> Dict[str, Any]:
         "expires_in_seconds": expires,
         "open_count": open_count,
         "encrypted_count": enc_count,
+        "legacy_v1_count": legacy_v1_count,
     }
 
 
@@ -209,12 +225,13 @@ def setup_vault(
     e_salt = secrets.token_hex(16)
     cfg = {
         "verifier_salt": v_salt,
-        "verifier_hash": _derive_bytes(password, v_salt).hex(),
+        "verifier_hash": _derive_bytes(password, v_salt, _PBKDF2_ITERS).hex(),
         "enc_salt": e_salt,
+        "kdf_iters": _PBKDF2_ITERS,
         "auto_lock_minutes": max(1, min(240, int(auto_lock_minutes))),
     }
     _save_config(cfg)
-    key = _derive_bytes(password, e_salt)
+    key = _derive_bytes(password, e_salt, _PBKDF2_ITERS)
     with _LOCK:
         _SESSIONS[session_id] = {
             "username": username.lower(),
@@ -232,12 +249,13 @@ def unlock_vault(username: str, password: str, session_id: str = "") -> Dict[str
         raise HTTPException(status_code=401, detail="Sessão inválida para destrancar o Cofre.")
     rate_key = username.lower()
     _check_unlock_rate(rate_key)
-    actual = _derive_bytes(password, cfg["verifier_salt"]).hex()
+    iters = int(cfg.get("kdf_iters") or _LEGACY_PBKDF2_ITERS)
+    actual = _derive_bytes(password, cfg["verifier_salt"], iters).hex()
     if not hmac.compare_digest(actual, cfg["verifier_hash"]):
         _record_unlock_fail(rate_key)
         raise HTTPException(status_code=403, detail="Senha do Cofre incorreta.")
     _clear_unlock_fail(rate_key)
-    key = _derive_bytes(password, cfg["enc_salt"])
+    key = _derive_bytes(password, cfg["enc_salt"], iters)
     with _LOCK:
         _SESSIONS[session_id] = {
             "username": rate_key,
@@ -631,30 +649,106 @@ def _enc_file_path(file_id: str) -> Path:
     return VAULT_ENC_DIR / f"{file_id}.s9enc"
 
 
-def _read_header(fp: Path, key: bytes) -> Tuple[int, bytes, int, Dict[str, Any]]:
-    """Retorna (chunk_size, base_nonce, body_offset, meta_dict)."""
+def _read_header_versioned(fp: Path, key: bytes) -> Tuple[int, int, bytes, int, Dict[str, Any]]:
+    """Retorna (version, chunk_size, body_base_nonce, body_offset, meta_dict)."""
     with fp.open("rb") as fh:
-        prefix = fh.read(_HEADER_PREFIX_SIZE)
-        if len(prefix) < _HEADER_PREFIX_SIZE:
+        magic = fh.read(5)
+        if len(magic) < 5:
             raise ValueError("Arquivo criptografado truncado")
-        magic, chunk_size, base_nonce, meta_len = struct.unpack(_HEADER_PREFIX_FMT, prefix)
-        if magic != _MAGIC:
-            raise ValueError("Formato S9VT1 inválido")
-        meta_ct = fh.read(meta_len)
-        if len(meta_ct) < meta_len:
-            raise ValueError("Cabeçalho truncado")
-        aes = AESGCM(key)
-        meta_raw = aes.decrypt(base_nonce, meta_ct, _META_AAD)
-        meta = json.loads(meta_raw.decode("utf-8"))
-        return chunk_size, base_nonce, fh.tell(), meta
+        if magic == _MAGIC_V2:
+            rest = fh.read(_HEADER_PREFIX_SIZE_V2 - 5)
+            if len(rest) < (_HEADER_PREFIX_SIZE_V2 - 5):
+                raise ValueError("Arquivo criptografado S9VT2 truncado")
+            _m, chunk_size, body_base_nonce, meta_nonce, meta_len = struct.unpack(
+                _HEADER_PREFIX_FMT_V2, magic + rest
+            )
+            meta_ct = fh.read(meta_len)
+            if len(meta_ct) < meta_len:
+                raise ValueError("Cabeçalho S9VT2 truncado")
+            aes = AESGCM(key)
+            meta_raw = aes.decrypt(meta_nonce, meta_ct, _META_AAD_V2)
+            meta = json.loads(meta_raw.decode("utf-8"))
+            return 2, chunk_size, body_base_nonce, fh.tell(), meta
+        if magic == _MAGIC:
+            rest = fh.read(_HEADER_PREFIX_SIZE - 5)
+            if len(rest) < (_HEADER_PREFIX_SIZE - 5):
+                raise ValueError("Arquivo criptografado S9VT1 truncado")
+            _m, chunk_size, base_nonce, meta_len = struct.unpack(
+                _HEADER_PREFIX_FMT, magic + rest
+            )
+            meta_ct = fh.read(meta_len)
+            if len(meta_ct) < meta_len:
+                raise ValueError("Cabeçalho S9VT1 truncado")
+            aes = AESGCM(key)
+            meta_raw = aes.decrypt(base_nonce, meta_ct, _META_AAD)
+            meta = json.loads(meta_raw.decode("utf-8"))
+            return 1, chunk_size, base_nonce, fh.tell(), meta
+        raise ValueError("Formato S9VT inválido")
 
 
-def _encode_header(chunk_size: int, base_nonce: bytes, meta: Dict[str, Any], key: bytes) -> bytes:
+def _read_header(fp: Path, key: bytes) -> Tuple[int, bytes, int, Dict[str, Any]]:
+    """Retorna (chunk_size, body_base_nonce, body_offset, meta_dict)."""
+    _ver, chunk_size, body_base_nonce, body_offset, meta = _read_header_versioned(fp, key)
+    return chunk_size, body_base_nonce, body_offset, meta
+
+
+def _encode_header(
+    chunk_size: int,
+    body_base_nonce: bytes,
+    meta: Dict[str, Any],
+    key: bytes,
+    meta_nonce: Optional[bytes] = None,
+) -> bytes:
+    """Sempre grava no formato S9VT2 com nonce exclusivo para os metadados."""
     aes = AESGCM(key)
+    m_nonce = meta_nonce if (meta_nonce is not None and len(meta_nonce) == _NONCE_SIZE) else os.urandom(_NONCE_SIZE)
     meta_raw = json.dumps(meta, ensure_ascii=False).encode("utf-8")
-    meta_ct = aes.encrypt(base_nonce, meta_raw, _META_AAD)
-    prefix = struct.pack(_HEADER_PREFIX_FMT, _MAGIC, chunk_size, base_nonce, len(meta_ct))
+    meta_ct = aes.encrypt(m_nonce, meta_raw, _META_AAD_V2)
+    prefix = struct.pack(
+        _HEADER_PREFIX_FMT_V2, _MAGIC_V2, chunk_size, body_base_nonce, m_nonce, len(meta_ct)
+    )
     return prefix + meta_ct
+
+
+def _reencrypt_file_to_v2(
+    fp: Path, key: bytes, meta_override: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    """Recifra um arquivo S9VT1/S9VT2 para um novo S9VT2 com nonces independentes novos."""
+    _ver, chunk_size, old_base_nonce, body_offset, old_meta = _read_header_versioned(fp, key)
+    meta = dict(meta_override) if meta_override is not None else dict(old_meta)
+    size = int(meta.get("size", 0))
+    new_body_nonce = os.urandom(_NONCE_SIZE)
+    new_meta_nonce = os.urandom(_NONCE_SIZE)
+    aes = AESGCM(key)
+    header = _encode_header(_CHUNK_SIZE, new_body_nonce, meta, key, meta_nonce=new_meta_nonce)
+    fd, tmp_name = tempfile.mkstemp(prefix=".encv2.", dir=str(VAULT_ENC_DIR))
+    try:
+        with os.fdopen(fd, "wb") as out_fh:
+            out_fh.write(header)
+            if size > 0:
+                idx = 0
+                buf = bytearray()
+                for pt in _iter_decrypted_range(fp, key, chunk_size, old_base_nonce, body_offset, 0, size - 1):
+                    buf.extend(pt)
+                    while len(buf) >= _CHUNK_SIZE:
+                        nc = _derive_chunk_nonce(new_body_nonce, idx + 1)
+                        out_fh.write(aes.encrypt(nc, bytes(buf[:_CHUNK_SIZE]), struct.pack(">Q", idx)))
+                        del buf[:_CHUNK_SIZE]
+                        idx += 1
+                if buf:
+                    nc = _derive_chunk_nonce(new_body_nonce, idx + 1)
+                    out_fh.write(aes.encrypt(nc, bytes(buf), struct.pack(">Q", idx)))
+            out_fh.flush()
+            os.fsync(out_fh.fileno())
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, fp)
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+    return meta
 
 
 def _build_enc_entry(file_id: str, meta: Dict[str, Any]) -> Dict[str, Any]:
@@ -983,11 +1077,18 @@ def enc_rename(file_id: str, new_name: str, key: bytes) -> Dict[str, Any]:
     if not fp.is_file():
         raise HTTPException(status_code=404, detail="Arquivo não encontrado.")
     clean = _sanitize_name(new_name)
-    chunk_size, base_nonce, body_offset, meta = _read_header(fp, key)
+    version, chunk_size, body_base_nonce, body_offset, meta = _read_header_versioned(fp, key)
     meta["name"] = clean
     meta["mime"] = guess_media_type(Path(clean))
     meta["modified"] = int(time.time())
-    new_header = _encode_header(chunk_size, base_nonce, meta, key)
+    if version < 2:
+        # Legado S9VT1: recifra o arquivo inteiro para S9VT2 eliminando qualquer reuso de nonce
+        meta = _reencrypt_file_to_v2(fp, key, meta_override=meta)
+        return _build_enc_entry(file_id, meta)
+    # S9VT2: gera um novo meta_nonce exclusivo (instantâneo, zero reuso de nonce)
+    new_header = _encode_header(
+        chunk_size, body_base_nonce, meta, key, meta_nonce=os.urandom(_NONCE_SIZE)
+    )
     fd, tmp_name = tempfile.mkstemp(prefix=".encren.", dir=str(VAULT_ENC_DIR))
     try:
         with os.fdopen(fd, "wb") as dst_fh, fp.open("rb") as src_fh:
@@ -1005,6 +1106,32 @@ def enc_rename(file_id: str, new_name: str, key: bytes) -> Dict[str, Any]:
             except OSError:
                 pass
     return _build_enc_entry(file_id, meta)
+
+
+def enc_migrate_legacy(key: bytes) -> Dict[str, Any]:
+    """Migra todos os arquivos S9VT1 da Opção B para S9VT2 com novos nonces independentes."""
+    _ensure_vault_dirs()
+    migrated = 0
+    skipped = 0
+    errors: List[str] = []
+    for entry in os.scandir(VAULT_ENC_DIR):
+        if not entry.name.endswith(".s9enc"):
+            continue
+        fp = Path(entry.path)
+        try:
+            with fp.open("rb") as fh:
+                magic = fh.read(5)
+            if magic == _MAGIC_V2:
+                skipped += 1
+                continue
+            if magic != _MAGIC:
+                skipped += 1
+                continue
+            _reencrypt_file_to_v2(fp, key)
+            migrated += 1
+        except Exception as exc:
+            errors.append(f"{entry.name}: {str(exc)[:120]}")
+    return {"migrated": migrated, "skipped": skipped, "errors": errors[:20]}
 
 
 def enc_delete(file_id: str) -> Dict[str, Any]:
@@ -1375,16 +1502,17 @@ def change_vault_password(
     cfg = _load_config()
     if not cfg:
         raise HTTPException(status_code=400, detail="Cofre ainda não configurado.")
-    actual = _derive_bytes(current_password, cfg["verifier_salt"]).hex()
+    old_iters = int(cfg.get("kdf_iters") or _LEGACY_PBKDF2_ITERS)
+    actual = _derive_bytes(current_password, cfg["verifier_salt"], old_iters).hex()
     if not hmac.compare_digest(actual, cfg["verifier_hash"]):
         raise HTTPException(status_code=403, detail="Senha atual do Cofre incorreta.")
     if len(new_password or "") < 4:
         raise HTTPException(status_code=400, detail="A nova senha deve ter pelo menos 4 caracteres.")
 
-    old_key = _derive_bytes(current_password, cfg["enc_salt"])
+    old_key = _derive_bytes(current_password, cfg["enc_salt"], old_iters)
     new_v_salt = secrets.token_hex(16)
     new_e_salt = secrets.token_hex(16)
-    new_key = _derive_bytes(new_password, new_e_salt)
+    new_key = _derive_bytes(new_password, new_e_salt, _PBKDF2_ITERS)
 
     # Re-criptografa todos os arquivos *.s9enc para temporários antes de trocar
     swaps: List[Tuple[Path, Path]] = []
@@ -1431,8 +1559,9 @@ def change_vault_password(
         raise HTTPException(status_code=500, detail=f"Falha ao re-criptografar o Cofre: {exc}")
 
     cfg["verifier_salt"] = new_v_salt
-    cfg["verifier_hash"] = _derive_bytes(new_password, new_v_salt).hex()
+    cfg["verifier_hash"] = _derive_bytes(new_password, new_v_salt, _PBKDF2_ITERS).hex()
     cfg["enc_salt"] = new_e_salt
+    cfg["kdf_iters"] = _PBKDF2_ITERS
     _save_config(cfg)
 
     with _LOCK:

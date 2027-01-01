@@ -174,15 +174,18 @@ Descarregue upscaling pesado de **vídeos e imagens** para qualquer PC (Windows,
 
 ## Segurança & Privacidade
 
-- **Autenticação forte:** senhas com hash `PBKDF2`, sessão em cookie `HttpOnly` + `SameSite=Lax`, *rate limiting* contra força bruta e revogação imediata de sessões (`token_version`) ao trocar a senha.
-- **RBAC granular:** permissões por aba, escopo de arquivos (`full` / `media` / `custom`) e permissão dedicada `advanced_settings`.
-- **Cofre por dispositivo:** a chave **AES-256-GCM** fica apenas em RAM, isolada por sessão/navegador (destrancar no celular não destranca no PC). Auto-trava configurável (**1 min** a **2 h**) com limpeza imediata da interface e bloqueio com `403`/`423` no backend.
+- **Autenticação forte:** senhas com `PBKDF2-HMAC-SHA256` (**600.000 iterações**, com migração transparente no login), sessão em cookie `HttpOnly` + `SameSite=Lax`, *rate limiting* contra força bruta e revogação imediata de sessões (`token_version`) ao trocar a senha.
+- **Código único de 1º acesso (`.setup_code`):** em instalações novas, o `install.sh` gera um código único (`chmod 600`) exibido no terminal para impedir que terceiros na mesma rede criem a conta Admin antes de você; ele é apagado automaticamente após o cadastro.
+- **RBAC granular e pastas exclusivas:** permissões por aba, escopo de arquivos (`full` / `media` / `custom`) com atalho de 1 clique para criar **pasta exclusiva (`~/users/<usuario>`)** já estruturada (`Downloads`, `media/filmes`, `series`, `musicas`), criar/editar/excluir serviços restrito a **Admin**, e bloqueio automático de `~/.ssh`, `~/.termux/boot` e arquivos de shell (`~/.bashrc`, `~/.profile`, `~/.zshrc`) para usuários não-admin.
+- **Cofre por dispositivo (`S9VT2`):** a chave **AES-256-GCM** fica apenas em RAM, isolada por sessão/navegador (destrancar no celular não destranca no PC). Na **Opção B**, o formato **`S9VT2`** usa `meta_nonce` exclusivo e independente a cada renomeação (**zero reuso de nonce AES-GCM**), mantendo leitura retrocompatível e migração de 1 clique para arquivos legados `S9VT1`. Auto-trava configurável (**1 min** a **2 h**) com limpeza imediata da interface e bloqueio com `403`/`423` no backend.
+- **FTP seguro por padrão:** em instalações novas, o `pyftpdlib` aponta para `~/users/<usuario>` com `autostart` desligado; apontar para raízes sensíveis (`/` ou `~`) exige confirmação pela senha da conta **Admin**.
 - **Segredos isolados (`chmod 600`):** credenciais do FTP e do Transmission ficam exclusivamente em `~/.s9-deck/secrets.json` (referenciadas como `${FTP_PASSWORD}`), nunca expostas na API ou no frontend.
 - **Proteções ativas:**
+  - Middleware anti-CSRF por `Origin` / `Referer` / `Sec-Fetch-Site` entre portas do mesmo IP;
+  - Proteção anti-SSRF **pré-redirect** no **Downloader** (além da allowlist no download de legendas);
   - Bloqueio de **Zip Slip**, symlinks/arquivos especiais e *zip bombs* na extração de arquivos;
-  - Allowlist anti-SSRF no download de legendas;
   - Verificação de `Origin` no WebSocket do Terminal (anti-CSWSH);
-  - Bloqueio de diretórios internos sensíveis (`~/.s9-deck`, `auth.json`, `secrets.json`) no explorador e upscaler;
+  - Bloqueio de diretórios internos sensíveis (`~/.s9-deck`, `auth.json`, `secrets.json`) no explorador, downloader, torrents e upscaler;
   - Headers `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: same-origin` e `Cache-Control: private, no-store` no Cofre.
 
 ---
@@ -333,8 +336,8 @@ O `deploy.sh` compila `frontend/dist`, sincroniza via `rsync`, garante pacotes n
 
 ---
 
-> **Nota de compatibilidade:** para manter retrocompatibilidade com instalações existentes, o diretório padrão `~/.s9-deck`, o pacote interno `s9_deck`, o formato criptografado `S9VT1` e o comando legado `s9-deck-passwd` continuam suportados (além dos aliases `deck-passwd`, `deck-status` e `deck-restart`).
+> **Nota de compatibilidade:** para manter retrocompatibilidade com instalações existentes, o diretório padrão `~/.s9-deck`, o pacote interno `s9_deck`, a leitura do formato legado `S9VT1` (com migração automática para `S9VT2`) e o comando legado `s9-deck-passwd` continuam suportados (além dos aliases `deck-passwd`, `deck-status` e `deck-restart`).
 
 ## Licença
 
-Consulte o repositório oficial em [github.com/rhianpablo11/termux-deck](https://github.com/rhianpablo11/termux-deck) para código-fonte, issues e contribuições.
+Distribuído sob a licença **MIT** — veja [LICENSE](LICENSE). Código-fonte, CI automatizado (GitHub Actions) e issues em [github.com/rhianpablo11/termux-deck](https://github.com/rhianpablo11/termux-deck).

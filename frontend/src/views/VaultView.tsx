@@ -1366,6 +1366,32 @@ export function VaultView({
                 value={pw}
                 onChange={(e) => setPw(e.target.value)}
               />
+              {!status.configured && pw.length > 0 && (
+                <div className="mt-1.5 flex items-center gap-2">
+                  <div className="flex flex-1 gap-1">
+                    {[1, 2, 3].map((lvl) => {
+                      const st = pw.length < 6 ? 1 : pw.length < 10 ? 2 : 3;
+                      return (
+                        <span
+                          key={lvl}
+                          className={`h-1 flex-1 rounded-full ${
+                            st >= lvl
+                              ? st === 1
+                                ? 'bg-red-400'
+                                : st === 2
+                                ? 'bg-amber-400'
+                                : 'bg-emerald-400'
+                              : 'bg-white/[0.08]'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                  <span className="text-[10px] font-mono text-zinc-400">
+                    {pw.length < 6 ? 'Fraca (use 10+ p/ máx. segurança)' : pw.length < 10 ? 'Média' : 'Forte'}
+                  </span>
+                </div>
+              )}
             </div>
 
             {!status.configured && (
@@ -2464,6 +2490,36 @@ export function VaultView({
       {/* Modo B: Criptografado AES-256-GCM */}
       {mode === 'encrypted' && (
         <div className="glass-card overflow-hidden">
+          {status.unlocked && (status.legacy_v1_count || 0) > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+              <span>
+                <strong>{status.legacy_v1_count}</strong> arquivo(s) no formato legado{' '}
+                <code className="font-mono">S9VT1</code>. Atualize para <code className="font-mono">S9VT2</code>{' '}
+                (nonce exclusivo ao renomear).
+              </span>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const res = await api.vaultMigrateV2();
+                    onNotify(
+                      res.errors.length > 0 ? 'err' : 'ok',
+                      `${res.migrated} arquivo(s) atualizado(s) para S9VT2.${
+                        res.errors.length > 0 ? ` (${res.errors.length} erro(s))` : ''
+                      }`
+                    );
+                    await refreshStatus();
+                    await loadEncrypted();
+                  } catch (e) {
+                    handleVaultErr(e);
+                  }
+                }}
+                className="rounded-lg border border-amber-400/45 bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/30"
+              >
+                Atualizar p/ S9VT2 ({status.legacy_v1_count})
+              </button>
+            </div>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] p-3.5">
             <span className="flex items-center gap-2 font-mono text-xs text-amber-300">
               <Lock className="h-3.5 w-3.5" />

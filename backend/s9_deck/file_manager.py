@@ -320,8 +320,42 @@ def _effective_root(scope: str = "full", custom_root: Optional[str] = None) -> O
     return MEDIA_ROOT
 
 
+_NON_ADMIN_FORBIDDEN_DIRS = {
+    (HOME_DIR / ".ssh").resolve(),
+    (HOME_DIR / ".termux" / "boot").resolve(),
+}
+
+_NON_ADMIN_FORBIDDEN_FILES = {
+    (HOME_DIR / ".bashrc").resolve(),
+    (HOME_DIR / ".bash_profile").resolve(),
+    (HOME_DIR / ".profile").resolve(),
+    (HOME_DIR / ".zshrc").resolve(),
+    (HOME_DIR / ".zprofile").resolve(),
+}
+
+
+def _is_forbidden_for_user(path: Path, is_admin: bool = True) -> bool:
+    if _is_forbidden(path):
+        return True
+    if is_admin:
+        return False
+    try:
+        rp = path.resolve()
+    except OSError:
+        rp = path
+    if rp in _NON_ADMIN_FORBIDDEN_FILES:
+        return True
+    for fd in _NON_ADMIN_FORBIDDEN_DIRS:
+        if rp == fd or _is_inside(rp, fd):
+            return True
+    return False
+
+
 def _resolve_path(
-    path_str: Optional[str], scope: str = "full", custom_root: Optional[str] = None
+    path_str: Optional[str],
+    scope: str = "full",
+    custom_root: Optional[str] = None,
+    is_admin: bool = True,
 ) -> Path:
     root = _effective_root(scope, custom_root)
     default_root = root if root is not None else HOME_DIR
@@ -336,7 +370,7 @@ def _resolve_path(
         else:
             target = Path(raw).resolve()
 
-    if _is_forbidden(target):
+    if _is_forbidden_for_user(target, is_admin=is_admin):
         raise HTTPException(status_code=403, detail="Acesso a este caminho é bloqueado.")
     if root is not None and not _is_inside(target, root):
         raise HTTPException(status_code=403, detail="Acesso restrito à sua pasta autorizada.")
@@ -441,9 +475,10 @@ def list_directory(
     show_hidden: bool = False,
     scope: str = "full",
     custom_root: Optional[str] = None,
+    is_admin: bool = True,
 ) -> Dict[str, Any]:
     root = _effective_root(scope, custom_root)
-    target = _resolve_path(path_str, scope=scope, custom_root=custom_root)
+    target = _resolve_path(path_str, scope=scope, custom_root=custom_root, is_admin=is_admin)
     if not target.exists():
         raise HTTPException(status_code=404, detail="Pasta não encontrada.")
     if not target.is_dir():
@@ -458,7 +493,7 @@ def list_directory(
                 if not show_hidden and name.startswith("."):
                     continue
                 full_path = target / name
-                if _is_forbidden(full_path):
+                if _is_forbidden_for_user(full_path, is_admin=is_admin):
                     continue
                 try:
                     lstat = item.stat(follow_symlinks=False)
@@ -496,32 +531,41 @@ def list_directory(
 
 
 def resolve_download_path(
-    path_str: str, scope: str = "full", custom_root: Optional[str] = None
+    path_str: str,
+    scope: str = "full",
+    custom_root: Optional[str] = None,
+    is_admin: bool = True,
 ) -> Path:
-    target = _resolve_path(path_str, scope=scope, custom_root=custom_root)
+    target = _resolve_path(path_str, scope=scope, custom_root=custom_root, is_admin=is_admin)
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="Arquivo não encontrado.")
     return target
 
 
 def resolve_existing_entry(
-    path_str: str, scope: str = "full", custom_root: Optional[str] = None
+    path_str: str,
+    scope: str = "full",
+    custom_root: Optional[str] = None,
+    is_admin: bool = True,
 ) -> Path:
-    target = _resolve_path(path_str, scope=scope, custom_root=custom_root)
+    target = _resolve_path(path_str, scope=scope, custom_root=custom_root, is_admin=is_admin)
     if not target.exists() or target.is_symlink():
         raise HTTPException(status_code=404, detail="Arquivo ou pasta não encontrado.")
-    if _is_forbidden(target):
+    if _is_forbidden_for_user(target, is_admin=is_admin):
         raise HTTPException(status_code=403, detail="Acesso negado a este caminho.")
     return target
 
 
 def resolve_existing_dir(
-    path_str: str, scope: str = "full", custom_root: Optional[str] = None
+    path_str: str,
+    scope: str = "full",
+    custom_root: Optional[str] = None,
+    is_admin: bool = True,
 ) -> Path:
-    target = _resolve_path(path_str, scope=scope, custom_root=custom_root)
+    target = _resolve_path(path_str, scope=scope, custom_root=custom_root, is_admin=is_admin)
     if not target.exists() or not target.is_dir():
         raise HTTPException(status_code=404, detail="Pasta de destino não encontrada.")
-    if _is_forbidden(target):
+    if _is_forbidden_for_user(target, is_admin=is_admin):
         raise HTTPException(status_code=403, detail="Acesso negado a esta pasta.")
     return target
 
@@ -2096,9 +2140,12 @@ def suggest_directories(
 
 
 def read_file_content(
-    path_str: str, scope: str = "full", custom_root: Optional[str] = None
+    path_str: str,
+    scope: str = "full",
+    custom_root: Optional[str] = None,
+    is_admin: bool = True,
 ) -> Dict[str, Any]:
-    target = _resolve_path(path_str, scope=scope, custom_root=custom_root)
+    target = _resolve_path(path_str, scope=scope, custom_root=custom_root, is_admin=is_admin)
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="Arquivo não encontrado.")
     size = target.stat().st_size
@@ -2124,9 +2171,13 @@ def read_file_content(
 
 
 def write_file_content(
-    path_str: str, content: str, scope: str = "full", custom_root: Optional[str] = None
+    path_str: str,
+    content: str,
+    scope: str = "full",
+    custom_root: Optional[str] = None,
+    is_admin: bool = True,
 ) -> Dict[str, Any]:
-    target = _resolve_path(path_str, scope=scope, custom_root=custom_root)
+    target = _resolve_path(path_str, scope=scope, custom_root=custom_root, is_admin=is_admin)
     if not target.parent.is_dir():
         raise HTTPException(status_code=404, detail="Pasta de destino não existe.")
     data = content.encode("utf-8")
@@ -2161,9 +2212,13 @@ def write_file_content(
 
 
 def make_directory(
-    parent_path: str, name: str, scope: str = "full", custom_root: Optional[str] = None
+    parent_path: str,
+    name: str,
+    scope: str = "full",
+    custom_root: Optional[str] = None,
+    is_admin: bool = True,
 ) -> Dict[str, Any]:
-    parent = _resolve_path(parent_path, scope=scope, custom_root=custom_root)
+    parent = _resolve_path(parent_path, scope=scope, custom_root=custom_root, is_admin=is_admin)
     if not parent.is_dir():
         raise HTTPException(status_code=404, detail="Pasta pai não encontrada.")
     clean = _validate_single_name(name)
@@ -2178,18 +2233,22 @@ def make_directory(
 
 
 def move_entry(
-    source_str: str, destination_str: str, scope: str = "full", custom_root: Optional[str] = None
+    source_str: str,
+    destination_str: str,
+    scope: str = "full",
+    custom_root: Optional[str] = None,
+    is_admin: bool = True,
 ) -> Dict[str, Any]:
     root = _effective_root(scope, custom_root)
-    src = _resolve_path(source_str, scope=scope, custom_root=custom_root)
-    dst = _resolve_path(destination_str, scope=scope, custom_root=custom_root)
+    src = _resolve_path(source_str, scope=scope, custom_root=custom_root, is_admin=is_admin)
+    dst = _resolve_path(destination_str, scope=scope, custom_root=custom_root, is_admin=is_admin)
     if _is_protected_root(src) or (root is not None and src == root):
         raise HTTPException(status_code=403, detail="Não é permitido mover ou renomear esta pasta raiz.")
     if not src.exists():
         raise HTTPException(status_code=404, detail="Item de origem não encontrado.")
 
     final_dst = dst / src.name if dst.is_dir() else dst
-    if _is_forbidden(final_dst):
+    if _is_forbidden_for_user(final_dst, is_admin=is_admin):
         raise HTTPException(status_code=403, detail="Destino protegido.")
     if root is not None and not _is_inside(final_dst, root):
         raise HTTPException(status_code=403, detail="Acesso restrito à sua pasta autorizada.")
@@ -2215,9 +2274,10 @@ def delete_entry(
     custom_root: Optional[str] = None,
     permanent: bool = False,
     owner: str = "admin",
+    is_admin: bool = True,
 ) -> Dict[str, Any]:
     root = _effective_root(scope, custom_root)
-    target = _resolve_path(path_str, scope=scope, custom_root=custom_root)
+    target = _resolve_path(path_str, scope=scope, custom_root=custom_root, is_admin=is_admin)
     if _is_protected_root(target) or (root is not None and target == root):
         raise HTTPException(status_code=403, detail="Pasta protegida não pode ser excluída.")
     if not target.exists() and not target.is_symlink():
@@ -2253,8 +2313,9 @@ def batch_move_entries(
     destination_dir: str,
     scope: str = "full",
     custom_root: Optional[str] = None,
+    is_admin: bool = True,
 ) -> Dict[str, Any]:
-    dst = _resolve_path(destination_dir, scope=scope, custom_root=custom_root)
+    dst = _resolve_path(destination_dir, scope=scope, custom_root=custom_root, is_admin=is_admin)
     if not dst.exists() or not dst.is_dir():
         raise HTTPException(status_code=404, detail="Pasta de destino não encontrada.")
     moved = 0
@@ -2265,13 +2326,13 @@ def batch_move_entries(
             continue
         seen.add(raw_src)
         try:
-            src = _resolve_path(raw_src, scope=scope, custom_root=custom_root)
+            src = _resolve_path(raw_src, scope=scope, custom_root=custom_root, is_admin=is_admin)
             if src.is_dir() and (dst == src or _is_inside(dst, src)):
                 raise HTTPException(
                     status_code=400,
                     detail="Não é possível mover uma pasta para dentro dela mesma.",
                 )
-            move_entry(raw_src, str(dst), scope=scope, custom_root=custom_root)
+            move_entry(raw_src, str(dst), scope=scope, custom_root=custom_root, is_admin=is_admin)
             moved += 1
         except HTTPException as exc:
             errors.append({"path": raw_src, "error": str(exc.detail)})
@@ -2291,6 +2352,7 @@ def batch_delete_entries(
     custom_root: Optional[str] = None,
     permanent: bool = False,
     owner: str = "admin",
+    is_admin: bool = True,
 ) -> Dict[str, Any]:
     deleted = 0
     trashed_count = 0
@@ -2307,6 +2369,7 @@ def batch_delete_entries(
                 custom_root=custom_root,
                 permanent=permanent,
                 owner=owner,
+                is_admin=is_admin,
             )
             deleted += 1
             if res.get("trashed"):
@@ -2331,13 +2394,14 @@ async def stream_upload(
     request: Request,
     scope: str = "full",
     custom_root: Optional[str] = None,
+    is_admin: bool = True,
 ) -> Dict[str, Any]:
-    target_dir = _resolve_path(target_dir_str, scope=scope, custom_root=custom_root)
+    target_dir = _resolve_path(target_dir_str, scope=scope, custom_root=custom_root, is_admin=is_admin)
     if not target_dir.is_dir():
         raise HTTPException(status_code=404, detail="Pasta de destino não encontrada.")
     clean_name = _validate_single_name(filename)
     dest = target_dir / clean_name
-    if _is_forbidden(dest):
+    if _is_forbidden_for_user(dest, is_admin=is_admin):
         raise HTTPException(status_code=403, detail="Não é permitido sobrescrever este arquivo.")
 
     total = 0

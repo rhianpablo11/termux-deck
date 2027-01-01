@@ -496,7 +496,8 @@ export function SystemView({
   const [ftpShowPass, setFtpShowPass] = useState(false);
   const [ftpDir, setFtpDir] = useState<string>('/');
   const [ftpWrite, setFtpWrite] = useState(true);
-  const [ftpAutostart, setFtpAutostart] = useState(true);
+  const [ftpAutostart, setFtpAutostart] = useState(false);
+  const [ftpConfirmPass, setFtpConfirmPass] = useState('');
   const [ftpDirSuggestions, setFtpDirSuggestions] = useState<string[]>([]);
   const [ftpDirFocus, setFtpDirFocus] = useState(false);
   const [ftpSaving, setFtpSaving] = useState(false);
@@ -560,15 +561,30 @@ export function SystemView({
       setFtpMsg({ type: 'err', text: 'Defina uma senha inicial para o servidor FTP.' });
       return;
     }
+    const targetDirNorm = (ftpDir.trim() || '').replace(/\/+$/, '') || '/';
+    const prevDirNorm = (ftpCfg?.directory || '').replace(/\/+$/, '') || '/';
+    const needsAdminConfirm =
+      (targetDirNorm === '/' ||
+        targetDirNorm === '~' ||
+        targetDirNorm.includes('.s9-deck')) &&
+      targetDirNorm !== prevDirNorm;
+    if (needsAdminConfirm && !ftpConfirmPass) {
+      setFtpMsg({
+        type: 'err',
+        text: 'Confirme sua senha de administrador para apontar o FTP para uma raiz sensível.',
+      });
+      return;
+    }
     setFtpSaving(true);
     try {
       const updated = await api.updateFtpConfig({
         port: portNum,
         username: ftpUser.trim(),
         password: ftpPass || undefined,
-        directory: ftpDir.trim() || '/',
+        directory: ftpDir.trim() || ftpCfg?.default_safe_dir || '~/Downloads/media',
         write_enabled: ftpWrite,
         autostart: ftpAutostart,
+        confirm_password: needsAdminConfirm ? ftpConfirmPass : undefined,
       });
       setFtpCfg(updated);
       setFtpPort(String(updated.port));
@@ -577,6 +593,7 @@ export function SystemView({
       setFtpWrite(updated.write_enabled);
       setFtpAutostart(updated.autostart);
       setFtpPass('');
+      setFtpConfirmPass('');
       setFtpMsg({
         type: 'ok',
         text: updated.running
@@ -1022,6 +1039,7 @@ export function SystemView({
   const [uRole, setURole] = useState<'admin' | 'user'>('user');
   const [uPerms, setUPerms] = useState<UserPermissions>(CINEMA_PRESET);
   const [uCreateRoot, setUCreateRoot] = useState(true);
+  const [uScaffoldDirs, setUScaffoldDirs] = useState(true);
   const [dirSuggestions, setDirSuggestions] = useState<string[]>([]);
   const [uErr, setUErr] = useState('');
   const [uSaving, setUSaving] = useState(false);
@@ -1154,6 +1172,7 @@ export function SystemView({
           password: uPass || undefined,
           permissions: finalPerms,
           create_files_root: finalPerms.files_scope === 'custom' && uCreateRoot,
+          scaffold_user_dirs: finalPerms.files_scope === 'custom' && uCreateRoot && uScaffoldDirs,
         });
       } else {
         await api.createUser({
@@ -1162,6 +1181,7 @@ export function SystemView({
           role: uRole,
           permissions: finalPerms,
           create_files_root: finalPerms.files_scope === 'custom' && uCreateRoot,
+          scaffold_user_dirs: finalPerms.files_scope === 'custom' && uCreateRoot && uScaffoldDirs,
         });
       }
       setUserModalOpen(false);
@@ -4154,10 +4174,13 @@ export function SystemView({
               </div>
               <div className="flex flex-wrap gap-1 pt-0.5">
                 {[
-                  ['Raiz /', '/'],
-                  ['Home ~', '~'],
-                  ['Downloads', '~/Downloads'],
+                  ...(ftpCfg?.default_safe_dir
+                    ? [['Pasta segura', ftpCfg.default_safe_dir]]
+                    : []),
                   ['Mídia', '~/Downloads/media'],
+                  ['Downloads', '~/Downloads'],
+                  ['Home ~', '~'],
+                  ['Raiz / (admin)', '/'],
                 ].map(([lbl, p]) => (
                   <button
                     key={lbl}
@@ -4169,6 +4192,39 @@ export function SystemView({
                   </button>
                 ))}
               </div>
+              {(() => {
+                const tNorm = (ftpDir.trim() || '').replace(/\/+$/, '') || '/';
+                const pNorm = (ftpCfg?.directory || '').replace(/\/+$/, '') || '/';
+                const isSens =
+                  tNorm === '/' || tNorm === '~' || tNorm.includes('.s9-deck');
+                const changingToSens = isSens && tNorm !== pNorm;
+                if (!isSens && !ftpCfg?.is_sensitive_root) return null;
+                return (
+                  <div className="mt-2 space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
+                    <div>
+                      <strong>Atenção:</strong> essa raiz inclui diretórios sensíveis
+                      (como <code className="font-mono">~/.s9-deck</code> e segredos).
+                      Use apenas com senha forte e rede confiável (FTP trafega em texto puro).
+                    </div>
+                    {changingToSens && (
+                      <label className="block space-y-1">
+                        <span className="text-[10px] text-amber-100">
+                          Confirme sua senha de Administrador para salvar essa raiz:
+                        </span>
+                        <input
+                          type="password"
+                          required
+                          autoComplete="current-password"
+                          className="input-dark text-xs"
+                          placeholder="Senha do Admin no painel"
+                          value={ftpConfirmPass}
+                          onChange={(e) => setFtpConfirmPass(e.target.value)}
+                        />
+                      </label>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           </div>
 
@@ -4614,18 +4670,26 @@ export function SystemView({
                         )}
                         <div className="flex flex-wrap gap-1.5">
                           {[
+                            ['Pasta exclusiva', `~/users/${uName.trim() || 'usuario'}`],
                             ['Filmes', '~/Downloads/media/filmes'],
                             ['Séries', '~/Downloads/media/series'],
                             ['Downloads', '~/Downloads'],
-                            ['Pasta do usuário', `~/Downloads/usuarios/${uName.trim() || 'usuario'}`],
                           ].map(([lbl, p]) => (
                             <button
                               key={lbl}
                               type="button"
-                              onClick={() =>
-                                setUPerms((prev) => ({ ...prev, files_root: p }))
-                              }
-                              className="rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[10px] text-zinc-300 hover:bg-white/[0.09]"
+                              onClick={() => {
+                                setUPerms((prev) => ({ ...prev, files_root: p }));
+                                if (lbl === 'Pasta exclusiva') {
+                                  setUCreateRoot(true);
+                                  setUScaffoldDirs(true);
+                                }
+                              }}
+                              className={`rounded-lg border px-2 py-0.5 text-[10px] ${
+                                lbl === 'Pasta exclusiva'
+                                  ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                                  : 'border-white/[0.08] bg-white/[0.04] text-zinc-300 hover:bg-white/[0.09]'
+                              }`}
                             >
                               {lbl}
                             </button>
@@ -4640,6 +4704,17 @@ export function SystemView({
                           />
                           Criar a pasta automaticamente se não existir
                         </label>
+                        {uCreateRoot && (
+                          <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={uScaffoldDirs}
+                              onChange={(e) => setUScaffoldDirs(e.target.checked)}
+                              className="accent-emerald-500"
+                            />
+                            Criar estrutura inicial (Downloads, media/filmes, series, musicas)
+                          </label>
+                        )}
                       </div>
                     )}
                   </div>

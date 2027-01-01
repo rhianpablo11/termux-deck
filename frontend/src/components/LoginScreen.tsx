@@ -21,6 +21,7 @@ import type { AuthStatus } from '../lib/types';
 
 interface Props {
   configured: boolean;
+  setupCodeRequired?: boolean;
   appVersion?: string;
   themePref?: ThemePreference;
   onCycleTheme?: () => void;
@@ -56,6 +57,7 @@ const FEATURES = [
 
 export function LoginScreen({
   configured,
+  setupCodeRequired = false,
   appVersion = '1.6.0',
   themePref = 'system',
   onCycleTheme,
@@ -64,6 +66,7 @@ export function LoginScreen({
   const [username, setUsername] = useState(configured ? '' : 'admin');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
+  const [setupCode, setSetupCode] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -91,7 +94,7 @@ export function LoginScreen({
     try {
       const status = configured
         ? await api.login(username.trim(), password)
-        : await api.setup(username.trim(), password);
+        : await api.setup(username.trim(), password, setupCode.trim() || undefined);
       onSuccess(status);
     } catch (err) {
       setError(
@@ -338,22 +341,43 @@ export function LoginScreen({
                 </div>
 
                 {!configured && (
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-zinc-400">
-                      Confirmar senha
-                    </label>
-                    <div className="relative">
-                      <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
-                      <input
-                        type={showPass ? 'text' : 'password'}
-                        autoComplete="new-password"
-                        className="input-dark pl-10"
-                        placeholder="••••••••"
-                        value={confirm}
-                        onChange={(e) => setConfirm(e.target.value)}
-                      />
+                  <>
+                    {setupCodeRequired && (
+                      <div>
+                        <label className="mb-1.5 block text-xs font-medium text-amber-300">
+                          Código de instalação (exibido no Termux)
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          autoComplete="off"
+                          className="input-dark font-mono uppercase tracking-wider"
+                          placeholder="DECK-XXXX-XXXX"
+                          value={setupCode}
+                          onChange={(e) => setSetupCode(e.target.value)}
+                        />
+                        <p className="mt-1 text-[10px] text-zinc-500">
+                          Proteção contra configuração por terceiros na mesma rede.
+                        </p>
+                      </div>
+                    )}
+                    <div>
+                      <label className="mb-1.5 block text-xs font-medium text-zinc-400">
+                        Confirmar senha
+                      </label>
+                      <div className="relative">
+                        <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+                        <input
+                          type={showPass ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          className="input-dark pl-10"
+                          placeholder="••••••••"
+                          value={confirm}
+                          onChange={(e) => setConfirm(e.target.value)}
+                        />
+                      </div>
                     </div>
-                  </div>
+                  </>
                 )}
 
                 {error && (

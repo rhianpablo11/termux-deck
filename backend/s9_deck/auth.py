@@ -9,11 +9,13 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Request
 
-from .config import AUTH_FILE, load_json, save_json_atomic
+from .config import AUTH_FILE, DECK_DIR, load_json, save_json_atomic
 
 COOKIE_NAME = "s9_deck_session"
 SESSION_TTL_SECONDS = 7 * 24 * 3600
-_PBKDF2_ITERATIONS = 120_000
+_PBKDF2_ITERATIONS = 600_000
+_LEGACY_PBKDF2_ITERATIONS = 120_000
+SETUP_CODE_FILE = (DECK_DIR / ".setup_code").resolve()
 _USERNAME_RE = re.compile(r"^[a-zA-Z0-9._-]{2,32}$")
 
 _RATE_LOCK = threading.Lock()
@@ -120,12 +122,41 @@ def normalize_permissions(perms: Optional[Dict[str, Any]], role: str = "user") -
     return out
 
 
-def _hash_password(password: str, salt_hex: str) -> str:
+def _hash_password(password: str, salt_hex: str, iterations: int = _PBKDF2_ITERATIONS) -> str:
     salt = bytes.fromhex(salt_hex)
     digest = hashlib.pbkdf2_hmac(
-        "sha256", password.encode("utf-8"), salt, _PBKDF2_ITERATIONS
+        "sha256", password.encode("utf-8"), salt, int(iterations)
     )
     return digest.hex()
+
+
+def is_setup_code_required() -> bool:
+    if is_configured():
+        return False
+    try:
+        return SETUP_CODE_FILE.is_file() and bool(SETUP_CODE_FILE.read_text(encoding="utf-8").strip())
+    except OSError:
+        return False
+
+
+def scaffold_user_workspace(root_dir, include_subfolders: bool = True) -> None:
+    from pathlib import Path
+    import os
+
+    root = Path(root_dir).expanduser().resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(root, 0o700)
+    except OSError:
+        pass
+    if include_subfolders:
+        for rel in ("Downloads", "media/filmes", "media/series", "media/musicas"):
+            sub = root / rel
+            sub.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(sub, 0o700)
+            except OSError:
+                pass
 
 
 def _load_auth() -> Dict[str, Any]:
@@ -261,14 +292,29 @@ def verify_credentials(username: str, password: str) -> Optional[Dict[str, Any]]
     found = _find_user(data, username)
     if not found:
         return None
-    _key, u = found
+    key, u = found
     salt_hex = u.get("salt") or ""
     expected_hash = u.get("password_hash") or ""
     if not salt_hex or not expected_hash:
         return None
-    if not hmac.compare_digest(_hash_password(password, salt_hex), expected_hash):
+    iters = int(u.get("kdf_iters") or _LEGACY_PBKDF2_ITERATIONS)
+    if not hmac.compare_digest(_hash_password(password, salt_hex, iters), expected_hash):
         return None
+    # Migração transparente para PBKDF2 600k no login bem-sucedido
+    if iters < _PBKDF2_ITERATIONS:
+        new_salt = secrets.token_hex(16)
+        u["salt"] = new_salt
+        u["password_hash"] = _hash_password(password, new_salt, _PBKDF2_ITERATIONS)
+        u["kdf_iters"] = _PBKDF2_ITERATIONS
+        data["users"][key] = u
+        save_json_atomic(AUTH_FILE, data, mode=0o600)
     return _sanitize_user(u)
+
+
+def verify_user_password(username: str, password: str) -> bool:
+    if not username or not password:
+        return False
+    return verify_credentials(username, password) is not None
 
 
 def create_session_token(username: Optional[str] = None) -> str:
@@ -405,12 +451,26 @@ def _count_admins(users: Dict[str, Dict[str, Any]]) -> int:
     return sum(1 for u in users.values() if u.get("role") == "admin")
 
 
-def setup_initial_account(username: str, password: str) -> Dict[str, Any]:
+def setup_initial_account(
+    username: str, password: str, setup_code: Optional[str] = None
+) -> Dict[str, Any]:
     if is_configured():
         raise HTTPException(
             status_code=409,
             detail="Conta já configurada. Faça login ou use 's9-deck-passwd' no terminal.",
         )
+    if SETUP_CODE_FILE.is_file():
+        try:
+            expected_code = SETUP_CODE_FILE.read_text(encoding="utf-8").strip().upper()
+        except OSError:
+            expected_code = ""
+        if expected_code:
+            provided = (setup_code or "").strip().upper()
+            if not provided or not hmac.compare_digest(provided, expected_code):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Código de instalação inválido. Verifique o código exibido pelo install.sh no Termux.",
+                )
     clean_user = _validate_username(username)
     clean_pass = _validate_password(password)
     salt_hex = secrets.token_hex(16)
@@ -422,12 +482,17 @@ def setup_initial_account(username: str, password: str) -> Dict[str, Any]:
                 "username": clean_user,
                 "role": "admin",
                 "salt": salt_hex,
-                "password_hash": _hash_password(clean_pass, salt_hex),
+                "password_hash": _hash_password(clean_pass, salt_hex, _PBKDF2_ITERATIONS),
+                "kdf_iters": _PBKDF2_ITERATIONS,
                 "permissions": dict(ALL_ADMIN_PERMISSIONS),
             }
         },
     }
     save_json_atomic(AUTH_FILE, data, mode=0o600)
+    try:
+        SETUP_CODE_FILE.unlink(missing_ok=True)
+    except OSError:
+        pass
     return _sanitize_user(data["users"][clean_user.lower()])
 
 
@@ -438,13 +503,15 @@ def list_users() -> List[Dict[str, Any]]:
     return items
 
 
-def _maybe_create_custom_root(perms: Dict[str, Any], create_flag: bool) -> None:
+def _maybe_create_custom_root(
+    perms: Dict[str, Any], create_flag: bool, scaffold_flag: bool = False
+) -> None:
     if not create_flag:
         return
     if perms.get("files_scope") == "custom" and perms.get("files_root"):
         from pathlib import Path
         try:
-            Path(perms["files_root"]).mkdir(parents=True, exist_ok=True)
+            scaffold_user_workspace(Path(perms["files_root"]), include_subfolders=scaffold_flag)
         except OSError as exc:
             raise HTTPException(
                 status_code=400, detail=f"Não foi possível criar a pasta dedicada: {exc}"
@@ -457,6 +524,7 @@ def create_user(
     role: str = "user",
     permissions: Optional[Dict[str, Any]] = None,
     create_files_root: bool = False,
+    scaffold_user_dirs: bool = False,
 ) -> Dict[str, Any]:
     data = _load_auth()
     clean_user = _validate_username(username)
@@ -465,13 +533,14 @@ def create_user(
     if _find_user(data, clean_user):
         raise HTTPException(status_code=409, detail=f"Usuário '{clean_user}' já existe.")
     norm_perms = normalize_permissions(permissions, role=clean_role)
-    _maybe_create_custom_root(norm_perms, create_files_root)
+    _maybe_create_custom_root(norm_perms, create_files_root, scaffold_flag=scaffold_user_dirs)
     salt_hex = secrets.token_hex(16)
     entry = {
         "username": clean_user,
         "role": clean_role,
         "salt": salt_hex,
-        "password_hash": _hash_password(clean_pass, salt_hex),
+        "password_hash": _hash_password(clean_pass, salt_hex, _PBKDF2_ITERATIONS),
+        "kdf_iters": _PBKDF2_ITERATIONS,
         "permissions": norm_perms,
     }
     data["users"][clean_user.lower()] = entry
@@ -485,6 +554,7 @@ def update_user(
     permissions: Optional[Dict[str, Any]] = None,
     new_password: Optional[str] = None,
     create_files_root: bool = False,
+    scaffold_user_dirs: bool = False,
 ) -> Dict[str, Any]:
     data = _load_auth()
     found = _find_user(data, target_username)
@@ -505,14 +575,15 @@ def update_user(
             permissions if permissions is not None else u.get("permissions"),
             role=u["role"],
         )
-        _maybe_create_custom_root(norm_perms, create_files_root)
+        _maybe_create_custom_root(norm_perms, create_files_root, scaffold_flag=scaffold_user_dirs)
         u["permissions"] = norm_perms
 
     if new_password is not None and new_password != "":
         clean_pass = _validate_password(new_password)
         salt_hex = secrets.token_hex(16)
         u["salt"] = salt_hex
-        u["password_hash"] = _hash_password(clean_pass, salt_hex)
+        u["password_hash"] = _hash_password(clean_pass, salt_hex, _PBKDF2_ITERATIONS)
+        u["kdf_iters"] = _PBKDF2_ITERATIONS
         u["token_version"] = int(u.get("token_version", 1)) + 1
 
     data["users"][key] = u
@@ -547,8 +618,9 @@ def update_own_credentials(
         raise HTTPException(status_code=404, detail="Usuário não encontrado.")
     old_key, u = found
 
+    cur_iters = int(u.get("kdf_iters") or _LEGACY_PBKDF2_ITERATIONS)
     if not hmac.compare_digest(
-        _hash_password(current_password, u["salt"]), u["password_hash"]
+        _hash_password(current_password, u["salt"], cur_iters), u["password_hash"]
     ):
         raise HTTPException(status_code=403, detail="Senha atual incorreta.")
 
@@ -567,7 +639,8 @@ def update_own_credentials(
         clean_pass = _validate_password(new_password)
         new_salt = secrets.token_hex(16)
         u["salt"] = new_salt
-        u["password_hash"] = _hash_password(clean_pass, new_salt)
+        u["password_hash"] = _hash_password(clean_pass, new_salt, _PBKDF2_ITERATIONS)
+        u["kdf_iters"] = _PBKDF2_ITERATIONS
         u["token_version"] = int(u.get("token_version", 1)) + 1
 
     data["users"][old_key] = u

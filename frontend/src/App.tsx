@@ -393,6 +393,7 @@ export default function App() {
     return (
       <LoginScreen
         configured={auth.configured}
+        setupCodeRequired={Boolean(auth.setup_code_required)}
         appVersion={appVersion}
         themePref={themePref}
         onCycleTheme={cycleTheme}
@@ -637,6 +638,7 @@ export default function App() {
             <ServicesView
               services={services}
               busyIds={busyIds}
+              isAdmin={auth.role === 'admin'}
               onStart={handleStart}
               onStop={handleStop}
               onRestart={handleRestart}

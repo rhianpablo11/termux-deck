@@ -818,12 +818,28 @@ class ProcessManager:
             "has_literal_password": has_literal_password,
         }
 
+    @staticmethod
+    def is_sensitive_ftp_dir(path_str: str) -> bool:
+        from .config import DECK_DIR
+
+        raw = (path_str or "").strip() or "/"
+        target = Path("/" if raw == "/" else os.path.abspath(os.path.expanduser(raw))).resolve()
+        home_p = Path.home().resolve()
+        deck_p = DECK_DIR.resolve()
+        if str(target) in ("/", str(home_p)):
+            return True
+        if target == deck_p or deck_p in target.parents or target in deck_p.parents:
+            return True
+        return False
+
     def get_ftp_config(self, request_host: str = "localhost") -> Dict[str, Any]:
         installed = importlib.util.find_spec("pyftpdlib") is not None
         services = load_services()
         secrets = load_secrets()
         host = self.extract_hostname(request_host)
         _idx, svc = self._find_ftp_service(services)
+        user_name = os.environ.get("USER") or "termux"
+        default_safe = str((Path.home() / "users" / user_name).resolve())
 
         if svc is None:
             return {
@@ -836,13 +852,15 @@ class ProcessManager:
                 "pid": None,
                 "memory_mb": 0.0,
                 "port": 2121,
-                "username": os.environ.get("USER") or "termux",
-                "directory": "/",
+                "username": user_name,
+                "directory": default_safe,
                 "write_enabled": True,
-                "autostart": True,
+                "autostart": False,
                 "has_password": bool(secrets.get("FTP_PASSWORD")),
                 "host": host,
                 "url": f"ftp://{host}:2121/",
+                "is_sensitive_root": False,
+                "default_safe_dir": default_safe,
             }
 
         svc_id = str(svc.get("id"))
@@ -851,6 +869,7 @@ class ProcessManager:
         secret_key = parsed["secret_key"]
         has_password = bool(secrets.get(secret_key)) or bool(parsed["has_literal_password"])
         port = int(parsed["port"])
+        cur_dir = parsed["directory"]
         return {
             "installed": installed,
             "configured": True,
@@ -862,15 +881,23 @@ class ProcessManager:
             "memory_mb": runtime.get("memory_mb", 0.0),
             "port": port,
             "username": parsed["username"],
-            "directory": parsed["directory"],
+            "directory": cur_dir,
             "write_enabled": bool(parsed["write_enabled"]),
             "autostart": bool(svc.get("autostart", False)),
             "has_password": has_password,
             "host": host,
             "url": f"ftp://{host}:{port}/",
+            "is_sensitive_root": self.is_sensitive_ftp_dir(cur_dir),
+            "default_safe_dir": default_safe,
         }
 
-    def update_ftp_config(self, cfg: Dict[str, Any], request_host: str = "localhost") -> Dict[str, Any]:
+    def update_ftp_config(
+        self,
+        cfg: Dict[str, Any],
+        request_host: str = "localhost",
+        *,
+        actor_username: Optional[str] = None,
+    ) -> Dict[str, Any]:
         with self._lock:
             if importlib.util.find_spec("pyftpdlib") is None:
                 raise HTTPException(
@@ -883,7 +910,7 @@ class ProcessManager:
             new_password = cfg.get("password")
             raw_dir = str(cfg.get("directory") or "/").strip()
             write_enabled = bool(cfg.get("write_enabled", True))
-            autostart = bool(cfg.get("autostart", True))
+            autostart = bool(cfg.get("autostart", False))
             enabled = cfg.get("enabled")
 
             if raw_dir == "/":
@@ -900,6 +927,21 @@ class ProcessManager:
             services = load_services()
             idx, existing = self._find_ftp_service(services)
             existing_id = str(existing.get("id")) if existing else None
+
+            prev_dir = None
+            if existing is not None:
+                prev_dir = self._parse_pyftpdlib_cmd(existing.get("command") or [], existing.get("port"))["directory"]
+            if self.is_sensitive_ftp_dir(resolved_dir) and (
+                prev_dir is None or os.path.abspath(prev_dir) != os.path.abspath(resolved_dir)
+            ):
+                from . import auth as auth_mod
+
+                confirm_pw = str(cfg.get("confirm_password") or "")
+                if not actor_username or not auth_mod.verify_user_password(actor_username, confirm_pw):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Para apontar o FTP para uma pasta raiz que inclui o sistema (~/.s9-deck ou /), confirme com a senha da sua conta Admin.",
+                    )
 
             # Verifica conflito de porta com outro serviço cadastrado
             for other in services:

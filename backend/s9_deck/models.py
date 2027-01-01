@@ -108,6 +108,7 @@ class LoginRequest(BaseModel):
 class SetupRequest(BaseModel):
     username: str = Field(..., min_length=2, max_length=32)
     password: str = Field(..., min_length=4, max_length=128)
+    setup_code: Optional[str] = Field(default=None, max_length=64)
 
 
 class ChangePasswordRequest(BaseModel):
@@ -122,6 +123,7 @@ class AuthStatusResponse(BaseModel):
     username: Optional[str] = None
     role: Optional[str] = None
     permissions: Optional[Dict[str, Any]] = None
+    setup_code_required: bool = False
 
 
 class UserPermissionsModel(BaseModel):
@@ -152,6 +154,7 @@ class UserCreateRequest(BaseModel):
     role: str = Field(default="user")
     permissions: Optional[UserPermissionsModel] = None
     create_files_root: bool = Field(default=False)
+    scaffold_user_dirs: bool = Field(default=False)
 
 
 class UserUpdateRequest(BaseModel):
@@ -159,6 +162,7 @@ class UserUpdateRequest(BaseModel):
     password: Optional[str] = Field(default=None, max_length=128)
     permissions: Optional[UserPermissionsModel] = None
     create_files_root: bool = Field(default=False)
+    scaffold_user_dirs: bool = Field(default=False)
 
 
 class FileContentUpdate(BaseModel):
@@ -665,8 +669,9 @@ class FtpConfigUpdate(BaseModel):
     password: Optional[str] = Field(default=None, max_length=128)
     directory: str = Field(default="/", min_length=1, max_length=512)
     write_enabled: bool = Field(default=True)
-    autostart: bool = Field(default=True)
+    autostart: bool = Field(default=False)
     enabled: Optional[bool] = Field(default=None)
+    confirm_password: Optional[str] = Field(default=None, max_length=128)
 
     @validator("username")
     def validate_ftp_username(cls, v: str) -> str:

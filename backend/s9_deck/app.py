@@ -3,6 +3,7 @@ import os
 import secrets
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -25,6 +26,7 @@ from .auth import (
     get_user_from_cookie,
     has_permission,
     is_configured,
+    is_setup_code_required,
     list_users,
     record_login_failure,
     require_admin,
@@ -200,8 +202,38 @@ app.add_middleware(SmartGZipMiddleware, minimum_size=1024, compresslevel=5)
 
 @app.middleware("http")
 async def security_and_cache_middleware(request: Request, call_next):
-    response = await call_next(request)
     path = request.url.path
+    # Proteção anti-CSRF entre portas no mesmo IP/host (cookie não é isolado por porta)
+    if path.startswith("/api/") and request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        auth_hdr = (request.headers.get("authorization") or "").lower()
+        if not auth_hdr.startswith("bearer "):
+            expected_host = (
+                (request.headers.get("x-forwarded-host") or request.headers.get("host") or "")
+                .split(",")[0]
+                .strip()
+                .lower()
+            )
+            origin = request.headers.get("origin")
+            referer = request.headers.get("referer")
+            sec_fetch_site = (request.headers.get("sec-fetch-site") or "").lower()
+            if origin:
+                origin_host = (urllib.parse.urlparse(origin).netloc or "").lower()
+                if not expected_host or origin_host != expected_host:
+                    return JSONResponse(
+                        {"detail": "Origem inválida (proteção CSRF)."}, status_code=403
+                    )
+            elif referer:
+                ref_host = (urllib.parse.urlparse(referer).netloc or "").lower()
+                if not expected_host or ref_host != expected_host:
+                    return JSONResponse(
+                        {"detail": "Origem inválida (proteção CSRF)."}, status_code=403
+                    )
+            elif sec_fetch_site == "cross-site":
+                return JSONResponse(
+                    {"detail": "Requisição cross-site bloqueada (proteção CSRF)."},
+                    status_code=403,
+                )
+    response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "same-origin")
@@ -359,6 +391,7 @@ def auth_status(request: Request) -> Dict[str, Any]:
             "username": None,
             "role": None,
             "permissions": None,
+            "setup_code_required": is_setup_code_required(),
         }
     return {
         "configured": configured,
@@ -366,12 +399,13 @@ def auth_status(request: Request) -> Dict[str, Any]:
         "username": user["username"],
         "role": user["role"],
         "permissions": user["permissions"],
+        "setup_code_required": False,
     }
 
 
 @app.post("/api/auth/setup", response_model=AuthStatusResponse)
 def auth_setup(body: SetupRequest, response: Response) -> Dict[str, Any]:
-    user = setup_initial_account(body.username, body.password)
+    user = setup_initial_account(body.username, body.password, setup_code=body.setup_code)
     _set_session_cookie(response, create_session_token(user["username"]))
     return {
         "configured": True,
@@ -379,6 +413,7 @@ def auth_setup(body: SetupRequest, response: Response) -> Dict[str, Any]:
         "username": user["username"],
         "role": user["role"],
         "permissions": user["permissions"],
+        "setup_code_required": False,
     }
 
 
@@ -455,6 +490,7 @@ def api_create_user(body: UserCreateRequest) -> Dict[str, Any]:
         role=body.role,
         permissions=perms,
         create_files_root=body.create_files_root,
+        scaffold_user_dirs=body.scaffold_user_dirs,
     )
 
 
@@ -467,6 +503,7 @@ def api_update_user(username: str, body: UserUpdateRequest) -> Dict[str, Any]:
         permissions=perms,
         new_password=body.password,
         create_files_root=body.create_files_root,
+        scaffold_user_dirs=body.scaffold_user_dirs,
     )
     if body.password or (updated.get("role") != "admin" and not (updated.get("permissions") or {}).get("vault")):
         vault.lock_all_for_user(username)
@@ -516,12 +553,12 @@ def list_services(
     return [s for s in svcs if s["id"] == "jellyfin"]
 
 
-@app.post("/api/services", response_model=ServiceRuntime, dependencies=[Depends(require_permission("services"))])
+@app.post("/api/services", response_model=ServiceRuntime, dependencies=[Depends(require_admin)])
 def create_service(body: ServiceCreate, request: Request) -> Dict[str, Any]:
     return process_manager.create_service(body.dict(), request_host=_req_host(request))
 
 
-@app.put("/api/services/{service_id}", response_model=ServiceRuntime, dependencies=[Depends(require_permission("services"))])
+@app.put("/api/services/{service_id}", response_model=ServiceRuntime, dependencies=[Depends(require_admin)])
 def update_service(
     service_id: str, body: ServiceUpdate, request: Request
 ) -> Dict[str, Any]:
@@ -531,7 +568,7 @@ def update_service(
     )
 
 
-@app.delete("/api/services/{service_id}", dependencies=[Depends(require_permission("services"))])
+@app.delete("/api/services/{service_id}", dependencies=[Depends(require_admin)])
 def delete_service(service_id: str) -> Dict[str, Any]:
     return process_manager.delete_service(service_id)
 
@@ -637,7 +674,8 @@ def files_list(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ):
     scope, root = _user_files_access(user)
-    res = list_directory(path, show_hidden=hidden, scope=scope, custom_root=root)
+    is_adm = user.get("role") == "admin"
+    res = list_directory(path, show_hidden=hidden, scope=scope, custom_root=root, is_admin=is_adm)
     sig_parts = [res.get("path", ""), "1" if hidden else "0"]
     for ent in res.get("entries", []):
         sig_parts.append(
@@ -659,7 +697,7 @@ def files_download(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ):
     scope, root = _user_files_access(user)
-    target = resolve_download_path(path, scope=scope, custom_root=root)
+    target = resolve_download_path(path, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin"))
     media_type = guess_media_type(target)
     if inline:
         etag = build_etag(target)
@@ -706,7 +744,7 @@ def files_thumb(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ):
     scope, root = _user_files_access(user)
-    target = resolve_download_path(path, scope=scope, custom_root=root)
+    target = resolve_download_path(path, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin"))
     st = target.stat()
     real_m = f"{int(st.st_mtime)}_{st.st_size}"
     cache_hdr = (
@@ -734,7 +772,7 @@ def files_video_preview(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ):
     scope, root = _user_files_access(user)
-    target = resolve_download_path(path, scope=scope, custom_root=root)
+    target = resolve_download_path(path, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin"))
     st = target.stat()
     real_m = f"{int(st.st_mtime)}_{st.st_size}"
     cache_hdr = (
@@ -778,7 +816,7 @@ def files_read_content(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root = _user_files_access(user)
-    return read_file_content(path, scope=scope, custom_root=root)
+    return read_file_content(path, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin"))
 
 
 @app.put("/api/files/content")
@@ -787,7 +825,9 @@ def files_write_content(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root = _user_files_access(user)
-    return write_file_content(body.path, body.content, scope=scope, custom_root=root)
+    return write_file_content(
+        body.path, body.content, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin")
+    )
 
 
 @app.post("/api/files/upload")
@@ -798,7 +838,9 @@ async def files_upload(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root = _user_files_access(user)
-    return await stream_upload(path, filename, request, scope=scope, custom_root=root)
+    return await stream_upload(
+        path, filename, request, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin")
+    )
 
 
 @app.post("/api/files/mkdir")
@@ -807,7 +849,9 @@ def files_mkdir(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root = _user_files_access(user)
-    return make_directory(body.path, body.name, scope=scope, custom_root=root)
+    return make_directory(
+        body.path, body.name, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin")
+    )
 
 
 @app.post("/api/files/move")
@@ -816,7 +860,9 @@ def files_move(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root = _user_files_access(user)
-    return move_entry(body.source, body.destination, scope=scope, custom_root=root)
+    return move_entry(
+        body.source, body.destination, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin")
+    )
 
 
 @app.delete("/api/files/delete")
@@ -827,7 +873,12 @@ def files_delete(
 ) -> Dict[str, Any]:
     scope, root = _user_files_access(user)
     return delete_entry(
-        path, scope=scope, custom_root=root, permanent=permanent, owner=user["username"]
+        path,
+        scope=scope,
+        custom_root=root,
+        permanent=permanent,
+        owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
     )
 
 
@@ -837,7 +888,13 @@ def files_batch_move(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root = _user_files_access(user)
-    return batch_move_entries(body.sources, body.destination, scope=scope, custom_root=root)
+    return batch_move_entries(
+        body.sources,
+        body.destination,
+        scope=scope,
+        custom_root=root,
+        is_admin=(user.get("role") == "admin"),
+    )
 
 
 @app.post("/api/files/batch-delete")
@@ -852,6 +909,7 @@ def files_batch_delete(
         custom_root=root,
         permanent=body.permanent,
         owner=user["username"],
+        is_admin=(user.get("role") == "admin"),
     )
 
 
@@ -1019,7 +1077,7 @@ def files_metadata(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root = _user_files_access(user)
-    target = _resolve_path(path, scope=scope, custom_root=root)
+    target = _resolve_path(path, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin"))
     return storage_tools.get_media_metadata(target, display_path=str(target))
 
 
@@ -1032,7 +1090,7 @@ def files_storage(
     scope, root = _user_files_access(user)
     eff_root = _effective_root(scope, root)
     if path:
-        scan_root = _resolve_path(path, scope=scope, custom_root=root)
+        scan_root = _resolve_path(path, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin"))
         eff_scope = "folder"
     else:
         scan_root = eff_root if eff_root is not None else Path.home().resolve()
@@ -1093,7 +1151,7 @@ def files_duplicates(
     scope, root = _user_files_access(user)
     eff_root = _effective_root(scope, root)
     if path:
-        scan_root = _resolve_path(path, scope=scope, custom_root=root)
+        scan_root = _resolve_path(path, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin"))
         check_vault = False
     else:
         scan_root = eff_root if eff_root is not None else Path.home().resolve()
@@ -1120,7 +1178,7 @@ def files_dup_bg_scan_start(
     scope, root = _user_files_access(user)
     eff_root = _effective_root(scope, root)
     if body.path and body.path.strip():
-        scan_root = _resolve_path(body.path.strip(), scope=scope, custom_root=root)
+        scan_root = _resolve_path(body.path.strip(), scope=scope, custom_root=root, is_admin=(user.get("role") == "admin"))
     else:
         scan_root = eff_root if eff_root is not None else Path.home().resolve()
     if not scan_root.exists() or not scan_root.is_dir():
@@ -1246,7 +1304,7 @@ def files_extract(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root = _user_files_access(user)
-    target = resolve_download_path(body.path, scope=scope, custom_root=root)
+    target = resolve_download_path(body.path, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin"))
     return archives.extract_archive(
         target,
         mode=body.mode,
@@ -1267,9 +1325,10 @@ def files_compress(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root = _user_files_access(user)
-    targets = [resolve_existing_entry(p, scope=scope, custom_root=root) for p in body.paths]
+    is_adm = user.get("role") == "admin"
+    targets = [resolve_existing_entry(p, scope=scope, custom_root=root, is_admin=is_adm) for p in body.paths]
     dest_dir = (
-        resolve_existing_dir(body.destination_dir, scope=scope, custom_root=root)
+        resolve_existing_dir(body.destination_dir, scope=scope, custom_root=root, is_admin=is_adm)
         if body.destination_dir and body.destination_dir.strip()
         else targets[0].parent
     )
@@ -1291,7 +1350,7 @@ def files_download_archive(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ):
     scope, root = _user_files_access(user)
-    target = resolve_existing_entry(path, scope=scope, custom_root=root)
+    target = resolve_existing_entry(path, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin"))
     skip = {str(DECK_DIR.resolve()), str(vault.VAULT_DIR.resolve())}
     dl_name = f"{target.name}.zip" if target.is_dir() else f"{target.stem}.zip"
     tmp_dir, zip_path, clean_name = archives.build_download_zip(
@@ -1316,7 +1375,7 @@ def files_download_batch_prepare(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root = _user_files_access(user)
-    targets = [resolve_existing_entry(p, scope=scope, custom_root=root) for p in body.paths]
+    targets = [resolve_existing_entry(p, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin")) for p in body.paths]
     default_label = (
         targets[0].name
         if len(targets) == 1
@@ -1340,7 +1399,7 @@ def files_download_batch_stream(
 ):
     entry = _consume_batch_dl_token(token, username=user["username"], is_vault=False, vault_sid="")
     scope, root = _user_files_access(user)
-    targets = [resolve_existing_entry(p, scope=scope, custom_root=root) for p in entry["paths"]]
+    targets = [resolve_existing_entry(p, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin")) for p in entry["paths"]]
     skip = {str(DECK_DIR.resolve()), str(vault.VAULT_DIR.resolve())}
     tmp_dir, zip_path, clean_name = archives.build_download_zip(
         targets,
@@ -1364,7 +1423,7 @@ def files_subtitles_list(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> List[Dict[str, Any]]:
     scope, root = _user_files_access(user)
-    target = resolve_download_path(path, scope=scope, custom_root=root)
+    target = resolve_download_path(path, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin"))
     return subtitles.list_video_subtitles(target)
 
 
@@ -1377,7 +1436,7 @@ def files_subtitle_vtt(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Response:
     scope, root = _user_files_access(user)
-    target = resolve_download_path(path, scope=scope, custom_root=root)
+    target = resolve_download_path(path, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin"))
     vtt = subtitles.render_subtitle_vtt(
         target, source=source, ref=ref, offset_ms=offset_ms, cache_dir=THUMB_CACHE_DIR
     )
@@ -1394,7 +1453,7 @@ def files_subtitles_search(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root = _user_files_access(user)
-    target = resolve_download_path(body.path, scope=scope, custom_root=root)
+    target = resolve_download_path(body.path, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin"))
     return subtitles.search_online_subtitles(target, lang=body.lang)
 
 
@@ -1404,7 +1463,7 @@ def files_subtitles_download(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root = _user_files_access(user)
-    target = resolve_download_path(body.path, scope=scope, custom_root=root)
+    target = resolve_download_path(body.path, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin"))
     return subtitles.download_online_subtitle(
         target, body.download_url, lang_tag=body.lang_tag, file_mode=0o644
     )
@@ -1487,9 +1546,13 @@ def downloader_images_batch(
             except OSError:
                 pass
         scope, root = _user_files_access(user)
-        if scope != "full":
-            resolved = _resolve_path(data.get("destination"), scope=scope, custom_root=root)
-            data["destination"] = str(resolved)
+        resolved = _resolve_path(
+            data.get("destination"),
+            scope=scope,
+            custom_root=root,
+            is_admin=(user.get("role") == "admin"),
+        )
+        data["destination"] = str(resolved)
     return download_manager.create_image_batch_job(data, vault_key=vault_key)
 
 
@@ -1535,9 +1598,13 @@ def downloader_create_job(
             except OSError:
                 pass
         scope, root = _user_files_access(user)
-        if scope != "full":
-            resolved = _resolve_path(data.get("destination"), scope=scope, custom_root=root)
-            data["destination"] = str(resolved)
+        resolved = _resolve_path(
+            data.get("destination"),
+            scope=scope,
+            custom_root=root,
+            is_admin=(user.get("role") == "admin"),
+        )
+        data["destination"] = str(resolved)
     return download_manager.create_job(data, vault_key=vault_key)
 
 
@@ -1616,9 +1683,13 @@ def downloader_redownload_job(
     }
     if not spec.get("in_vault"):
         scope, root = _user_files_access(user)
-        if scope != "full":
-            resolved = _resolve_path(payload.get("destination"), scope=scope, custom_root=root)
-            payload["destination"] = str(resolved)
+        resolved = _resolve_path(
+            payload.get("destination"),
+            scope=scope,
+            custom_root=root,
+            is_admin=(user.get("role") == "admin"),
+        )
+        payload["destination"] = str(resolved)
     return download_manager.create_job(payload, vault_key=vault_key)
 
 
@@ -1661,9 +1732,13 @@ def _resolve_torrent_download_dir(
         except OSError:
             pass
         scope, root = _user_files_access(user)
-        if scope != "full":
-            resolved = _resolve_path(download_dir, scope=scope, custom_root=root)
-            return str(resolved)
+        resolved = _resolve_path(
+            download_dir,
+            scope=scope,
+            custom_root=root,
+            is_admin=(user.get("role") == "admin"),
+        )
+        return str(resolved)
     return download_dir
 
 
@@ -2415,6 +2490,15 @@ def api_vault_enc_rename(
     return vault.enc_rename(file_id, body.name, key)
 
 
+@app.post("/api/vault/encrypted/migrate-v2")
+def api_vault_enc_migrate_v2(
+    request: Request,
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    key = vault.require_unlocked_key(user["username"], _vault_sid(request))
+    return vault.enc_migrate_legacy(key)
+
+
 @app.delete("/api/vault/encrypted/file/{file_id}")
 def api_vault_enc_delete(
     file_id: str,
@@ -2464,7 +2548,7 @@ def api_vault_import_from_server(
         )
     key = vault.require_unlocked_key(user["username"], _vault_sid(request))
     scope, root_str = _user_files_access(user)
-    src = _resolve_path(body.source_path, scope=scope, custom_root=root_str)
+    src = _resolve_path(body.source_path, scope=scope, custom_root=root_str, is_admin=(user.get("role") == "admin"))
     eff_root = _effective_root(scope, root_str)
     if body.delete_original and (
         _is_protected_root(src) or (eff_root is not None and src == eff_root)
@@ -2511,7 +2595,7 @@ def api_vault_import_batch(
     errors: List[str] = []
     for raw_path in body.source_paths:
         try:
-            src = _resolve_path(raw_path, scope=scope, custom_root=root_str)
+            src = _resolve_path(raw_path, scope=scope, custom_root=root_str, is_admin=(user.get("role") == "admin"))
             if body.delete_original and (
                 _is_protected_root(src) or (eff_root is not None and src == eff_root)
             ):
@@ -2567,7 +2651,7 @@ def api_vault_export_to_server(
         )
     key = vault.require_unlocked_key(user["username"], _vault_sid(request))
     scope, root_str = _user_files_access(user)
-    dest_dir = _resolve_path(body.dest_dir, scope=scope, custom_root=root_str)
+    dest_dir = _resolve_path(body.dest_dir, scope=scope, custom_root=root_str, is_admin=(user.get("role") == "admin"))
     return vault.export_to_server(
         body.source_mode,
         body.source_id,
@@ -2617,7 +2701,7 @@ def api_system_cache_prewarm_start(
         display_path = body.path or "/"
     elif body.source == "server":
         scope, root_str = _user_files_access(user)
-        root_dir = _resolve_path(body.path, scope=scope, custom_root=root_str)
+        root_dir = _resolve_path(body.path, scope=scope, custom_root=root_str, is_admin=(user.get("role") == "admin"))
         cache_dir = THUMB_CACHE_DIR
         display_path = str(root_dir)
     else:
@@ -2670,10 +2754,12 @@ def api_system_ftp_config_get(
 def api_system_ftp_config_put(
     body: FtpConfigUpdate,
     request: Request,
-    _user: Dict[str, Any] = Depends(require_permission("advanced_settings")),
+    admin: Dict[str, Any] = Depends(require_admin),
 ) -> Dict[str, Any]:
     return process_manager.update_ftp_config(
-        body.dict(), request.headers.get("host", "localhost")
+        body.dict(),
+        request.headers.get("host", "localhost"),
+        actor_username=admin["username"],
     )
 
 
@@ -2741,7 +2827,7 @@ def _upscale_path_in_scope(path_str: str, user: Dict[str, Any]) -> bool:
         return True
     scope, root_str = _user_files_access(user)
     try:
-        _resolve_path(path_str, scope=scope, custom_root=root_str)
+        _resolve_path(path_str, scope=scope, custom_root=root_str, is_admin=(user.get("role") == "admin"))
         return True
     except HTTPException:
         return False
@@ -2787,7 +2873,7 @@ def api_upscaler_estimate(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root_str = _user_files_access(user)
-    target_path = _resolve_path(body.path, scope=scope, custom_root=root_str)
+    target_path = _resolve_path(body.path, scope=scope, custom_root=root_str, is_admin=(user.get("role") == "admin"))
     return upscaler.estimate_video(target_path, is_vault=False)
 
 
@@ -2817,7 +2903,7 @@ def api_upscaler_enqueue(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root_str = _user_files_access(user)
-    target_path = _resolve_path(body.path, scope=scope, custom_root=root_str)
+    target_path = _resolve_path(body.path, scope=scope, custom_root=root_str, is_admin=(user.get("role") == "admin"))
     return upscaler.enqueue_job(
         target_path,
         target=body.target,
@@ -2840,7 +2926,7 @@ def api_upscaler_preview(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root_str = _user_files_access(user)
-    target_path = _resolve_path(body.path, scope=scope, custom_root=root_str)
+    target_path = _resolve_path(body.path, scope=scope, custom_root=root_str, is_admin=(user.get("role") == "admin"))
     return upscaler.start_preview(
         target_path,
         target=body.target,
@@ -2895,7 +2981,7 @@ def api_upscaler_previews_list(
     resolved_str = None
     if path:
         scope, root_str = _user_files_access(user)
-        resolved_str = str(_resolve_path(path, scope=scope, custom_root=root_str))
+        resolved_str = str(_resolve_path(path, scope=scope, custom_root=root_str, is_admin=(user.get("role") == "admin")))
     items = upscaler.list_previews(include_vault=False, only_vault=False, source_path=resolved_str)
     if not can_adv:
         items = [
@@ -3082,7 +3168,7 @@ def api_upscaler_image_estimate(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root_str = _user_files_access(user)
-    target_path = _resolve_path(body.path, scope=scope, custom_root=root_str)
+    target_path = _resolve_path(body.path, scope=scope, custom_root=root_str, is_admin=(user.get("role") == "admin"))
     return image_upscaler.estimate_image(target_path, is_vault=False)
 
 
@@ -3092,7 +3178,7 @@ def api_upscaler_image_preview(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root_str = _user_files_access(user)
-    target_path = _resolve_path(body.path, scope=scope, custom_root=root_str)
+    target_path = _resolve_path(body.path, scope=scope, custom_root=root_str, is_admin=(user.get("role") == "admin"))
     return image_upscaler.create_image_preview(
         target_path,
         scale=body.scale,
@@ -3139,7 +3225,7 @@ def api_upscaler_image_apply(
     user: Dict[str, Any] = Depends(require_permission("files")),
 ) -> Dict[str, Any]:
     scope, root_str = _user_files_access(user)
-    target_path = _resolve_path(body.path, scope=scope, custom_root=root_str)
+    target_path = _resolve_path(body.path, scope=scope, custom_root=root_str, is_admin=(user.get("role") == "admin"))
     return image_upscaler.apply_image_upscale(
         target_path,
         scale=body.scale,

@@ -185,10 +185,10 @@ export const api = {
 
   // Auth
   getAuthStatus: () => request<AuthStatus>('/api/auth/status'),
-  setup: (username: string, password: string) =>
+  setup: (username: string, password: string, setup_code?: string) =>
     request<AuthStatus>('/api/auth/setup', {
       method: 'POST',
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, setup_code: setup_code || undefined }),
     }),
   login: (username: string, password: string) =>
     request<AuthStatus>('/api/auth/login', {
@@ -215,6 +215,7 @@ export const api = {
     role: 'admin' | 'user';
     permissions: UserPermissions;
     create_files_root?: boolean;
+    scaffold_user_dirs?: boolean;
   }) =>
     request<UserAccount>('/api/users', {
       method: 'POST',
@@ -227,6 +228,7 @@ export const api = {
       password?: string;
       permissions?: UserPermissions;
       create_files_root?: boolean;
+      scaffold_user_dirs?: boolean;
     }
   ) =>
     request<UserAccount>(`/api/users/${encodeURIComponent(username)}`, {
@@ -785,6 +787,11 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ name }),
       }
+    ),
+  vaultMigrateV2: () =>
+    request<{ migrated: number; skipped: number; errors: string[] }>(
+      '/api/vault/encrypted/migrate-v2',
+      { method: 'POST' }
     ),
   vaultEncDelete: (fileId: string) =>
     request<{ ok: boolean; id: string }>(

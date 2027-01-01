@@ -193,8 +193,11 @@ fi
 
 # 5. Copiando arquivos para ~/.s9-deck
 info "Instalando aplicação em $DECK_DIR..."
-mkdir -p "$DECK_DIR/app/backend" "$DECK_DIR/app/frontend/dist" "$DECK_DIR/bin" "$DECK_DIR/logs" "$HOME/Downloads/media/filmes" "$HOME/Downloads/media/series"
-chmod 700 "$DECK_DIR" "$DECK_DIR/bin" "$DECK_DIR/logs"
+USER_WORKSPACE="$HOME/users/$TERMUX_USER"
+mkdir -p "$DECK_DIR/app/backend" "$DECK_DIR/app/frontend/dist" "$DECK_DIR/bin" "$DECK_DIR/logs" \
+  "$HOME/Downloads/media/filmes" "$HOME/Downloads/media/series" \
+  "$USER_WORKSPACE/Downloads" "$USER_WORKSPACE/media/filmes" "$USER_WORKSPACE/media/series" "$USER_WORKSPACE/media/musicas"
+chmod 700 "$DECK_DIR" "$DECK_DIR/bin" "$DECK_DIR/logs" "$HOME/users" "$USER_WORKSPACE" 2>/dev/null || chmod 700 "$DECK_DIR" "$DECK_DIR/bin" "$DECK_DIR/logs"
 
 if command -v rsync >/dev/null 2>&1; then
   rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' "$ROOT_DIR/backend/" "$DECK_DIR/app/backend/"
@@ -345,23 +348,24 @@ if with_tx:
     })
 
 if with_ftp:
+    ftp_root = os.path.join(home, "users", user)
     services.append({
         "id": "ftp",
         "name": "FTP (PocketMount)",
-        "description": "Servidor FTP com escrita completa",
+        "description": "Servidor FTP com escrita na pasta dedicada do usuário",
         "command": [
             "python", "-m", "pyftpdlib", "-w",
-            "-p", "2121", "-u", user, "-P", "${FTP_PASSWORD}", "-d", "/"
+            "-p", "2121", "-u", user, "-P", "${FTP_PASSWORD}", "-d", ftp_root
         ],
         "match_pattern": "pyftpdlib",
         "match_mode": "cmdline",
         "port": 2121,
         "protocol": "ftp",
-        "autostart": True,
+        "autostart": False,
         "protected": False,
         "category": "storage",
         "has_secrets": True,
-        "working_dir": home,
+        "working_dir": ftp_root,
     })
 
 services.append({
@@ -438,13 +442,39 @@ if [ "$WITH_AI_UPSCALER" -eq 1 ] && [ -f "$ROOT_DIR/scripts/install-ai-upscaler.
   S9_DECK_DIR="$DECK_DIR" bash "$ROOT_DIR/scripts/install-ai-upscaler.sh" || warn "Falha ao instalar módulo IA (opcional)."
 fi
 
-# 9. Inicia o painel e valida saúde
-info "Iniciando Termux Deck na porta $PORT..."
-if pgrep -f "uvicorn.*s9_deck\.app:app" >/dev/null 2>&1; then
-  pkill -TERM -f "uvicorn.*s9_deck\.app:app" || true
-  sleep 1
+# 8c. Gera código único de instalação se ainda não existir conta admin
+SETUP_CODE=""
+if [ ! -f "$DECK_DIR/auth.json" ]; then
+  SETUP_CODE="$(python3 -c 'import secrets; a=secrets.token_hex(2).upper(); b=secrets.token_hex(2).upper(); print(f"DECK-{a}-{b}")')"
+  printf '%s\n' "$SETUP_CODE" > "$DECK_DIR/.setup_code"
+  chmod 600 "$DECK_DIR/.setup_code"
+  ok "Código único de setup gerado em $DECK_DIR/.setup_code (chmod 600)."
 fi
-DECK_PORT="$PORT" nohup "$DECK_DIR/bin/start-deck.sh" >/dev/null 2>&1 </dev/null &
+
+# 9. Inicia o painel (usa runsv se disponível) e valida saúde
+info "Iniciando Termux Deck na porta $PORT..."
+if command -v sv >/dev/null 2>&1 && [ -d "${PREFIX:-/nonexistent}/var/service" ] && pgrep -f "[/]runsvdir" >/dev/null 2>&1; then
+  SV_DIR="$PREFIX/var/service/s9-deck"
+  mkdir -p "$SV_DIR"
+  cat > "$SV_DIR/run" <<SVEOF
+#!/data/data/com.termux/files/usr/bin/sh
+export DECK_PORT="$PORT"
+exec "$DECK_DIR/bin/start-deck.sh"
+SVEOF
+  chmod 700 "$SV_DIR/run"
+  rm -f "$SV_DIR/down"
+  for _i in $(seq 1 16); do
+    sv status "$SV_DIR" >/dev/null 2>&1 && break
+    sleep 0.5
+  done
+  DECK_PORT="$PORT" "$DECK_DIR/bin/deck-restart" || true
+else
+  if pgrep -f "uvicorn.*s9_deck\.app:app" >/dev/null 2>&1; then
+    pkill -TERM -f "uvicorn.*s9_deck\.app:app" || true
+    sleep 1
+  fi
+  DECK_PORT="$PORT" nohup "$DECK_DIR/bin/start-deck.sh" >/dev/null 2>&1 </dev/null &
+fi
 
 HEALTH_OK=0
 for _i in $(seq 1 30); do
@@ -476,10 +506,17 @@ echo "  Logs      : $DECK_DIR/logs/s9-deck.log"
 echo "  Senhas CLI: deck-passwd (ou s9-deck-passwd)"
 if [ -n "$GENERATED_FTP_PASS" ]; then
   echo ""
-  echo "  FTP (PocketMount) configurado:"
+  echo "  FTP (PocketMount) configurado (autostart desligado por segurança):"
   echo "    Porta   : 2121"
   echo "    Usuário : $TERMUX_USER"
+  echo "    Pasta   : $USER_WORKSPACE"
   echo "    Senha   : $GENERATED_FTP_PASS (salva em $SECRETS_FILE)"
+  echo "    (Admin pode alterar pasta/autostart em Sistema -> Configurações Avançadas)"
+fi
+if [ -n "$SETUP_CODE" ]; then
+  echo ""
+  echo "  Código de 1º acesso (criação do Admin): $SETUP_CODE"
+  echo "  (Uso único — apagado automaticamente após criar a conta.)"
 fi
 echo ""
 echo "  Abra o endereço no navegador para criar sua conta de administrador!"

@@ -58,13 +58,16 @@ fi
 '
 
 echo "==> [5/5] Configurando supervisão (runsv), reiniciando Termux Deck e validando health check..."
-ssh -o BatchMode=yes "$REMOTE_HOST" '
+REMOTE_PORT="${DECK_PORT:-8000}"
+ssh -o BatchMode=yes "$REMOTE_HOST" "DECK_PORT='$REMOTE_PORT'" '
+PORT="${DECK_PORT:-8000}"
 if command -v sv >/dev/null 2>&1 && [ -d "$PREFIX/var/service" ] && pgrep -f "[/]runsvdir" >/dev/null 2>&1; then
   SV_DIR="$PREFIX/var/service/s9-deck"
   mkdir -p "$SV_DIR"
-  cat > "$SV_DIR/run" << '\''EOF'\''
+  cat > "$SV_DIR/run" << EOF
 #!/data/data/com.termux/files/usr/bin/sh
-exec "$HOME/.s9-deck/bin/start-deck.sh"
+export DECK_PORT="$PORT"
+exec "\$HOME/.s9-deck/bin/start-deck.sh"
 EOF
   chmod 700 "$SV_DIR/run"
   rm -f "$SV_DIR/down"
@@ -73,7 +76,7 @@ EOF
     sv status "$SV_DIR" >/dev/null 2>&1 && break
     sleep 0.5
   done
-  "$HOME/.s9-deck/bin/deck-restart"
+  DECK_PORT="$PORT" "$HOME/.s9-deck/bin/deck-restart"
   exit $?
 fi
 
@@ -89,19 +92,19 @@ if pgrep -f "uvicorn.*s9_deck\.app:app" >/dev/null 2>&1; then
   fi
 fi
 
-nohup "$HOME/.s9-deck/bin/start-deck.sh" >/dev/null 2>&1 </dev/null &
+DECK_PORT="$PORT" nohup "$HOME/.s9-deck/bin/start-deck.sh" >/dev/null 2>&1 </dev/null &
 
 for i in $(seq 1 30); do
-  if curl -sf http://127.0.0.1:8000/api/health >/dev/null 2>&1; then
-    echo "S9 Deck online!"
-    curl -s http://127.0.0.1:8000/api/health
+  if curl -sf "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+    echo "S9 Deck online na porta $PORT!"
+    curl -s "http://127.0.0.1:$PORT/api/health"
     echo ""
     exit 0
   fi
   sleep 0.5
 done
 
-echo "ERRO: S9 Deck não respondeu em /api/health após 15s."
+echo "ERRO: S9 Deck não respondeu em /api/health na porta $PORT após 15s."
 tail -n 40 "$HOME/.s9-deck/logs/s9-deck.log" 2>/dev/null || true
 exit 1
 '

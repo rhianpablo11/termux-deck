@@ -281,6 +281,14 @@ def _check_public_http_url(url: str) -> str:
     return clean
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        _check_public_http_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+_SAFE_URL_OPENER = urllib.request.build_opener(_SafeRedirectHandler)
 _SITE_IMG_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif")
 _IMG_TAG_RE = re.compile(r"<img\b([^>]*)>", re.IGNORECASE | re.DOTALL)
 _SOURCE_TAG_RE = re.compile(r"<source\b([^>]*)>", re.IGNORECASE | re.DOTALL)
@@ -534,7 +542,7 @@ def fetch_image_preview_bytes(url: str, referer: Optional[str] = None, max_bytes
             headers["Origin"] = origin
     req = urllib.request.Request(clean, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        with _SAFE_URL_OPENER.open(req, timeout=8) as resp:
             final_url = resp.geturl() or clean
             if final_url != clean:
                 _check_public_http_url(final_url)
@@ -822,7 +830,7 @@ def _verify_media_url(url: str, referer: Optional[str]) -> Optional[tuple]:
             headers["Origin"] = origin
     req = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with _SAFE_URL_OPENER.open(req, timeout=5) as resp:
             ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
             head = resp.read(512)
     except Exception:
@@ -989,7 +997,7 @@ def _fetch_html(url: str, referer: Optional[str] = None, timeout: int = 10, max_
         if origin:
             headers["Origin"] = origin
     req = urllib.request.Request(url, headers=headers)
-    return urllib.request.urlopen(req, timeout=timeout)
+    return _SAFE_URL_OPENER.open(req, timeout=timeout)
 
 
 def _scan_iframes(
@@ -1157,7 +1165,7 @@ def _scraper_probe(url: str) -> Dict[str, Any]:
 
 
 def probe_url(url: str, allow_playlist: bool = False) -> Dict[str, Any]:
-    clean_url = _validate_url(url)
+    clean_url = _check_public_http_url(url)
 
     cmd = [
         sys.executable,
@@ -1389,9 +1397,9 @@ class DownloadManager:
         return encrypted_names
 
     def create_job(self, payload: Dict[str, Any], vault_key: Optional[bytes] = None) -> Dict[str, Any]:
-        clean_url = _validate_url(payload["url"])
+        clean_url = _check_public_http_url(payload["url"])
         raw_source_url = payload.get("source_url")
-        source_url = _validate_url(raw_source_url) if raw_source_url else clean_url
+        source_url = _check_public_http_url(raw_source_url) if raw_source_url else clean_url
         vault_mode = (payload.get("vault_mode") or "none").strip().lower()
         vault_subpath = (payload.get("vault_subpath") or "").strip().strip("/")
         if vault_mode not in ("none", "open", "encrypted"):
@@ -2807,7 +2815,7 @@ class DownloadManager:
                     if orig:
                         headers["Origin"] = orig
                 req = urllib.request.Request(clean_u, headers=headers)
-                with urllib.request.urlopen(req, timeout=15) as resp:
+                with _SAFE_URL_OPENER.open(req, timeout=15) as resp:
                     final_u = resp.geturl() or clean_u
                     if final_u != clean_u:
                         _check_public_http_url(final_u)
