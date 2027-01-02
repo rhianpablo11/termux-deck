@@ -54,10 +54,22 @@ export function AudioVisualizer({
   const peakVelRef = useRef<number[]>(Array(32).fill(0));
   const rtaSmoothRef = useRef<Float32Array>(new Float32Array(SMAART_BANDS));
   const rtaPeakRef = useRef<Float32Array>(new Float32Array(SMAART_BANDS));
+  const cachedCurveRef = useRef<Float32Array | null>(null);
   const themeRef = useRef(themeColors);
   themeRef.current = themeColors;
   const dspRef = useRef({ engine, eqState, dspState, volume });
   dspRef.current = { engine, eqState, dspState, volume };
+
+  // Cache Smaart Transfer Function curve (only recompute when EQ/DSP changes, not every frame!)
+  useEffect(() => {
+    if (engine) {
+      cachedCurveRef.current = engine.computeResponseCurve(SMAART_FREQS);
+    } else if (eqState && dspState) {
+      cachedCurveRef.current = estimateResponseCurveDb(SMAART_FREQS, eqState, dspState, volume);
+    } else {
+      cachedCurveRef.current = null;
+    }
+  }, [engine, eqState, dspState, volume]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -209,12 +221,10 @@ export function AudioVisualizer({
         ctx2d.stroke();
       }
 
-      // Overlay live Transfer Function EQ/DSP curve
-      const { engine: eng, eqState: eq, dspState: dsp, volume: vol } = dspRef.current;
-      if (eng || (eq && dsp)) {
-        const curve = eng
-          ? eng.computeResponseCurve(SMAART_FREQS)
-          : estimateResponseCurveDb(SMAART_FREQS, eq!, dsp!, vol);
+      // Overlay cached Transfer Function EQ/DSP curve
+      const { eqState: eq, dspState: dsp } = dspRef.current;
+      const curve = cachedCurveRef.current;
+      if (curve) {
         ctx2d.beginPath();
         for (let i = 0; i < SMAART_BANDS; i++) {
           const x = xForFreq(SMAART_FREQS[i]);
@@ -295,11 +305,23 @@ export function AudioVisualizer({
       }
     };
 
-    const draw = () => {
+    const isCoarse =
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(pointer: coarse)').matches;
+    const minFrameMs = isCoarse ? 33 : 0; // ~30 FPS on phones to avoid audio underruns
+    let lastFrameTs = 0;
+
+    const draw = (ts = 0) => {
       if (document.hidden) {
         rafRef.current = null;
         return;
       }
+      if (minFrameMs > 0 && ts - lastFrameTs < minFrameMs) {
+        rafRef.current = requestAnimationFrame(draw);
+        return;
+      }
+      lastFrameTs = ts;
       const tc = themeRef.current;
 
       if (mode === 'smaart') {

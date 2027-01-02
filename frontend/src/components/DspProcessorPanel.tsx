@@ -222,6 +222,8 @@ export function DspProcessorPanel({
   const scopeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rtaSmoothRef = useRef<Float32Array>(new Float32Array(CURVE_POINTS));
   const rtaPeakRef = useRef<Float32Array>(new Float32Array(CURVE_POINTS));
+  const cachedCurveRef = useRef<Float32Array>(new Float32Array(CURVE_POINTS));
+  const cachedWayCurvesRef = useRef<Float32Array[]>([]);
 
   const [activeSection, setActiveSection] = useState<DspSection>('ways');
   const [expandedWay, setExpandedWay] = useState<string | null>(null);
@@ -233,8 +235,22 @@ export function DspProcessorPanel({
     status: LimiterDiagnostics['status'];
   }>({ grDb: 0, peakDb: -90, status: 'clean' });
 
-  const stateRef = useRef({ engine, eqState, dspState, volume });
-  stateRef.current = { engine, eqState, dspState, volume };
+  const stateRef = useRef({ engine, eqState, dspState, volume, activeSection });
+  stateRef.current = { engine, eqState, dspState, volume, activeSection };
+
+  // Precompute frequency response curves ONLY when parameters change (saves CPU on phones!)
+  useEffect(() => {
+    cachedCurveRef.current = engine
+      ? engine.computeResponseCurve(CURVE_FREQS)
+      : estimateResponseCurveDb(CURVE_FREQS, eqState, dspState, volume);
+    if (dspState.enabled && dspState.multiWayEnabled) {
+      cachedWayCurvesRef.current = engine
+        ? engine.computeWayCurves(CURVE_FREQS)
+        : dspState.ways.map((wy) => estimateWayCurveDb(CURVE_FREQS, wy));
+    } else {
+      cachedWayCurvesRef.current = [];
+    }
+  }, [engine, eqState, dspState, volume]);
 
   useEffect(() => {
     let rafId: number | null = null;
@@ -406,12 +422,10 @@ export function DspProcessorPanel({
         ctx.stroke();
       }
 
-      // Draw individual colored curves for 5-way parallel rack when active
+      // Draw individual colored curves for 5-way parallel rack (cached!)
       if (dsp.enabled && dsp.multiWayEnabled) {
         const anySolo = dsp.ways.some((wy) => wy.solo);
-        const wayCurves = eng
-          ? eng.computeWayCurves(CURVE_FREQS)
-          : dsp.ways.map((wy) => estimateWayCurveDb(CURVE_FREQS, wy));
+        const wayCurves = cachedWayCurvesRef.current;
         dsp.ways.forEach((wy, idx) => {
           const audible = anySolo ? wy.solo : wy.enabled;
           const c = wayCurves[idx];
@@ -431,10 +445,8 @@ export function DspProcessorPanel({
         ctx.globalAlpha = 1;
       }
 
-      // Transfer Function curve (EQ + Tuc + Parametric + Master Cross)
-      const curve = eng
-        ? eng.computeResponseCurve(CURVE_FREQS)
-        : estimateResponseCurveDb(CURVE_FREQS, eq, dsp, vol);
+      // Transfer Function curve (cached — recomputed only when params change!)
+      const curve = cachedCurveRef.current;
       ctx.beginPath();
       for (let i = 0; i < CURVE_POINTS; i++) {
         const x = xForFreq(CURVE_FREQS[i]);
@@ -482,23 +494,40 @@ export function DspProcessorPanel({
       return;
     }
 
+    const isCoarse =
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(pointer: coarse)').matches;
+    const minFrameMs = isCoarse ? 33 : 0; // ~30 FPS on phones to prevent audio stutter
+    let lastFrameTs = 0;
+
     const freqData = new Uint8Array(engine.analyser.frequencyBinCount);
     const loop = (ts: number) => {
       if (document.hidden) {
         rafId = requestAnimationFrame(loop);
         return;
       }
-      const { engine: eng, dspState: dsp } = stateRef.current;
+      if (minFrameMs > 0 && ts - lastFrameTs < minFrameMs) {
+        rafId = requestAnimationFrame(loop);
+        return;
+      }
+      lastFrameTs = ts;
+      const { engine: eng, dspState: dsp, activeSection: sec } = stateRef.current;
       if (eng) {
         eng.analyser.getByteFrequencyData(freqData);
         drawSmaart(freqData);
-        const d = eng.getLimiterDiagnostics();
-        drawScope(d.samples, d.clipping, dsp.limiterThreshold, dsp.enabled && dsp.limiterEnabled);
-        if (ts - lastDiagTs > 110) {
-          lastDiagTs = ts;
-          setDiag({ grDb: d.grDb, peakDb: d.peakDb, status: d.status });
-          if (dsp.enabled && dsp.multiWayEnabled) {
-            setWayGrs(eng.getWayReductionsDb());
+        const needDiag = ts - lastDiagTs > 130;
+        if (sec === 'limiter' || needDiag) {
+          const d = eng.getLimiterDiagnostics();
+          if (sec === 'limiter') {
+            drawScope(d.samples, d.clipping, dsp.limiterThreshold, dsp.enabled && dsp.limiterEnabled);
+          }
+          if (needDiag) {
+            lastDiagTs = ts;
+            setDiag({ grDb: d.grDb, peakDb: d.peakDb, status: d.status });
+            if (dsp.enabled && dsp.multiWayEnabled && sec === 'ways') {
+              setWayGrs(eng.getWayReductionsDb());
+            }
           }
         }
       }
@@ -1323,9 +1352,14 @@ export function DspProcessorPanel({
       {activeSection === 'limiter' && (
         <div className={`${card} space-y-2.5`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <Shield className={`h-3.5 w-3.5 ${isLight ? 'text-emerald-600' : 'text-emerald-400'}`} />
-              <span className={`font-semibold ${heading}`}>Limiter Anti-Clip (5 Vias)</span>
+            <div>
+              <div className="flex items-center gap-1.5">
+                <Shield className={`h-3.5 w-3.5 ${isLight ? 'text-emerald-600' : 'text-emerald-400'}`} />
+                <span className={`font-semibold ${heading}`}>Limiter Anti-Clip (Saída Master)</span>
+              </div>
+              <p className={`text-[10px] mt-0.5 ${subText}`}>
+                Os presets ajustam Threshold/Ratio/Release do Limiter geral (não cortam frequências). Para limitar cada via separada, ative a <b>Mesa 5 Vias</b>.
+              </p>
             </div>
             <div className="flex items-center gap-2 font-mono text-[10px]">
               <span className={subText}>

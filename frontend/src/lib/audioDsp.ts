@@ -535,10 +535,10 @@ function getHallParams(mode: ConcertHallMode, mix: number): {
   damping: number;
 } {
   const m = Math.max(0.1, Math.min(0.85, mix));
-  if (mode === 'studio') return { preDelayMs: 14, duration: 0.8, decay: 3.3, dry: 1 - m * 0.25, wet: m * 0.65, lpfHz: 8200, damping: 0.42 };
-  if (mode === 'hall') return { preDelayMs: 24, duration: 2.1, decay: 2.35, dry: 1 - m * 0.35, wet: m * 0.92, lpfHz: 6600, damping: 0.56 };
-  if (mode === 'cathedral') return { preDelayMs: 30, duration: 3.1, decay: 2.05, dry: 1 - m * 0.42, wet: m * 1.05, lpfHz: 5600, damping: 0.65 };
-  if (mode === 'arena') return { preDelayMs: 34, duration: 3.6, decay: 1.85, dry: 1 - m * 0.46, wet: m * 1.12, lpfHz: 5200, damping: 0.68 };
+  if (mode === 'studio') return { preDelayMs: 14, duration: 0.65, decay: 3.3, dry: 1 - m * 0.25, wet: m * 0.65, lpfHz: 8200, damping: 0.42 };
+  if (mode === 'hall') return { preDelayMs: 22, duration: 1.55, decay: 2.35, dry: 1 - m * 0.35, wet: m * 0.92, lpfHz: 6600, damping: 0.56 };
+  if (mode === 'cathedral') return { preDelayMs: 28, duration: 2.15, decay: 2.05, dry: 1 - m * 0.42, wet: m * 1.05, lpfHz: 5600, damping: 0.65 };
+  if (mode === 'arena') return { preDelayMs: 32, duration: 2.6, decay: 1.85, dry: 1 - m * 0.46, wet: m * 1.12, lpfHz: 5200, damping: 0.68 };
   return { preDelayMs: 0, duration: 0, decay: 2, dry: 1.0, wet: 0.0, lpfHz: 6500, damping: 0.5 };
 }
 
@@ -669,6 +669,11 @@ export class AudioEngineGraph {
   private readonly limByteBuf: Uint8Array<ArrayBuffer>;
   private lastWayStates: WayChannel[] = cloneWays();
   private lastMultiWay = false;
+  // True bypass connection tracking (disconnects idle heavy DSP branches on mobile!)
+  private subHarmConnected = false;
+  private reverbConnected = false;
+  private singleConnected = true;
+  private wayConnected: boolean[] = [false, false, false, false, false];
 
   constructor(el: HTMLAudioElement) {
     const AudioCtx =
@@ -871,36 +876,30 @@ export class AudioEngineGraph {
       serial[i].connect(serial[i + 1]);
     }
 
-    // Parallel Subão harmonic warm generator (< 95 Hz)
-    this.postEqBus.connect(this.subHarmLpf);
+    // Parallel internal wiring (branch entry/exit disconnected until enabled = true bypass!)
     this.subHarmLpf.connect(this.subHarmShaper);
     this.subHarmShaper.connect(this.subHarmGain);
-    this.subHarmGain.connect(this.routerBus);
 
-    // Parallel Dry + Sala de Concertos Reverb
+    // Parallel Dry always connected
     this.postEqBus.connect(this.dryGain);
     this.dryGain.connect(this.routerBus);
 
-    this.postEqBus.connect(this.reverbHpf);
+    // Reverb internal wiring (connected on-demand when concertHall !== 'off')
     this.reverbHpf.connect(this.convolver);
     this.convolver.connect(this.reverbLpf);
     this.reverbLpf.connect(this.wetGain);
-    this.wetGain.connect(this.routerBus);
 
-    // Single-way direct bypass
+    // Single-way direct route starts connected; 5-way banks start disconnected (0% CPU!)
     this.routerBus.connect(this.singleRouteGain);
     this.singleRouteGain.connect(this.preLimiterSum);
 
-    // 5-way parallel banks
     for (const bank of this.wayBanks) {
-      this.routerBus.connect(bank.hpf1);
       bank.hpf1.connect(bank.hpf2);
       bank.hpf2.connect(bank.lpf1);
       bank.lpf1.connect(bank.lpf2);
       bank.lpf2.connect(bank.gain);
       bank.gain.connect(bank.limiter);
       bank.limiter.connect(bank.mute);
-      bank.mute.connect(this.preLimiterSum);
     }
 
     // Master Limiter -> postLimiterAnalyser -> masterGain -> analyser -> destination
@@ -961,7 +960,7 @@ export class AudioEngineGraph {
       if (dsp.lpfSlope === 24) active.push(this.lpf2);
     }
 
-    // Subão Trio Goiano
+    // Subão Trio Goiano (+ true bypass connect/disconnect)
     const subOn = dsp.enabled && dsp.subaoMode !== 'off';
     const subP = getSubaoParams(subOn ? dsp.subaoMode : 'off');
     this.subSonicGuard.frequency.setTargetAtTime(subOn ? subP.guardHz : 5, now, 0.03);
@@ -969,6 +968,23 @@ export class AudioEngineGraph {
     this.subPeak.frequency.setTargetAtTime(subP.peakHz, now, 0.03);
     this.subPeak.gain.setTargetAtTime(subOn ? subP.peakDb : 0, now, 0.03);
     this.subHarmGain.gain.setTargetAtTime(subOn ? subP.harmMix : 0, now, 0.04);
+    if (subOn && !this.subHarmConnected) {
+      try {
+        this.postEqBus.connect(this.subHarmLpf);
+        this.subHarmGain.connect(this.routerBus);
+        this.subHarmConnected = true;
+      } catch {
+        // ignore
+      }
+    } else if (!subOn && this.subHarmConnected) {
+      try {
+        this.postEqBus.disconnect(this.subHarmLpf);
+        this.subHarmGain.disconnect(this.routerBus);
+        this.subHarmConnected = false;
+      } catch {
+        // ignore
+      }
+    }
     if (subOn) {
       active.push(this.subSonicGuard, this.subShelf, this.subPeak);
     }
@@ -1008,7 +1024,7 @@ export class AudioEngineGraph {
 
     this.activeFilterNodes = active;
 
-    // Sala de Concertos (reverb bus)
+    // Sala de Concertos (true bypass connect/disconnect — 0% CPU when Off!)
     const hallMode: ConcertHallMode = dsp.enabled ? dsp.concertHall : 'off';
     const hallCfg = getHallParams(hallMode, dsp.concertHallMix ?? 0.42);
     if (hallMode !== 'off') {
@@ -1018,21 +1034,73 @@ export class AudioEngineGraph {
         // ignore if convolver fails on constrained device
       }
       this.reverbLpf.frequency.setTargetAtTime(hallCfg.lpfHz, now, 0.05);
+      if (!this.reverbConnected) {
+        try {
+          this.postEqBus.connect(this.reverbHpf);
+          this.wetGain.connect(this.routerBus);
+          this.reverbConnected = true;
+        } catch {
+          // ignore
+        }
+      }
+    } else if (this.reverbConnected) {
+      try {
+        this.postEqBus.disconnect(this.reverbHpf);
+        this.wetGain.disconnect(this.routerBus);
+        this.reverbConnected = false;
+      } catch {
+        // ignore
+      }
     }
     this.dryGain.gain.setTargetAtTime(hallCfg.dry, now, 0.04);
     this.wetGain.gain.setTargetAtTime(hallCfg.wet, now, 0.04);
 
-    // 5-Way Parallel Rack routing
-    this.singleRouteGain.gain.setTargetAtTime(multiOn ? 0 : 1, now, 0.02);
+    // 5-Way Parallel Rack routing (true bypass: disconnect idle channels!)
+    const wantSingle = !multiOn;
+    if (wantSingle && !this.singleConnected) {
+      try {
+        this.routerBus.connect(this.singleRouteGain);
+        this.singleConnected = true;
+      } catch {
+        // ignore
+      }
+    } else if (!wantSingle && this.singleConnected) {
+      try {
+        this.routerBus.disconnect(this.singleRouteGain);
+        this.singleConnected = false;
+      } catch {
+        // ignore
+      }
+    }
+    this.singleRouteGain.gain.setTargetAtTime(wantSingle ? 1 : 0, now, 0.02);
+
     const anySolo = multiOn && dsp.ways.some((w) => w.solo);
     for (let i = 0; i < this.wayBanks.length; i++) {
       const bank = this.wayBanks[i];
       const w = dsp.ways[i];
-      if (!multiOn || !w) {
-        bank.mute.gain.setTargetAtTime(0, now, 0.02);
+      const audible = Boolean(multiOn && w && (anySolo ? w.solo : w.enabled));
+      if (!audible) {
+        bank.mute.gain.setTargetAtTime(0, now, 0.015);
+        if (this.wayConnected[i]) {
+          try {
+            this.routerBus.disconnect(bank.hpf1);
+            bank.mute.disconnect(this.preLimiterSum);
+            this.wayConnected[i] = false;
+          } catch {
+            // ignore
+          }
+        }
         continue;
       }
-      const audible = anySolo ? w.solo : w.enabled;
+      if (!this.wayConnected[i]) {
+        try {
+          this.routerBus.connect(bank.hpf1);
+          bank.mute.connect(this.preLimiterSum);
+          this.wayConnected[i] = true;
+        } catch {
+          // ignore
+        }
+      }
       const whpf = Math.min(maxFreq, Math.max(15, w.hpfFreq));
       const wlpf = Math.min(maxFreq, Math.max(30, w.lpfFreq));
       bank.hpf1.frequency.setTargetAtTime(w.hpfEnabled ? whpf : 5, now, 0.02);
@@ -1044,7 +1112,7 @@ export class AudioEngineGraph {
       bank.limiter.ratio.setTargetAtTime(w.limiterEnabled ? w.limiterRatio : 1, now, 0.02);
       bank.limiter.attack.setTargetAtTime(w.limiterAttack, now, 0.02);
       bank.limiter.release.setTargetAtTime(w.limiterRelease, now, 0.02);
-      bank.mute.gain.setTargetAtTime(audible ? 1 : 0, now, 0.02);
+      bank.mute.gain.setTargetAtTime(1, now, 0.02);
     }
 
     // Master Limiter

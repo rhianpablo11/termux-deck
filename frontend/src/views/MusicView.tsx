@@ -852,7 +852,10 @@ export function MusicView({
             {selectedAlbum && (
               <button
                 type="button"
-                onClick={() => setSelectedAlbum(null)}
+                onClick={() => {
+                  setSelectedAlbum(null);
+                  setLibTab('albums');
+                }}
                 className="rounded-full border border-sky-500/35 bg-sky-500/15 px-2.5 py-0.5 text-[10.5px] text-sky-200 hover:bg-sky-500/25"
               >
                 ← Todos os álbuns
@@ -967,7 +970,10 @@ export function MusicView({
             >
               <button
                 type="button"
-                onClick={() => setLibTab('albums')}
+                onClick={() => {
+                  setSelectedAlbum(null);
+                  setLibTab('albums');
+                }}
                 className={`rounded-lg px-2.5 py-1 transition ${
                   libTab === 'albums'
                     ? themeColors.isLight
