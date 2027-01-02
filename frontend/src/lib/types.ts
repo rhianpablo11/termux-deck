@@ -274,7 +274,35 @@ export interface SuaMusicaCandidate {
   cover_url: string;
   album_url: string;
   genre: string;
+  track_count?: number;
   score: number;
+}
+
+export interface SuaMusicaBatchStatus {
+  status: 'idle' | 'running' | 'completed' | 'cancelled' | 'failed';
+  root_path: string;
+  recursive: boolean;
+  total_folders: number;
+  processed_folders: number;
+  updated_folders: number;
+  skipped_folders: number;
+  updated_tracks: number;
+  current_folder: string;
+  percent: number;
+  errors: string[];
+  started_at: number | null;
+  finished_at: number | null;
+}
+
+export interface SuaMusicaAlbumProbe {
+  title: string;
+  artist: string;
+  genre: string;
+  cover_url: string;
+  album_url: string;
+  zip_name?: string;
+  track_count: number;
+  tracks: string[];
 }
 
 export interface FileListResponse {
@@ -316,7 +344,7 @@ export interface ScrapedMediaItem {
 }
 
 export interface DownloadProbeResult {
-  engine: 'yt-dlp' | 'direct' | 'scraper';
+  engine: 'yt-dlp' | 'direct' | 'scraper' | 'suamusica';
   url: string;
   title: string;
   uploader?: string | null;
@@ -331,6 +359,7 @@ export interface DownloadProbeResult {
   content_length?: number | null;
   qualities: string[];
   media_items: ScrapedMediaItem[];
+  suamusica_album?: SuaMusicaAlbumProbe | null;
 }
 
 export interface ScrapedImageItem {

@@ -9,6 +9,7 @@ import {
   Compass,
   Copy,
   CornerLeftUp,
+  Disc3,
   ExternalLink,
   Eye,
   EyeOff,
@@ -81,6 +82,7 @@ import type {
   NavTab,
   ServiceItem,
   SpeedTestResult,
+  SuaMusicaBatchStatus,
   TelemetryData,
   UpscaleCodec,
   UpscaleConfig,
@@ -213,9 +215,11 @@ export function SystemView({
   const canVaultPerm = isAdmin || Boolean(auth.permissions?.vault);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [openAdvSection, setOpenAdvSection] = useState<
-    null | 'cache' | 'media' | 'duplicates' | 'upscaler' | 'ftp' | 'users'
+    null | 'cache' | 'media' | 'duplicates' | 'upscaler' | 'suamusica' | 'ftp' | 'users'
   >(null);
-  const toggleAdvSection = (sec: 'cache' | 'media' | 'duplicates' | 'upscaler' | 'ftp' | 'users') => {
+  const toggleAdvSection = (
+    sec: 'cache' | 'media' | 'duplicates' | 'upscaler' | 'suamusica' | 'ftp' | 'users'
+  ) => {
     setOpenAdvSection((prev) => (prev === sec ? null : sec));
   };
   const [copiedIp, setCopiedIp] = useState<string | null>(null);
@@ -318,6 +322,81 @@ export function SystemView({
   const [dupBgStatus, setDupBgStatus] = useState<DupBgScanStatus | null>(null);
   const [dupBgStarting, setDupBgStarting] = useState(false);
   const [dupBgMsg, setDupBgMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Organizador de Metadados MP3 em 2º plano (Sua Música)
+  const [smBatchPath, setSmBatchPath] = useState('~/Downloads');
+  const [smBatchSuggest, setSmBatchSuggest] = useState<string[]>([]);
+  const [smBatchFocus, setSmBatchFocus] = useState(false);
+  const [smBatchRecursive, setSmBatchRecursive] = useState(true);
+  const [smBatchCover, setSmBatchCover] = useState(true);
+  const [smBatchId3, setSmBatchId3] = useState(true);
+  const [smBatchOverwrite, setSmBatchOverwrite] = useState(false);
+  const [smBatchStatus, setSmBatchStatus] = useState<SuaMusicaBatchStatus | null>(null);
+  const [smBatchStarting, setSmBatchStarting] = useState(false);
+  const [smBatchMsg, setSmBatchMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const loadSmBatchStatus = useCallback(async () => {
+    if (!canAdvanced) return;
+    try {
+      setSmBatchStatus(await api.getSuaMusicaBatchStatus());
+    } catch {
+      // ignore
+    }
+  }, [canAdvanced]);
+
+  useEffect(() => {
+    if (!canAdvanced || openAdvSection !== 'suamusica') return;
+    loadSmBatchStatus();
+  }, [canAdvanced, openAdvSection, loadSmBatchStatus]);
+
+  useEffect(() => {
+    if (!canAdvanced || openAdvSection !== 'suamusica' || !smBatchFocus) return;
+    const t = window.setTimeout(() => {
+      api
+        .suggestDirs(smBatchPath, 8)
+        .then(setSmBatchSuggest)
+        .catch(() => setSmBatchSuggest([]));
+    }, 200);
+    return () => window.clearTimeout(t);
+  }, [canAdvanced, openAdvSection, smBatchFocus, smBatchPath]);
+
+  useEffect(() => {
+    if (!canAdvanced || smBatchStatus?.status !== 'running') return;
+    const id = window.setInterval(loadSmBatchStatus, 1500);
+    return () => window.clearInterval(id);
+  }, [canAdvanced, smBatchStatus?.status, loadSmBatchStatus]);
+
+  const handleStartSmBatch = async () => {
+    setSmBatchStarting(true);
+    setSmBatchMsg(null);
+    try {
+      const st = await api.startSuaMusicaBatch({
+        path: smBatchPath.trim() || '~/Downloads',
+        recursive: smBatchRecursive,
+        save_folder_cover: smBatchCover,
+        write_id3: smBatchId3,
+        overwrite_existing: smBatchOverwrite,
+      });
+      setSmBatchStatus(st);
+      setSmBatchMsg({ type: 'ok', text: 'Organização iniciada em segundo plano.' });
+    } catch (err) {
+      setSmBatchMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao iniciar organizador.',
+      });
+    } finally {
+      setSmBatchStarting(false);
+    }
+  };
+
+  const handleCancelSmBatch = async () => {
+    try {
+      const st = await api.cancelSuaMusicaBatch();
+      setSmBatchStatus(st);
+    } catch {
+      // ignore
+    }
+  };
 
   const resetDupBgVaultLocked = useCallback(() => {
     setDupBgVaultUnlocked(false);
@@ -3278,6 +3357,202 @@ export function SystemView({
                   </p>
                 )}
               </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Accordion 4: Organizador de Metadados MP3 (Sua Música) */}
+      {canAdvanced && (
+        <div className="glass-card overflow-hidden">
+          <button
+            type="button"
+            onClick={() => toggleAdvSection('suamusica')}
+            className="flex w-full items-center justify-between gap-3 p-4 sm:p-5 text-left transition hover:bg-white/[0.03]"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 border border-amber-500/25">
+                <Disc3 className="h-4 w-4 text-amber-300" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-zinc-100">
+                  Organizador de Metadados MP3 (Sua Música)
+                </h3>
+                <p className="text-[11px] text-zinc-400 truncate">
+                  Busca capa 500×500 Baseline JPEG e grava ID3v2.3 em lote em 2º plano (fora do Cofre)
+                </p>
+              </div>
+            </div>
+            <ChevronDown
+              className={`h-4 w-4 shrink-0 text-zinc-400 transition-transform ${
+                openAdvSection === 'suamusica' ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+          {openAdvSection === 'suamusica' && (
+            <div className="border-t border-white/[0.06] p-4 sm:p-5 space-y-3 text-xs">
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-medium text-zinc-300">
+                  Pasta de músicas para organizar
+                </label>
+                <div className="relative flex flex-wrap gap-2">
+                  <div className="relative flex-1 min-w-[210px]">
+                    <FolderOpen className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-amber-400" />
+                    <input
+                      type="text"
+                      value={smBatchPath}
+                      onFocus={() => setSmBatchFocus(true)}
+                      onBlur={() => window.setTimeout(() => setSmBatchFocus(false), 180)}
+                      onChange={(e) => setSmBatchPath(e.target.value)}
+                      placeholder="~/Downloads"
+                      className="input-dark pl-8 py-1.5 text-xs font-mono"
+                    />
+                    {smBatchFocus && smBatchSuggest.length > 0 && (
+                      <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-44 overflow-y-auto rounded-xl border border-white/[0.12] bg-[#0D1119] shadow-xl">
+                        {smBatchSuggest.map((d) => (
+                          <button
+                            key={d}
+                            type="button"
+                            onMouseDown={(ev) => {
+                              ev.preventDefault();
+                              setSmBatchPath(d);
+                              setSmBatchFocus(false);
+                            }}
+                            className="flex w-full items-center gap-2 px-3 py-1.5 text-left font-mono text-[11px] text-zinc-200 hover:bg-white/[0.08]"
+                          >
+                            <FolderOpen className="h-3 w-3 shrink-0 text-amber-400" />
+                            <span className="truncate">{d}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  {smBatchStatus?.status === 'running' ? (
+                    <button
+                      type="button"
+                      onClick={handleCancelSmBatch}
+                      className="btn-secondary py-1.5 px-3 text-xs text-red-300 border-red-500/35"
+                    >
+                      <Square className="h-3.5 w-3.5" /> Cancelar
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={smBatchStarting || (!smBatchCover && !smBatchId3)}
+                      onClick={handleStartSmBatch}
+                      className="btn-primary py-1.5 px-3 text-xs"
+                    >
+                      {smBatchStarting ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Play className="h-3.5 w-3.5" />
+                      )}
+                      Iniciar em 2º plano
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5 pt-1 text-[10.5px]">
+                  {[
+                    { label: 'Downloads', path: '~/Downloads' },
+                    { label: 'Mídia', path: '~/Downloads/media' },
+                    { label: 'Músicas', path: '~/Downloads/media/musicas' },
+                  ].map((s) => (
+                    <button
+                      key={s.path}
+                      type="button"
+                      onClick={() => setSmBatchPath(s.path)}
+                      className="rounded-full border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-zinc-300 hover:border-amber-400/40"
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-3 text-[11px] text-zinc-300">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={smBatchRecursive}
+                    onChange={(e) => setSmBatchRecursive(e.target.checked)}
+                    className="accent-emerald-500"
+                  />
+                  <span>Incluir subpastas</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={smBatchCover}
+                    onChange={(e) => setSmBatchCover(e.target.checked)}
+                    className="accent-emerald-500"
+                  />
+                  <span>Salvar <code className="font-mono">capa.jpg</code> (500×500)</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={smBatchId3}
+                    onChange={(e) => setSmBatchId3(e.target.checked)}
+                    className="accent-emerald-500"
+                  />
+                  <span>Gravar ID3v2.3 + capa nos MP3</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={smBatchOverwrite}
+                    onChange={(e) => setSmBatchOverwrite(e.target.checked)}
+                    className="accent-amber-500"
+                  />
+                  <span>Sobrescrever capas existentes</span>
+                </label>
+              </div>
+
+              {smBatchStatus && smBatchStatus.status !== 'idle' && (
+                <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-medium text-zinc-100">
+                      {smBatchStatus.status === 'running'
+                        ? `Processando: ${smBatchStatus.current_folder || 'escaneando...'}`
+                        : smBatchStatus.status === 'completed'
+                        ? 'Organização concluída'
+                        : smBatchStatus.status === 'cancelled'
+                        ? 'Cancelado'
+                        : 'Falhou'}
+                    </span>
+                    <span className="font-mono text-zinc-400 tabular-nums">
+                      {smBatchStatus.processed_folders}/{smBatchStatus.total_folders} pastas ·{' '}
+                      {smBatchStatus.updated_folders} atualizadas ·{' '}
+                      {smBatchStatus.updated_tracks} faixas · {smBatchStatus.percent.toFixed(0)}%
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        smBatchStatus.status === 'completed'
+                          ? 'bg-emerald-400'
+                          : smBatchStatus.status === 'failed'
+                          ? 'bg-red-400'
+                          : 'bg-amber-400'
+                      }`}
+                      style={{ width: `${smBatchStatus.percent}%` }}
+                    />
+                  </div>
+                  {smBatchStatus.errors.length > 0 && (
+                    <div className="max-h-24 overflow-y-auto space-y-0.5 text-[10.5px] font-mono text-amber-300/90">
+                      {smBatchStatus.errors.slice(0, 10).map((e, i) => (
+                        <div key={i} className="truncate">• {e}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {smBatchMsg && (
+                <p className={`text-xs ${smBatchMsg.type === 'ok' ? 'text-emerald-400' : 'text-red-400'}`}>
+                  {smBatchMsg.text}
+                </p>
+              )}
             </div>
           )}
         </div>

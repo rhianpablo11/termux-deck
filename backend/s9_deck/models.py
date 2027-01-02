@@ -721,3 +721,12 @@ class SuaMusicaApplyRequest(BaseModel):
     cover_url: str = Field(default="", max_length=1000)
     save_folder_cover: bool = True
     write_id3: bool = True
+    apply_folder: bool = False
+
+
+class SuaMusicaBatchStartRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1500)
+    recursive: bool = True
+    save_folder_cover: bool = True
+    write_id3: bool = True
+    overwrite_existing: bool = False

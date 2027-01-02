@@ -26,6 +26,7 @@ import type {
   ServiceFormPayload,
   ServiceItem,
   StorageAnalysis,
+  SuaMusicaBatchStatus,
   SuaMusicaCandidate,
   SubtitleTrack,
   TelemetryData,
@@ -499,15 +500,91 @@ export const api = {
     cover_url?: string;
     save_folder_cover?: boolean;
     write_id3?: boolean;
+    apply_folder?: boolean;
   }) =>
     request<{
       ok: boolean;
       folder_cover_saved: boolean;
       folder_cover_path: string;
       id3_written: boolean;
+      updated_tracks?: number;
+      total_tracks?: number;
     }>('/api/music/suamusica/apply', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+  getSuaMusicaBatchStatus: () =>
+    request<SuaMusicaBatchStatus>('/api/music/suamusica/batch'),
+  startSuaMusicaBatch: (payload: {
+    path: string;
+    recursive: boolean;
+    save_folder_cover: boolean;
+    write_id3: boolean;
+    overwrite_existing: boolean;
+  }) =>
+    request<SuaMusicaBatchStatus>('/api/music/suamusica/batch', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  cancelSuaMusicaBatch: () =>
+    request<SuaMusicaBatchStatus>('/api/music/suamusica/batch/cancel', {
+      method: 'POST',
+    }),
+  importSuaMusicaZip: (
+    file: File,
+    meta: {
+      title?: string;
+      artist?: string;
+      album?: string;
+      genre?: string;
+      cover_url?: string;
+      destination?: string;
+      vault_mode?: 'none' | 'open' | 'encrypted';
+      vault_subpath?: string;
+      vault_auto_encrypt?: boolean;
+    },
+    onProgress?: (pct: number) => void
+  ) =>
+    new Promise<DownloadJob>((resolve, reject) => {
+      const qs = new URLSearchParams();
+      qs.set('filename', file.name || 'album.zip');
+      if (meta.title) qs.set('title', meta.title);
+      if (meta.artist) qs.set('artist', meta.artist);
+      if (meta.album) qs.set('album', meta.album);
+      if (meta.genre) qs.set('genre', meta.genre);
+      if (meta.cover_url) qs.set('cover_url', meta.cover_url);
+      if (meta.destination) qs.set('destination', meta.destination);
+      qs.set('vault_mode', meta.vault_mode || 'none');
+      if (meta.vault_subpath) qs.set('vault_subpath', meta.vault_subpath);
+      if (meta.vault_auto_encrypt) qs.set('vault_auto_encrypt', 'true');
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `/api/downloader/suamusica-import-zip?${qs.toString()}`, true);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.upload.onprogress = (ev) => {
+        if (onProgress && ev.lengthComputable && ev.total > 0) {
+          onProgress(Math.round((ev.loaded / ev.total) * 100));
+        }
+      };
+      xhr.onload = () => {
+        let parsed: unknown = null;
+        try {
+          parsed = JSON.parse(xhr.responseText);
+        } catch {
+          parsed = null;
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(parsed as DownloadJob);
+        } else {
+          const detail =
+            parsed && typeof parsed === 'object' && 'detail' in parsed
+              ? String((parsed as { detail: unknown }).detail)
+              : `Erro ${xhr.status} ao importar .ZIP.`;
+          reject(new ApiError(xhr.status, detail));
+        }
+      };
+      xhr.onerror = () => reject(new ApiError(0, 'Falha de rede ao enviar .ZIP.'));
+      xhr.send(file);
     }),
   videoPreviewUrl: (path: string, sig?: string) =>
     `/api/files/video-preview?path=${encodeURIComponent(path)}&v=5${

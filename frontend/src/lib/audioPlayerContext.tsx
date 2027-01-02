@@ -34,12 +34,12 @@ const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
 function loadVizMode(): VisualizerMode {
   try {
     const v = localStorage.getItem(VIZ_STORAGE_KEY);
-    if (v === 'bars' || v === 'peaks' || v === 'wave' || v === 'off') return v;
-    if (v === 'radial') return v;
+    if (v === 'wave') return 'smaart';
+    if (v === 'smaart' || v === 'bars' || v === 'peaks' || v === 'radial' || v === 'off') return v;
   } catch {
     // ignore
   }
-  return 'bars';
+  return 'smaart';
 }
 
 interface AudioPlayerContextValue {

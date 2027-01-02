@@ -272,6 +272,104 @@ def downloader_images_batch(
     return download_manager.create_image_batch_job(data, vault_key=vault_key)
 
 
+@router.post("/api/downloader/suamusica-import-zip")
+async def downloader_suamusica_import_zip(
+    request: Request,
+    filename: str = Query(default="album.zip", max_length=255),
+    title: str = Query(default="", max_length=200),
+    artist: str = Query(default="", max_length=200),
+    album: str = Query(default="", max_length=200),
+    genre: str = Query(default="", max_length=100),
+    cover_url: str = Query(default="", max_length=1000),
+    destination: str = Query(default="", max_length=1000),
+    vault_mode: str = Query(default="none", max_length=32),
+    vault_subpath: str = Query(default="", max_length=1000),
+    vault_auto_encrypt: bool = Query(default=False),
+    user: Dict[str, Any] = Depends(require_permission("downloader")),
+) -> Dict[str, Any]:
+    import tempfile
+
+    fname = filename or "album.zip"
+    if not fname.lower().endswith(".zip"):
+        raise HTTPException(status_code=400, detail="Envie um arquivo .zip do álbum.")
+
+    vm = (vault_mode or "none").strip().lower()
+    if vm not in ("none", "open", "encrypted"):
+        raise HTTPException(status_code=400, detail="Modo do Cofre inválido.")
+    if vm != "open" and vault_auto_encrypt:
+        raise HTTPException(
+            status_code=400,
+            detail="A transferência automática para AES-256 só está disponível ao importar no Cofre (Opção A).",
+        )
+
+    vault_key: Optional[bytes] = None
+    resolved_dest: Optional[str] = None
+    if vm in ("open", "encrypted"):
+        if not has_permission(user, "vault"):
+            raise HTTPException(status_code=403, detail="Você não tem permissão para acessar o Cofre.")
+        vault_key = vault.require_unlocked_key(user["username"], _vault_sid(request))
+    else:
+        if destination and destination.strip():
+            try:
+                cand = Path(destination.strip()).expanduser().resolve()
+                vdir = vault.VAULT_DIR.resolve()
+                if cand == vdir or vdir in cand.parents:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Para salvar no Cofre, selecione a opção Cofre.",
+                    )
+            except HTTPException:
+                raise
+            except OSError:
+                pass
+        scope, root = _user_files_access(user)
+        resolved_dest = str(
+            _resolve_path(
+                destination or None,
+                scope=scope,
+                custom_root=root,
+                is_admin=(user.get("role") == "admin"),
+            )
+        )
+
+    max_zip_bytes = 1024 * 1024 * 1024  # 1 GB
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix="s9_sm_", suffix=".zip")
+    tmp_path = Path(tmp_name)
+    total_written = 0
+    try:
+        with os.fdopen(tmp_fd, "wb") as out_fh:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                total_written += len(chunk)
+                if total_written > max_zip_bytes:
+                    raise HTTPException(status_code=413, detail="Arquivo .ZIP excede o limite de 1 GB.")
+                out_fh.write(chunk)
+        if total_written == 0:
+            raise HTTPException(status_code=400, detail="Arquivo .ZIP vazio.")
+        return download_manager.create_suamusica_zip_job(
+            zip_path=tmp_path,
+            original_filename=fname,
+            title=title,
+            artist=artist,
+            album=album,
+            genre=genre,
+            cover_url=cover_url,
+            destination=resolved_dest,
+            vault_mode=vm,
+            vault_subpath=vault_subpath,
+            vault_auto_encrypt=vault_auto_encrypt,
+            vault_key=vault_key,
+        )
+    except Exception:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
+
+
 @router.get("/api/downloader/jobs")
 def downloader_list_jobs(
     request: Request,

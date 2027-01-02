@@ -1,5 +1,5 @@
 export type LoudnessMode = 'off' | 'auto' | 'fixed_soft' | 'fixed_strong';
-export type VisualizerMode = 'bars' | 'peaks' | 'wave' | 'radial' | 'off';
+export type VisualizerMode = 'smaart' | 'bars' | 'peaks' | 'radial' | 'off';
 
 export interface EqPreset {
   id: string;
@@ -140,9 +140,9 @@ export const LOUDNESS_LABELS: Record<LoudnessMode, string> = {
 export const LOUDNESS_ORDER: LoudnessMode[] = ['off', 'auto', 'fixed_soft', 'fixed_strong'];
 
 export const VISUALIZER_MODES: { id: VisualizerMode; label: string }[] = [
+  { id: 'smaart', label: 'Smaart RTA' },
   { id: 'bars', label: 'Barras' },
   { id: 'peaks', label: 'Mesa VU' },
-  { id: 'wave', label: 'Onda' },
   { id: 'radial', label: 'Radial' },
   { id: 'off', label: 'Off' },
 ];

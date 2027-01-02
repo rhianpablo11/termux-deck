@@ -1169,6 +1169,40 @@ def _scraper_probe(url: str) -> Dict[str, Any]:
 def probe_url(url: str, allow_playlist: bool = False) -> Dict[str, Any]:
     clean_url = _check_public_http_url(url)
 
+    from . import suamusica
+
+    if suamusica.is_suamusica_album_url(clean_url):
+        alb = suamusica.fetch_suamusica_album(clean_url)
+        t_count = int(alb.get("track_count") or len(alb.get("tracks") or []))
+        genre_label = alb.get("genre") or "MP3"
+        return {
+            "engine": "suamusica",
+            "url": alb.get("album_url") or clean_url,
+            "title": alb.get("title") or clean_url,
+            "uploader": alb.get("artist") or "Sua Música",
+            "extractor": "Sua Música",
+            "thumbnail": alb.get("cover_url") or None,
+            "duration": None,
+            "resolution": f"{t_count} faixas · {genre_label} · Capa + ID3v2.3",
+            "available_resolutions": [],
+            "is_playlist": True,
+            "playlist_count": t_count,
+            "content_type": "application/zip",
+            "content_length": alb.get("size") or None,
+            "qualities": ["mp3"],
+            "media_items": [],
+            "suamusica_album": {
+                "title": alb.get("title") or "",
+                "artist": alb.get("artist") or "",
+                "genre": alb.get("genre") or "",
+                "cover_url": alb.get("cover_url") or "",
+                "album_url": alb.get("album_url") or clean_url,
+                "zip_name": alb.get("zip_name") or "",
+                "track_count": t_count,
+                "tracks": [t.get("title") or "" for t in (alb.get("tracks") or [])[:50]],
+            },
+        }
+
     cmd = [
         sys.executable,
         "-m",
@@ -1302,9 +1336,8 @@ class DownloadManager:
 
     def list_jobs(self, include_vault: bool = True) -> List[Dict[str, Any]]:
         with self._lock:
-            if include_vault:
-                return [dict(j) for j in self._jobs]
-            return [dict(j) for j in self._jobs if not j.get("in_vault")]
+            items = self._jobs if include_vault else [j for j in self._jobs if not j.get("in_vault")]
+            return [{k: v for k, v in j.items() if not k.startswith("_sm_")} for j in items]
 
     def is_job_in_vault(self, job_id: str) -> bool:
         with self._lock:
@@ -1400,6 +1433,16 @@ class DownloadManager:
 
     def create_job(self, payload: Dict[str, Any], vault_key: Optional[bytes] = None) -> Dict[str, Any]:
         clean_url = _check_public_http_url(payload["url"])
+        from . import suamusica
+
+        if suamusica.is_suamusica_album_url(clean_url):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "O Sua Música exige verificação anti-bot (reCAPTCHA) no navegador para liberar o .ZIP. "
+                    "Clique em 'Analisar' para abrir o álbum oficial e importar o .ZIP aqui com extração + capa 500×500 + ID3v2.3 automáticos."
+                ),
+            )
         raw_source_url = payload.get("source_url")
         source_url = _check_public_http_url(raw_source_url) if raw_source_url else clean_url
         vault_mode = (payload.get("vault_mode") or "none").strip().lower()
@@ -1520,7 +1563,9 @@ class DownloadManager:
                     job["progress"] = 0.0
                     self._save_locked()
 
-                if engine == "images_batch":
+                if engine == "suamusica_zip":
+                    self._run_suamusica_zip(job_id)
+                elif engine == "images_batch":
                     self._run_image_batch(job_id)
                 elif engine == "scraper_all":
                     self._run_scraper_fallback(job_id, "", force_all=True)
@@ -2772,6 +2817,331 @@ class DownloadManager:
         t = threading.Thread(target=self._run_job, args=(job_id,), daemon=True)
         t.start()
         return {k: v for k, v in job.items() if k != "batch_images"}
+
+    def create_suamusica_zip_job(
+        self,
+        *,
+        zip_path: Path,
+        original_filename: str,
+        title: str = "",
+        artist: str = "",
+        album: str = "",
+        genre: str = "",
+        cover_url: str = "",
+        destination: Optional[str] = None,
+        vault_mode: str = "none",
+        vault_subpath: str = "",
+        vault_auto_encrypt: bool = False,
+        vault_key: Optional[bytes] = None,
+    ) -> Dict[str, Any]:
+        from . import suamusica
+
+        vm = (vault_mode or "none").strip().lower()
+        vsub = (vault_subpath or "").strip().strip("/")
+        if vm not in ("none", "open", "encrypted"):
+            raise HTTPException(status_code=400, detail="Modo do Cofre inválido.")
+
+        stem = Path(original_filename or "album.zip").stem
+        clean_album = (album or title or stem).strip()
+        clean_artist = (artist or "").strip()
+        if clean_artist and suamusica.normalizar_texto(clean_artist) not in suamusica.normalizar_texto(clean_album):
+            folder_label = f"{clean_artist} - {clean_album}"
+        else:
+            folder_label = clean_album
+        subfolder = suamusica.sanitize_filename(folder_label, "Album Sua Musica")[:100]
+
+        job_id = uuid.uuid4().hex[:12]
+        in_vault: Optional[str] = None
+        auto_encrypt = vm == "open" and bool(vault_auto_encrypt)
+
+        if vm == "open":
+            from . import vault as vault_mod
+
+            if vault_key is None:
+                raise HTTPException(status_code=423, detail="Cofre trancado.")
+            base_sub = f"{vsub}/{subfolder}".strip("/") if vsub else subfolder
+            disk_dest = vault_mod._resolve_open_path(base_sub)
+            in_vault = "open"
+            vsub = base_sub
+            display_dest = f"Cofre (Isolado)/{base_sub}" if base_sub else "Cofre (Isolado)"
+        elif vm == "encrypted":
+            from . import vault as vault_mod
+
+            if vault_key is None:
+                raise HTTPException(status_code=423, detail="Cofre trancado.")
+            vault_mod._ensure_vault_dirs()
+            disk_dest = (vault_mod.VAULT_DIR / ".tmp" / job_id).resolve()
+            in_vault = "encrypted"
+            display_dest = "Cofre (AES-256)"
+        else:
+            dest_raw = destination or str(HOME_DIR / "Downloads")
+            base_dir = Path(dest_raw).expanduser().resolve()
+            disk_dest = (base_dir / subfolder).resolve()
+            display_dest = str(disk_dest)
+
+        job = {
+            "id": job_id,
+            "url": "",
+            "source_url": "",
+            "auto_scrape_fallback": False,
+            "title": (folder_label or subfolder)[:160],
+            "thumbnail": cover_url.strip() or None,
+            "extractor": "Sua Música (.ZIP)",
+            "engine": "suamusica_zip",
+            "quality": "mp3",
+            "resolution": "Capa 500×500 + ID3v2.3",
+            "filename": subfolder,
+            "destination": display_dest,
+            "in_vault": in_vault,
+            "vault_subpath": vsub if in_vault == "open" else "",
+            "vault_filename": None,
+            "vault_auto_encrypt": auto_encrypt,
+            "auto_encrypted": False,
+            "allow_playlist": True,
+            "subtitles": False,
+            "referer": None,
+            "_sm_zip_path": str(zip_path),
+            "_sm_artist": clean_artist,
+            "_sm_album": clean_album,
+            "_sm_genre": (genre or "").strip(),
+            "_sm_cover_url": (cover_url or "").strip(),
+            "status": "queued",
+            "progress": 0.0,
+            "speed": None,
+            "eta": None,
+            "size": _format_bytes(zip_path.stat().st_size) if zip_path.is_file() else None,
+            "filepath": None,
+            "downloaded_count": 0,
+            "total_items": 1,
+            "error": None,
+            "created_at": int(time.time()),
+            "finished_at": None,
+        }
+
+        with self._lock:
+            self._disk_dests[job_id] = disk_dest
+            if (vm == "encrypted" or auto_encrypt) and vault_key is not None:
+                self._vault_keys[job_id] = vault_key
+            self._jobs.insert(0, job)
+            self._save_locked()
+
+        t = threading.Thread(target=self._run_job, args=(job_id,), daemon=True)
+        t.start()
+        return {k: v for k, v in job.items() if not k.startswith("_sm_")}
+
+    def _run_suamusica_zip(self, job_id: str) -> None:
+        import zipfile
+        from . import suamusica
+
+        with self._lock:
+            job = self._find_locked(job_id)
+            if not job:
+                return
+            zip_raw = str(job.pop("_sm_zip_path", "") or "")
+            artist = str(job.pop("_sm_artist", "") or "")
+            album_title = str(job.pop("_sm_album", "") or "")
+            genre = str(job.pop("_sm_genre", "") or "")
+            cover_url = str(job.pop("_sm_cover_url", "") or "")
+            dest_dir = self._disk_dests.get(job_id) or Path(job["destination"])
+            in_vault = job.get("in_vault")
+            auto_encrypt = bool(job.get("vault_auto_encrypt"))
+            vault_key = self._vault_keys.get(job_id)
+            job["status"] = "processing"
+            job["progress"] = 10.0
+            self._save_locked()
+
+        zip_path = Path(zip_raw) if zip_raw else None
+        extracted_files: List[Path] = []
+        audio_exts = {".mp3", ".m4a", ".flac", ".ogg", ".opus", ".aac", ".wav"}
+
+        try:
+            if not zip_path or not zip_path.is_file():
+                raise RuntimeError("Arquivo .ZIP temporário não encontrado.")
+
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            if in_vault:
+                os.chmod(dest_dir, 0o700)
+            dest_resolved = dest_dir.resolve()
+
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                members = []
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    raw_name = info.filename.replace("\\", "/")
+                    if not raw_name or raw_name.startswith("/") or "__MACOSX" in raw_name.split("/"):
+                        continue
+                    parts = [p for p in raw_name.split("/") if p and p != "."]
+                    if not parts or any(p == ".." for p in parts):
+                        continue
+                    if any(p.startswith(".") for p in parts):
+                        continue
+                    # Reject symlinks inside zip archives
+                    unix_mode = (info.external_attr >> 16) & 0o170000
+                    if unix_mode == 0o120000:
+                        continue
+                    members.append((info, parts))
+
+                if not members:
+                    raise RuntimeError("O arquivo .ZIP não contém faixas válidas.")
+
+                # Flatten single top-level directory inside the zip
+                first_parts = {p[0] for _, p in members if len(p) > 1}
+                all_nested = all(len(p) > 1 for _, p in members)
+                strip_root = all_nested and len(first_parts) == 1
+
+                max_total_bytes = 2 * 1024 * 1024 * 1024
+                written_bytes = 0
+                total = len(members)
+                for idx, (info, parts) in enumerate(members, start=1):
+                    if job_id in self._canceled:
+                        raise RuntimeError("Cancelado pelo usuário")
+                    rel_parts = parts[1:] if strip_root else parts
+                    target_path = (dest_resolved / Path(*rel_parts)).resolve()
+                    if dest_resolved not in target_path.parents and target_path != dest_resolved:
+                        continue
+                    target_path.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(info, "r") as src_fh, target_path.open("wb") as dst_fh:
+                        while True:
+                            chunk = src_fh.read(64 * 1024)
+                            if not chunk:
+                                break
+                            written_bytes += len(chunk)
+                            if written_bytes > max_total_bytes:
+                                raise RuntimeError("Conteúdo extraído excedeu o limite de 2 GB.")
+                            dst_fh.write(chunk)
+                    if in_vault:
+                        try:
+                            os.chmod(target_path, 0o600)
+                        except OSError:
+                            pass
+                    extracted_files.append(target_path)
+                    with self._lock:
+                        j = self._find_locked(job_id)
+                        if j:
+                            j["progress"] = round(10.0 + (idx / total) * 55.0, 1)
+
+            audio_files = [p for p in extracted_files if p.suffix.lower() in audio_exts]
+            if not audio_files:
+                raise RuntimeError("Nenhum arquivo de áudio encontrado dentro do .ZIP.")
+
+            # If cover_url wasn't provided, try a best-effort Sua Música search (outside Vault only)
+            if not cover_url and in_vault is None:
+                try:
+                    q = suamusica.clean_folder_query(album_title or dest_dir.name)
+                    if len(q) >= 2:
+                        cands = suamusica.search_suamusica(q, limit=3)
+                        if cands and float(cands[0].get("score") or 0) >= 0.45:
+                            best = cands[0]
+                            cover_url = best.get("cover_url") or ""
+                            if not artist:
+                                artist = best.get("artist") or ""
+                            if not genre:
+                                genre = best.get("genre") or ""
+                except Exception as exc:
+                    logger.debug("suamusica_zip auto cover lookup skipped: %s", exc)
+
+            # Group audio files by parent directory and apply cover + ID3v2.3
+            audio_dirs = sorted({p.parent for p in audio_files}, key=lambda p: str(p))
+            updated_tracks = 0
+            cover_saved = False
+            for idx, adir in enumerate(audio_dirs, start=1):
+                try:
+                    res = suamusica.apply_suamusica_to_folder(
+                        adir,
+                        artist=artist,
+                        album=album_title,
+                        genre=genre,
+                        cover_url=cover_url,
+                        save_folder_cover=True,
+                        write_id3=True,
+                    )
+                    updated_tracks += int(res.get("updated_tracks") or 0)
+                    cover_saved = cover_saved or bool(res.get("folder_cover_saved"))
+                except Exception as exc:
+                    logger.debug("suamusica_zip tag skipped for %s: %s", adir, exc)
+                with self._lock:
+                    j = self._find_locked(job_id)
+                    if j:
+                        j["progress"] = round(65.0 + (idx / max(1, len(audio_dirs))) * 25.0, 1)
+
+            int_status, int_err = _check_downloaded_files_integrity(audio_files)
+
+            if in_vault == "encrypted" and vault_key is not None:
+                enc_names = self._encrypt_dir_into_vault(job_id, dest_dir, vault_key)
+                with self._lock:
+                    j = self._find_locked(job_id)
+                    if j:
+                        j["status"] = "done"
+                        j["progress"] = 100.0
+                        j["filepath"] = None
+                        j["downloaded_count"] = len(audio_files)
+                        j["total_items"] = len(audio_files)
+                        j["integrity"] = int_status
+                        j["integrity_error"] = int_err
+                        j["title"] = f"{album_title} ({len(enc_names)} arquivos · AES-256)"
+                        j["finished_at"] = int(time.time())
+                        self._save_locked()
+                return
+
+            if in_vault == "open" and auto_encrypt and vault_key is not None:
+                enc_names = self._encrypt_dir_into_vault(job_id, dest_dir, vault_key)
+                shutil.rmtree(dest_dir, ignore_errors=True)
+                with self._lock:
+                    j = self._find_locked(job_id)
+                    if j:
+                        j["status"] = "done"
+                        j["progress"] = 100.0
+                        j["filepath"] = None
+                        j["in_vault"] = "encrypted"
+                        j["auto_encrypted"] = True
+                        j["destination"] = "Cofre (AES-256)"
+                        j["downloaded_count"] = len(audio_files)
+                        j["total_items"] = len(audio_files)
+                        j["integrity"] = int_status
+                        j["integrity_error"] = int_err
+                        j["title"] = f"{album_title} ({len(enc_names)} arquivos · AES-256)"
+                        j["finished_at"] = int(time.time())
+                        self._save_locked()
+                return
+
+            with self._lock:
+                j = self._find_locked(job_id)
+                if j:
+                    j["status"] = "done"
+                    j["progress"] = 100.0
+                    j["downloaded_count"] = len(audio_files)
+                    j["total_items"] = len(audio_files)
+                    j["integrity"] = int_status
+                    j["integrity_error"] = int_err
+                    j["integrity_checked_at"] = int(time.time())
+                    j["resolution"] = (
+                        f"{len(audio_files)} faixas · "
+                        f"{'capa.jpg + ' if cover_saved else ''}"
+                        f"ID3v2.3 ({updated_tracks}/{len(audio_files)})"
+                    )
+                    if in_vault == "open":
+                        j["filepath"] = None
+                        j["vault_filename"] = audio_files[0].name
+                    else:
+                        j["filepath"] = str(dest_dir)
+                        j["filename"] = dest_dir.name
+                    j["finished_at"] = int(time.time())
+                    self._save_locked()
+        except Exception as exc:
+            with self._lock:
+                j = self._find_locked(job_id)
+                if j:
+                    j["status"] = "canceled" if job_id in self._canceled else "error"
+                    j["error"] = str(exc)[:300]
+                    j["finished_at"] = int(time.time())
+                    self._save_locked()
+        finally:
+            if zip_path and zip_path.exists():
+                try:
+                    zip_path.unlink()
+                except OSError:
+                    pass
 
     def _run_image_batch(self, job_id: str) -> None:
         with self._lock:

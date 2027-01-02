@@ -92,13 +92,14 @@ function readThemeColors(): VizThemeColors {
 function loadVizMode(): VisualizerMode {
   try {
     const v = localStorage.getItem(VIZ_STORAGE_KEY);
-    if (v === 'bars' || v === 'peaks' || v === 'wave' || v === 'radial' || v === 'off') {
+    if (v === 'wave') return 'smaart';
+    if (v === 'smaart' || v === 'bars' || v === 'peaks' || v === 'radial' || v === 'off') {
       return v;
     }
   } catch {
     // ignore
   }
-  return 'bars';
+  return 'smaart';
 }
 
 function fmtTime(sec: number): string {
@@ -813,6 +814,10 @@ export function DeckAudioPlayer({
             mode={vizMode}
             compact={compact}
             themeColors={themeColors}
+            engine={engineRef.current}
+            eqState={eqState}
+            dspState={dspState}
+            volume={muted ? 0 : volume}
           />
         </div>
 
@@ -1187,13 +1192,14 @@ export function DeckAudioPlayer({
         )}
 
         {panel === 'dsp' && (
-          <div className="rounded-xl border border-white/[0.08] bg-black/35 p-3">
+          <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3">
             <DspProcessorPanel
               engine={engineRef.current}
               eqState={eqState}
               dspState={dspState}
               volume={muted ? 0 : volume}
               playing={playing}
+              isLight={themeColors.isLight}
               onChange={(next) => {
                 ensureEngine();
                 setDspState(next);
@@ -1203,10 +1209,11 @@ export function DeckAudioPlayer({
         )}
 
         {panel === 'suamusica' && filePath && (
-          <div className="rounded-xl border border-white/[0.08] bg-black/35 p-3">
+          <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3">
             <SuaMusicaPanel
               key={filePath}
               filePath={filePath}
+              isLight={themeColors.isLight}
               initialQuery={[meta?.artist, meta?.album].filter(Boolean).join(' ') || title}
               onApplied={() => {
                 setCoverNonce((n) => n + 1);

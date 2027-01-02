@@ -1,9 +1,10 @@
-import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
   Copy,
+  Disc3,
   Download,
   ExternalLink,
   FolderOpen,
@@ -20,6 +21,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Upload,
   Video,
   XCircle,
 } from 'lucide-react';
@@ -119,6 +121,8 @@ export function DownloaderView({
   const [failedPreviewUrls, setFailedPreviewUrls] = useState<Set<string>>(new Set());
   const [probe, setProbe] = useState<DownloadProbeResult | null>(null);
   const [selectedScrapedUrl, setSelectedScrapedUrl] = useState<string | null>(null);
+  const [smZipUploading, setSmZipUploading] = useState<number | null>(null);
+  const smZipInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleError = useCallback(
     (err: unknown) => {
@@ -200,6 +204,8 @@ export function DownloaderView({
       }
       if (result.engine === 'direct') {
         setQuality('direct');
+      } else if (result.engine === 'suamusica') {
+        setQuality('mp3');
       } else if (quality === 'direct') {
         setQuality('best');
       }
@@ -293,6 +299,46 @@ export function DownloaderView({
       handleError(err);
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleImportSuaMusicaZip = async (file: File | undefined) => {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.zip')) {
+      onNotify('err', 'Selecione um arquivo .ZIP do álbum.');
+      return;
+    }
+    if (vaultMode !== 'none' && !status?.vault_unlocked) {
+      onNotify('err', 'Destranque o Cofre antes de importar para ele.');
+      return;
+    }
+    setSmZipUploading(0);
+    try {
+      const sm = probe?.suamusica_album;
+      await api.importSuaMusicaZip(
+        file,
+        {
+          title: sm?.title || probe?.title || '',
+          artist: sm?.artist || probe?.uploader || '',
+          album: sm?.title || probe?.title || '',
+          genre: sm?.genre || '',
+          cover_url: sm?.cover_url || probe?.thumbnail || '',
+          destination: vaultMode === 'none' ? destination || undefined : undefined,
+          vault_mode: vaultMode,
+          vault_subpath: vaultMode === 'open' ? vaultSubpath : '',
+          vault_auto_encrypt: vaultMode === 'open' ? vaultAutoEncrypt : false,
+        },
+        (pct) => setSmZipUploading(pct)
+      );
+      onNotify('ok', 'Álbum .ZIP enviado! Extraindo faixas e aplicando capa + ID3v2.3 em 2º plano.');
+      setProbe(null);
+      setUrl('');
+      await refreshJobs();
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setSmZipUploading(null);
+      if (smZipInputRef.current) smZipInputRef.current.value = '';
     }
   };
 
@@ -546,6 +592,27 @@ export function DownloaderView({
             <ImageIcon className="h-3.5 w-3.5" />
             Imagens do site (Lote)
           </button>
+          <button
+            type="button"
+            onClick={() => smZipInputRef.current?.click()}
+            disabled={smZipUploading !== null || (vaultMode !== 'none' && !status?.vault_unlocked)}
+            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium text-zinc-400 border border-transparent hover:text-zinc-100 transition disabled:opacity-40"
+            title="Importar um .ZIP baixado do Sua Música e aplicar capa 500×500 + ID3v2.3 automaticamente"
+          >
+            {smZipUploading !== null ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+            ) : (
+              <Disc3 className="h-3.5 w-3.5 text-amber-400" />
+            )}
+            {smZipUploading !== null ? `Enviando ${smZipUploading}%` : 'Importar CD .ZIP'}
+          </button>
+          <input
+            ref={smZipInputRef}
+            type="file"
+            accept=".zip,application/zip"
+            className="hidden"
+            onChange={(e) => handleImportSuaMusicaZip(e.target.files?.[0])}
+          />
         </div>
 
         {downloaderMode === 'media' ? (
@@ -555,7 +622,7 @@ export function DownloaderView({
               <input
                 type="url"
                 className="input-dark pl-10 text-sm"
-                placeholder="Cole o link do YouTube, Instagram, TikTok, X ou site com vídeo..."
+                placeholder="Cole o link do YouTube, Instagram, TikTok, Sua Música ou site com vídeo..."
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
               />
@@ -841,6 +908,61 @@ export function DownloaderView({
                 )}
               </div>
             </div>
+
+            {probe.engine === 'suamusica' && probe.suamusica_album && (
+              <div className="space-y-3 pt-2.5 border-t border-white/[0.08]">
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.08] p-3 text-xs text-amber-100 space-y-1.5">
+                  <div className="flex items-center gap-1.5 font-semibold text-amber-300">
+                    <Disc3 className="h-3.5 w-3.5" />
+                    Álbum do Sua Música pronto para importar
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-amber-100/85">
+                    O Sua Música protege o download do <code className="font-mono">.ZIP</code> com verificação anti-bot (reCAPTCHA) no navegador. Faça em 2 cliques:
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <a
+                      href={probe.suamusica_album.album_url || probe.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn-secondary py-1.5 px-3 text-xs border-amber-400/40 text-amber-200 hover:bg-amber-500/15"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      1. Abrir no Sua Música (baixar .ZIP)
+                    </a>
+                    <button
+                      type="button"
+                      disabled={smZipUploading !== null || (vaultMode !== 'none' && !status?.vault_unlocked)}
+                      onClick={() => smZipInputRef.current?.click()}
+                      className="btn-primary py-1.5 px-3 text-xs"
+                    >
+                      {smZipUploading !== null ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="h-3.5 w-3.5" />
+                      )}
+                      {smZipUploading !== null
+                        ? `Enviando ${smZipUploading}%...`
+                        : '2. Importar .ZIP (+ Capa e ID3v2.3)'}
+                    </button>
+                  </div>
+                </div>
+                {probe.suamusica_album.tracks.length > 0 && (
+                  <div className="max-h-36 overflow-y-auto rounded-xl border border-white/[0.06] bg-black/25 p-2.5">
+                    <div className="text-[10px] font-mono uppercase text-zinc-400 mb-1.5">
+                      Faixas ({probe.suamusica_album.track_count})
+                    </div>
+                    <ol className="space-y-0.5 text-[11px] text-zinc-300 font-mono">
+                      {probe.suamusica_album.tracks.map((t, i) => (
+                        <li key={`${i}-${t}`} className="truncate">
+                          <span className="text-zinc-500 mr-1.5">{String(i + 1).padStart(2, '0')}.</span>
+                          {t}
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+              </div>
+            )}
 
             {probe.engine === 'scraper' && probe.media_items.length > 0 && (
               <div className="space-y-1.5 pt-2 border-t border-white/[0.07]">

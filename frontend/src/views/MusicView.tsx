@@ -19,11 +19,13 @@ import {
   Search,
   Shuffle,
   Sliders,
+  Sparkles,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { CONCERT_HALL_OPTIONS, SUBAO_OPTIONS } from '../lib/audioDsp';
 import { useAudioPlayer } from '../lib/audioPlayerContext';
 import {
   BUILTIN_EQ_PRESETS,
@@ -100,6 +102,8 @@ export function MusicView({
   const player = useAudioPlayer();
   const [rootPath, setRootPath] = useState('');
   const [customPath, setCustomPath] = useState('');
+  const [dirSuggestions, setDirSuggestions] = useState<string[]>([]);
+  const [showDirSuggest, setShowDirSuggest] = useState(false);
   const [albums, setAlbums] = useState<MusicAlbum[]>([]);
   const [tracks, setTracks] = useState<MusicTrack[]>([]);
   const [loading, setLoading] = useState(true);
@@ -146,6 +150,17 @@ export function MusicView({
   useEffect(() => {
     loadLibrary();
   }, [loadLibrary]);
+
+  useEffect(() => {
+    if (!showDirSuggest) return;
+    const t = window.setTimeout(() => {
+      api
+        .suggestDirs(customPath, 10)
+        .then(setDirSuggestions)
+        .catch(() => setDirSuggestions([]));
+    }, 180);
+    return () => window.clearTimeout(t);
+  }, [customPath, showDirSuggest]);
 
   const filteredTracks = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -271,7 +286,7 @@ export function MusicView({
             </div>
 
             {/* Visualizer bar */}
-            <div className="rounded-2xl border border-white/[0.08] bg-black/35 px-3 pt-2 pb-1.5 space-y-1.5">
+            <div className="space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap gap-1">
                   {VISUALIZER_MODES.map((m) => (
@@ -281,7 +296,9 @@ export function MusicView({
                       onClick={() => player.setVizMode(m.id)}
                       className={`rounded-md px-2 py-0.5 text-[10px] font-medium transition ${
                         player.vizMode === m.id
-                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                          ? themeColors.isLight
+                            ? 'bg-emerald-500/15 text-emerald-700 border border-emerald-600/35'
+                            : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                           : 'text-zinc-500 hover:text-zinc-200 border border-transparent'
                       }`}
                     >
@@ -305,6 +322,10 @@ export function MusicView({
                 playing={player.playing}
                 mode={player.vizMode}
                 themeColors={themeColors}
+                engine={player.engine}
+                eqState={player.eqState}
+                dspState={player.dspState}
+                volume={player.muted ? 0 : player.volume}
               />
             </div>
 
@@ -440,33 +461,105 @@ export function MusicView({
               </div>
             </div>
 
-            {/* Loudness bar (Auto vs Fixo para celular) */}
-            <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
-              <span className="text-zinc-400 font-medium mr-1">Loudness:</span>
-              {LOUDNESS_ORDER.map((lm) => (
-                <button
-                  key={lm}
-                  type="button"
-                  onClick={() => player.setLoudness(lm)}
-                  className={`rounded-full border px-2.5 py-0.5 font-medium transition ${
-                    player.eqState.loudness === lm
-                      ? 'border-amber-500/50 bg-amber-500/20 text-amber-200'
-                      : 'border-white/[0.08] bg-white/[0.04] text-zinc-400 hover:text-zinc-100'
-                  }`}
-                >
-                  {LOUDNESS_LABELS[lm]}
-                </button>
-              ))}
-              {player.eqState.loudness === 'auto' && player.volume >= 0.96 && (
-                <span className="text-[10px] text-amber-200/80 ml-1">
-                  Abaixe o volume do player (ou use Fixo no celular)
+            {/* Loudness + Sala de Concertos + Subão Trio Goiano quick bar */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                <span className="text-zinc-400 font-medium mr-1">Loudness:</span>
+                {LOUDNESS_ORDER.map((lm) => (
+                  <button
+                    key={lm}
+                    type="button"
+                    onClick={() => player.setLoudness(lm)}
+                    className={`rounded-full border px-2.5 py-0.5 font-medium transition ${
+                      player.eqState.loudness === lm
+                        ? themeColors.isLight
+                          ? 'border-amber-600/45 bg-amber-500/20 text-amber-900'
+                          : 'border-amber-500/50 bg-amber-500/20 text-amber-200'
+                        : 'border-white/[0.08] bg-white/[0.04] text-zinc-400 hover:text-zinc-100'
+                    }`}
+                  >
+                    {LOUDNESS_LABELS[lm]}
+                  </button>
+                ))}
+                {player.eqState.loudness === 'auto' && player.volume >= 0.96 && (
+                  <span className={`text-[10px] ml-1 ${themeColors.isLight ? 'text-amber-700' : 'text-amber-200/80'}`}>
+                    Abaixe o volume do player (ou use Fixo no celular)
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                <span className="inline-flex items-center gap-1 text-zinc-400 font-medium mr-0.5">
+                  <Sparkles className="h-3 w-3 text-sky-400" />
+                  Ambiente:
                 </span>
-              )}
+                {CONCERT_HALL_OPTIONS.map((opt) => {
+                  const active =
+                    player.dspState.enabled && player.dspState.concertHall === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      title={opt.desc}
+                      onClick={() =>
+                        player.setDspState({
+                          ...player.dspState,
+                          enabled: true,
+                          concertHall: opt.id,
+                        })
+                      }
+                      className={`rounded-full border px-2 py-0.5 font-medium transition ${
+                        active || (!player.dspState.enabled && opt.id === 'off')
+                          ? themeColors.isLight
+                            ? 'border-sky-600/45 bg-sky-500/15 text-sky-800'
+                            : 'border-sky-500/45 bg-sky-500/20 text-sky-200'
+                          : 'border-white/[0.08] bg-white/[0.04] text-zinc-400 hover:text-zinc-100'
+                      }`}
+                    >
+                      {opt.label === 'Sala de Concertos' ? 'Concertos' : opt.label}
+                    </button>
+                  );
+                })}
+                <span className="text-zinc-400 font-medium ml-1.5">Subão:</span>
+                {SUBAO_OPTIONS.filter((o) => o.id !== 'off').map((opt) => {
+                  const active =
+                    player.dspState.enabled && player.dspState.subaoMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      title={opt.desc}
+                      onClick={() =>
+                        player.setDspState({
+                          ...player.dspState,
+                          enabled: true,
+                          subaoMode: active ? 'off' : opt.id,
+                        })
+                      }
+                      className={`rounded-full border px-2 py-0.5 font-medium transition ${
+                        active
+                          ? themeColors.isLight
+                            ? 'border-amber-600/45 bg-amber-500/20 text-amber-900'
+                            : 'border-amber-400/50 bg-amber-500/20 text-amber-200'
+                          : 'border-white/[0.08] bg-white/[0.04] text-zinc-400 hover:text-zinc-100'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
           {/* Right: Tabbed Studio Drawer (Queue | EQ 10B | DSP STX/DBX | Sua Música) */}
-          <div className="lg:col-span-6 rounded-2xl border border-white/[0.08] bg-black/30 p-3.5 space-y-3 min-h-[290px]">
+          <div
+            className={`lg:col-span-6 rounded-2xl border p-3.5 space-y-3 min-h-[290px] ${
+              themeColors.isLight
+                ? 'border-slate-900/10 bg-slate-900/[0.03]'
+                : 'border-white/[0.08] bg-black/30'
+            }`}
+          >
             <div className="flex flex-wrap gap-1 border-b border-white/[0.07] pb-2">
               {(
                 [
@@ -671,6 +764,7 @@ export function MusicView({
                 dspState={player.dspState}
                 volume={player.muted ? 0 : player.volume}
                 playing={player.playing}
+                isLight={themeColors.isLight}
                 onChange={player.setDspState}
               />
             )}
@@ -680,6 +774,7 @@ export function MusicView({
                 <SuaMusicaPanel
                   key={player.currentTrack.filePath}
                   filePath={player.currentTrack.filePath}
+                  isLight={themeColors.isLight}
                   initialQuery={
                     [player.meta?.artist, player.meta?.album || player.currentTrack.subtitle]
                       .filter(Boolean)
@@ -748,64 +843,124 @@ export function MusicView({
           </div>
         </div>
 
-        {/* Folder picker + search + view toggle */}
-        <div className="flex flex-wrap items-center gap-2">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              loadLibrary(customPath);
-            }}
-            className="flex flex-1 min-w-[210px] items-center gap-1.5"
-          >
-            <div className="relative flex-1 min-w-0">
-              <FolderOpen className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-amber-400" />
+        {/* Folder picker + autocomplete + quick pills */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setShowDirSuggest(false);
+                loadLibrary(customPath);
+              }}
+              className="relative flex flex-1 min-w-[210px] items-center gap-1.5"
+            >
+              <div className="relative flex-1 min-w-0">
+                <FolderOpen className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-amber-400" />
+                <input
+                  type="text"
+                  value={customPath}
+                  onFocus={() => setShowDirSuggest(true)}
+                  onBlur={() => window.setTimeout(() => setShowDirSuggest(false), 180)}
+                  onChange={(e) => {
+                    setCustomPath(e.target.value);
+                    setShowDirSuggest(true);
+                  }}
+                  placeholder="Pasta de músicas (ex.: ~/Downloads)..."
+                  className="input-dark pl-8 py-1.5 text-xs font-mono"
+                />
+                {showDirSuggest && dirSuggestions.length > 0 && (
+                  <div
+                    className={`absolute left-0 right-0 top-full z-30 mt-1 max-h-52 overflow-y-auto rounded-xl border shadow-xl ${
+                      themeColors.isLight
+                        ? 'border-slate-300 bg-white text-slate-800'
+                        : 'border-white/[0.12] bg-[#0D1119] text-zinc-200'
+                    }`}
+                  >
+                    {dirSuggestions.map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onMouseDown={(ev) => {
+                          ev.preventDefault();
+                          setCustomPath(d);
+                          setShowDirSuggest(false);
+                          loadLibrary(d);
+                        }}
+                        className={`flex w-full items-center gap-2 px-3 py-1.5 text-left font-mono text-[11px] transition ${
+                          themeColors.isLight ? 'hover:bg-slate-100' : 'hover:bg-white/[0.08]'
+                        }`}
+                      >
+                        <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                        <span className="truncate">{d}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <button type="submit" className="btn-secondary py-1.5 px-2.5 text-xs shrink-0">
+                Abrir
+              </button>
+            </form>
+
+            <div className="relative flex-1 min-w-[160px]">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-zinc-500" />
               <input
                 type="text"
-                value={customPath}
-                onChange={(e) => setCustomPath(e.target.value)}
-                placeholder="Pasta de músicas..."
-                className="input-dark pl-8 py-1.5 text-xs font-mono"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filtrar álbuns ou faixas..."
+                className="input-dark pl-8 py-1.5 text-xs"
               />
             </div>
-            <button type="submit" className="btn-secondary py-1.5 px-2.5 text-xs shrink-0">
-              Abrir
-            </button>
-          </form>
 
-          <div className="relative flex-1 min-w-[160px]">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-zinc-500" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filtrar álbuns ou faixas..."
-              className="input-dark pl-8 py-1.5 text-xs"
-            />
+            <div className="inline-flex rounded-xl border border-white/[0.08] bg-white/[0.03] p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setLibTab('albums')}
+                className={`rounded-lg px-2.5 py-1 transition ${
+                  libTab === 'albums'
+                    ? 'bg-emerald-500/20 text-emerald-300 font-medium'
+                    : 'text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                Álbuns
+              </button>
+              <button
+                type="button"
+                onClick={() => setLibTab('tracks')}
+                className={`rounded-lg px-2.5 py-1 transition ${
+                  libTab === 'tracks'
+                    ? 'bg-emerald-500/20 text-emerald-300 font-medium'
+                    : 'text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                Faixas
+              </button>
+            </div>
           </div>
 
-          <div className="inline-flex rounded-xl border border-white/[0.08] bg-white/[0.03] p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setLibTab('albums')}
-              className={`rounded-lg px-2.5 py-1 transition ${
-                libTab === 'albums'
-                  ? 'bg-emerald-500/20 text-emerald-300 font-medium'
-                  : 'text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              Álbuns
-            </button>
-            <button
-              type="button"
-              onClick={() => setLibTab('tracks')}
-              className={`rounded-lg px-2.5 py-1 transition ${
-                libTab === 'tracks'
-                  ? 'bg-emerald-500/20 text-emerald-300 font-medium'
-                  : 'text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              Faixas
-            </button>
+          {/* Quick folder shortcuts */}
+          <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+            <span className="text-zinc-400 mr-0.5">Atalhos:</span>
+            {[
+              { label: 'Downloads', path: '~/Downloads' },
+              { label: 'Mídia', path: '~/Downloads/media' },
+              { label: 'Músicas', path: '~/Downloads/media/musicas' },
+              { label: 'Home', path: '~' },
+            ].map((sc) => (
+              <button
+                key={sc.path}
+                type="button"
+                onClick={() => {
+                  setCustomPath(sc.path);
+                  loadLibrary(sc.path);
+                }}
+                className="inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-0.5 font-medium text-zinc-300 hover:border-emerald-500/40 hover:text-emerald-300 transition"
+              >
+                <FolderOpen className="h-3 w-3 text-amber-400" />
+                {sc.label}
+              </button>
+            ))}
           </div>
         </div>
 
