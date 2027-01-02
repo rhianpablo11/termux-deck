@@ -24,7 +24,7 @@ export function MiniAudioPlayer({ onOpenMusic }: { onOpenMusic: () => void }) {
   const showCover = coverUrl && failedCover !== coverUrl;
 
   return (
-    <div className="fixed bottom-3 inset-x-3 sm:left-auto sm:right-5 sm:bottom-5 sm:w-[390px] z-40">
+    <div className="fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom,0px))] inset-x-3 sm:left-auto sm:right-5 sm:bottom-5 sm:w-[390px] z-40">
       <div className="glass-card relative overflow-hidden rounded-2xl border border-white/[0.14] shadow-2xl">
         {/* Live progress bar on top edge */}
         <div className="h-[2.5px] w-full bg-white/[0.08]">
@@ -38,17 +38,17 @@ export function MiniAudioPlayer({ onOpenMusic }: { onOpenMusic: () => void }) {
           <button
             type="button"
             onClick={onOpenMusic}
-            className="flex flex-1 min-w-0 items-center gap-2.5 text-left"
+            className="flex flex-1 min-w-0 items-center gap-2.5 text-left select-none active:opacity-80"
           >
             {showCover ? (
               <img
                 src={coverUrl}
                 alt={title}
                 onError={() => setFailedCover(coverUrl)}
-                className="h-10 w-10 shrink-0 rounded-xl object-cover border border-white/15 bg-[#0A0C12]"
+                className="h-11 w-11 shrink-0 rounded-xl object-cover border border-white/15 bg-[#0A0C12]"
               />
             ) : (
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/15 text-emerald-300">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/15 text-emerald-300">
                 <Music className="h-4 w-4" />
               </div>
             )}
@@ -62,27 +62,27 @@ export function MiniAudioPlayer({ onOpenMusic }: { onOpenMusic: () => void }) {
             <button
               type="button"
               onClick={togglePlay}
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-500 hover:bg-emerald-400 active:scale-95 transition"
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-500 hover:bg-emerald-400 active:scale-95 transition select-none"
               style={{ color: 'rgb(var(--accent-on-primary))' }}
               aria-label={playing ? 'Pausar' : 'Reproduzir'}
             >
-              {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 ml-0.5" />}
+              {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 ml-0.5" />}
             </button>
             <button
               type="button"
               onClick={next}
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-300 hover:bg-white/[0.08]"
+              className="flex h-9 w-9 items-center justify-center rounded-xl text-zinc-300 hover:bg-white/[0.08] active:scale-95 transition select-none"
               aria-label="Próxima faixa"
             >
-              <ChevronRight className="h-4 w-4" />
+              <ChevronRight className="h-4.5 w-4.5" />
             </button>
             <button
               type="button"
               onClick={stopAndClose}
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+              className="flex h-9 w-9 items-center justify-center rounded-xl text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100 active:scale-95 transition select-none"
               aria-label="Fechar player"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-4 w-4" />
             </button>
           </div>
         </div>

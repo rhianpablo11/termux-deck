@@ -63,6 +63,7 @@ export interface DspState {
   limiterRatio: number;
   limiterRelease: number;
   multiWayEnabled: boolean;
+  waysSchemaVersion?: number;
   ways: WayChannel[];
 }
 
@@ -91,56 +92,36 @@ export const PARAMETRIC_ROLE_LABELS = ['Sub', 'Grave', 'Médio-G', 'Médio', 'Pr
 export const DEFAULT_WAYS: WayChannel[] = [
   {
     id: 'sub',
-    label: 'Via 1: Sub-Grave (Subão)',
-    shortLabel: 'Sub',
+    label: 'Via 1: Grave 18"',
+    shortLabel: 'Grave 18"',
     color: '#f43f5e',
     enabled: true,
     solo: false,
     hpfEnabled: true,
-    hpfFreq: 32,
+    hpfFreq: 45,
     hpfSlope: 24,
     lpfEnabled: true,
-    lpfFreq: 85,
+    lpfFreq: 160,
     lpfSlope: 24,
     gainDb: 0,
     limiterEnabled: true,
     limiterThreshold: -3.0,
     limiterRatio: 16,
-    limiterAttack: 0.015,
-    limiterRelease: 0.22,
+    limiterAttack: 0.014,
+    limiterRelease: 0.2,
   },
   {
     id: 'woofer',
-    label: 'Via 2: Grave / Woofer',
-    shortLabel: 'Grave',
+    label: 'Via 2: Médio 10"',
+    shortLabel: 'Médio 10"',
     color: '#fb923c',
     enabled: true,
     solo: false,
     hpfEnabled: true,
-    hpfFreq: 85,
+    hpfFreq: 160,
     hpfSlope: 24,
     lpfEnabled: true,
-    lpfFreq: 220,
-    lpfSlope: 24,
-    gainDb: 0,
-    limiterEnabled: true,
-    limiterThreshold: -2.5,
-    limiterRatio: 14,
-    limiterAttack: 0.01,
-    limiterRelease: 0.16,
-  },
-  {
-    id: 'mid',
-    label: 'Via 3: Médio-Grave (Tuc-Tuc)',
-    shortLabel: 'Médio',
-    color: '#facc15',
-    enabled: true,
-    solo: false,
-    hpfEnabled: true,
-    hpfFreq: 220,
-    hpfSlope: 24,
-    lpfEnabled: true,
-    lpfFreq: 1200,
+    lpfFreq: 650,
     lpfSlope: 24,
     gainDb: 0,
     limiterEnabled: true,
@@ -150,24 +131,44 @@ export const DEFAULT_WAYS: WayChannel[] = [
     limiterRelease: 0.12,
   },
   {
+    id: 'mid',
+    label: 'Via 3: Driver 2" (Fenólico)',
+    shortLabel: 'Driver 2"',
+    color: '#facc15',
+    enabled: true,
+    solo: false,
+    hpfEnabled: true,
+    hpfFreq: 650,
+    hpfSlope: 24,
+    lpfEnabled: true,
+    lpfFreq: 2200,
+    lpfSlope: 24,
+    gainDb: 0,
+    limiterEnabled: true,
+    limiterThreshold: -3.5,
+    limiterRatio: 16,
+    limiterAttack: 0.003,
+    limiterRelease: 0.1,
+  },
+  {
     id: 'driver',
-    label: 'Via 4: Driver / Corneta',
-    shortLabel: 'Driver',
+    label: 'Via 4: Driver Titanium',
+    shortLabel: 'Driver Ti',
     color: '#38bdf8',
     enabled: true,
     solo: false,
     hpfEnabled: true,
-    hpfFreq: 1200,
+    hpfFreq: 2200,
     hpfSlope: 24,
     lpfEnabled: true,
-    lpfFreq: 6500,
+    lpfFreq: 7500,
     lpfSlope: 24,
     gainDb: 0,
     limiterEnabled: true,
-    limiterThreshold: -4.0,
-    limiterRatio: 16,
+    limiterThreshold: -4.5,
+    limiterRatio: 18,
     limiterAttack: 0.002,
-    limiterRelease: 0.09,
+    limiterRelease: 0.08,
   },
   {
     id: 'tweeter',
@@ -177,7 +178,7 @@ export const DEFAULT_WAYS: WayChannel[] = [
     enabled: true,
     solo: false,
     hpfEnabled: true,
-    hpfFreq: 6500,
+    hpfFreq: 7500,
     hpfSlope: 24,
     lpfEnabled: false,
     lpfFreq: 20000,
@@ -187,7 +188,7 @@ export const DEFAULT_WAYS: WayChannel[] = [
     limiterThreshold: -5.0,
     limiterRatio: 20,
     limiterAttack: 0.001,
-    limiterRelease: 0.07,
+    limiterRelease: 0.065,
   },
 ];
 
@@ -218,12 +219,12 @@ export const CROSSOVER_WAY_PRESETS: {
   limiterRatio: number;
   limiterRelease: number;
 }[] = [
-  { id: 'full', label: 'Full Range', hpfEnabled: false, hpfFreq: 32, hpfSlope: 24, lpfEnabled: false, lpfFreq: 20000, lpfSlope: 12, limiterThreshold: -1.5, limiterRatio: 12, limiterRelease: 0.15 },
-  { id: 'sub', label: 'V1 Sub (32–85)', hpfEnabled: true, hpfFreq: 32, hpfSlope: 24, lpfEnabled: true, lpfFreq: 85, lpfSlope: 24, limiterThreshold: -3.0, limiterRatio: 16, limiterRelease: 0.22 },
-  { id: 'woofer', label: 'V2 Grave (85–220)', hpfEnabled: true, hpfFreq: 85, hpfSlope: 24, lpfEnabled: true, lpfFreq: 220, lpfSlope: 24, limiterThreshold: -2.5, limiterRatio: 14, limiterRelease: 0.16 },
-  { id: 'mid', label: 'V3 Médio (220–1.2k)', hpfEnabled: true, hpfFreq: 220, hpfSlope: 24, lpfEnabled: true, lpfFreq: 1200, lpfSlope: 24, limiterThreshold: -2.0, limiterRatio: 12, limiterRelease: 0.12 },
-  { id: 'driver', label: 'V4 Driver (1.2k–6.5k)', hpfEnabled: true, hpfFreq: 1200, hpfSlope: 24, lpfEnabled: true, lpfFreq: 6500, lpfSlope: 24, limiterThreshold: -4.0, limiterRatio: 16, limiterRelease: 0.09 },
-  { id: 'tweeter', label: 'V5 Tweeter (6.5k+)', hpfEnabled: true, hpfFreq: 6500, hpfSlope: 24, lpfEnabled: false, lpfFreq: 20000, lpfSlope: 12, limiterThreshold: -5.0, limiterRatio: 20, limiterRelease: 0.07 },
+  { id: 'full', label: 'Full Range', hpfEnabled: false, hpfFreq: 45, hpfSlope: 24, lpfEnabled: false, lpfFreq: 20000, lpfSlope: 12, limiterThreshold: -1.5, limiterRatio: 12, limiterRelease: 0.15 },
+  { id: 'sub', label: 'V1 Grave 18" (45–160)', hpfEnabled: true, hpfFreq: 45, hpfSlope: 24, lpfEnabled: true, lpfFreq: 160, lpfSlope: 24, limiterThreshold: -3.0, limiterRatio: 16, limiterRelease: 0.2 },
+  { id: 'woofer', label: 'V2 Médio 10" (160–650)', hpfEnabled: true, hpfFreq: 160, hpfSlope: 24, lpfEnabled: true, lpfFreq: 650, lpfSlope: 24, limiterThreshold: -2.0, limiterRatio: 12, limiterRelease: 0.12 },
+  { id: 'mid', label: 'V3 Driver 2" (650–2.2k)', hpfEnabled: true, hpfFreq: 650, hpfSlope: 24, lpfEnabled: true, lpfFreq: 2200, lpfSlope: 24, limiterThreshold: -3.5, limiterRatio: 16, limiterRelease: 0.1 },
+  { id: 'driver', label: 'V4 Driver Ti (2.2k–7.5k)', hpfEnabled: true, hpfFreq: 2200, hpfSlope: 24, lpfEnabled: true, lpfFreq: 7500, lpfSlope: 24, limiterThreshold: -4.5, limiterRatio: 18, limiterRelease: 0.08 },
+  { id: 'tweeter', label: 'V5 Tweeter (7.5k+)', hpfEnabled: true, hpfFreq: 7500, hpfSlope: 24, lpfEnabled: false, lpfFreq: 20000, lpfSlope: 12, limiterThreshold: -5.0, limiterRatio: 20, limiterRelease: 0.065 },
 ];
 
 export const LIMITER_WAY_PRESETS: {
@@ -235,11 +236,11 @@ export const LIMITER_WAY_PRESETS: {
   release: number;
 }[] = [
   { id: 'safe_full', label: 'Full / Fone Seguro', desc: 'Proteção geral limpa contra picos', threshold: -1.5, ratio: 12, release: 0.15 },
-  { id: 'v1_sub', label: 'Via 1 · Sub', desc: 'Release lento evita distorcer excursão', threshold: -3.0, ratio: 16, release: 0.22 },
-  { id: 'v2_woofer', label: 'Via 2 · Grave', desc: 'Segura pancada forte mantendo corpo', threshold: -2.5, ratio: 14, release: 0.16 },
-  { id: 'v3_mid', label: 'Via 3 · Médio', desc: 'Equilíbrio de ataque no Tuc-Tuc', threshold: -2.0, ratio: 12, release: 0.12 },
-  { id: 'v4_driver', label: 'Via 4 · Driver', desc: 'Trava rápida p/ proteger diafragma', threshold: -4.0, ratio: 16, release: 0.09 },
-  { id: 'v5_tweeter', label: 'Via 5 · Tweeter', desc: 'Proteção máxima contra agudo excessivo', threshold: -5.0, ratio: 20, release: 0.07 },
+  { id: 'v1_grave18', label: 'V1 · Grave 18"', desc: 'Release lento evita distorcer excursão do falante de 18"', threshold: -3.0, ratio: 16, release: 0.2 },
+  { id: 'v2_medio10', label: 'V2 · Médio 10"', desc: 'Segura pancada mantendo ataque do Tuc-Tuc', threshold: -2.0, ratio: 12, release: 0.12 },
+  { id: 'v3_driver2', label: 'V3 · Driver 2"', desc: 'Proteção rápida para driver fenólico de voz', threshold: -3.5, ratio: 16, release: 0.1 },
+  { id: 'v4_driverti', label: 'V4 · Driver Ti', desc: 'Trava ágil p/ proteger diafragma titanium', threshold: -4.5, ratio: 18, release: 0.08 },
+  { id: 'v5_tweeter', label: 'V5 · Tweeter', desc: 'Proteção máxima contra agudo excessivo', threshold: -5.0, ratio: 20, release: 0.065 },
 ];
 
 function cloneWays(src: WayChannel[] = DEFAULT_WAYS): WayChannel[] {
@@ -271,6 +272,7 @@ export const DEFAULT_DSP_STATE: DspState = {
   limiterRatio: 12,
   limiterRelease: 0.15,
   multiWayEnabled: false,
+  waysSchemaVersion: 2,
   ways: cloneWays(DEFAULT_WAYS),
 };
 
@@ -444,8 +446,8 @@ export function loadDspState(): DspState {
       normParam(rawArr[idx], fb)
     );
 
-    // Load or initialize 5-way channel rack
-    const rawWays = Array.isArray(p.ways) ? p.ways : [];
+    // Load or migrate 5-way channel rack to Paredão Nordeste v2 (Grave 18", Médio 10", Driver 2", Driver Ti, Tweeter)
+    const rawWays = p.waysSchemaVersion === 2 && Array.isArray(p.ways) ? p.ways : [];
     const ways: WayChannel[] = DEFAULT_WAYS.map((fw, idx) => {
       const rw = rawWays.find((x) => x && x.id === fw.id) || rawWays[idx];
       if (!rw || typeof rw !== 'object') return { ...fw };
@@ -499,6 +501,7 @@ export function loadDspState(): DspState {
       limiterRatio: Math.max(2, Math.min(20, Number(p.limiterRatio) || 12)),
       limiterRelease: Math.max(0.03, Math.min(0.5, Number(p.limiterRelease) || 0.15)),
       multiWayEnabled: Boolean(p.multiWayEnabled),
+      waysSchemaVersion: 2,
       ways,
     };
   } catch {

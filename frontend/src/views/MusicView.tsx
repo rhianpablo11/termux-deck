@@ -220,9 +220,9 @@ export function MusicView({
   const showCover = Boolean(player.coverUrl && coverFailed !== player.coverUrl);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4 sm:space-y-5 pb-24 sm:pb-6">
       {/* Flagship Now Playing Stage */}
-      <section className="glass-card relative overflow-hidden rounded-3xl border border-white/[0.1] p-4 sm:p-6">
+      <section className="glass-card relative overflow-hidden rounded-3xl border border-white/[0.1] p-3.5 sm:p-6">
         {showCover && player.coverUrl && (
           <img
             src={player.coverUrl}
@@ -236,7 +236,7 @@ export function MusicView({
           <div className="lg:col-span-6 space-y-4">
             <div className="flex flex-col sm:flex-row items-center sm:items-end gap-4">
               <div
-                className={`relative aspect-square w-40 sm:w-44 shrink-0 overflow-hidden rounded-2xl border shadow-xl transition-transform duration-300 ${
+                className={`relative aspect-square w-32 sm:w-44 shrink-0 overflow-hidden rounded-2xl border shadow-xl transition-transform duration-300 ${
                   themeColors.isLight
                     ? 'border-slate-900/10 bg-slate-100'
                     : 'border-white/15 bg-[#0A0C12]'
@@ -296,13 +296,13 @@ export function MusicView({
             {/* Visualizer bar */}
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap gap-1">
+                <div className="flex flex-nowrap overflow-x-auto no-scrollbar sm:flex-wrap gap-1 max-w-full">
                   {VISUALIZER_MODES.map((m) => (
                     <button
                       key={m.id}
                       type="button"
                       onClick={() => player.setVizMode(m.id)}
-                      className={`rounded-md px-2 py-0.5 text-[10px] font-medium transition ${
+                      className={`shrink-0 rounded-md px-2.5 sm:px-2 py-1 sm:py-0.5 text-[10.5px] sm:text-[10px] font-medium transition select-none active:scale-95 ${
                         player.vizMode === m.id
                           ? themeColors.isLight
                             ? 'bg-emerald-500/15 text-emerald-700 border border-emerald-600/35'
@@ -363,12 +363,12 @@ export function MusicView({
             </div>
 
             {/* Transport Controls */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-2">
+              <div className="flex items-center justify-center sm:justify-start gap-1.5 sm:gap-1.5">
                 <button
                   type="button"
                   onClick={player.toggleShuffle}
-                  className={`rounded-xl border p-2 transition ${
+                  className={`flex h-10 w-10 sm:h-auto sm:w-auto items-center justify-center rounded-xl border p-2 transition select-none active:scale-95 ${
                     player.shuffle
                       ? 'border-emerald-500/45 bg-emerald-500/20 text-emerald-300'
                       : 'border-white/[0.08] bg-white/[0.04] text-zinc-400 hover:text-zinc-100'
@@ -381,7 +381,7 @@ export function MusicView({
                   type="button"
                   onClick={player.prev}
                   disabled={!player.currentTrack}
-                  className="rounded-xl p-2 text-zinc-200 hover:bg-white/[0.08] disabled:opacity-35"
+                  className="flex h-11 w-11 sm:h-auto sm:w-auto items-center justify-center rounded-xl p-2 text-zinc-200 hover:bg-white/[0.08] disabled:opacity-35 select-none active:scale-95"
                   title="Anterior"
                 >
                   <ChevronLeft className="h-5 w-5" />
@@ -401,7 +401,7 @@ export function MusicView({
                     player.currentTrack ? player.togglePlay() : handlePlayTracks(filteredTracks, 0)
                   }
                   disabled={!player.currentTrack && filteredTracks.length === 0}
-                  className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-500 shadow-lg hover:bg-emerald-400 active:scale-95 transition disabled:opacity-40"
+                  className="flex h-[52px] w-[52px] sm:h-12 sm:w-12 items-center justify-center rounded-full bg-emerald-500 shadow-lg hover:bg-emerald-400 active:scale-95 transition disabled:opacity-40 select-none"
                   style={{ color: 'rgb(var(--accent-on-primary))' }}
                   title={player.playing ? 'Pausar' : 'Reproduzir'}
                 >
@@ -420,7 +420,7 @@ export function MusicView({
                   type="button"
                   onClick={player.next}
                   disabled={!player.currentTrack}
-                  className="rounded-xl p-2 text-zinc-200 hover:bg-white/[0.08] disabled:opacity-35"
+                  className="flex h-11 w-11 sm:h-auto sm:w-auto items-center justify-center rounded-xl p-2 text-zinc-200 hover:bg-white/[0.08] disabled:opacity-35 select-none active:scale-95"
                   title="Próxima"
                 >
                   <ChevronRight className="h-5 w-5" />
@@ -428,7 +428,7 @@ export function MusicView({
                 <button
                   type="button"
                   onClick={player.cycleRepeat}
-                  className={`rounded-xl border p-2 transition ${
+                  className={`flex h-10 w-10 sm:h-auto sm:w-auto items-center justify-center rounded-xl border p-2 transition select-none active:scale-95 ${
                     player.repeatMode !== 'off'
                       ? 'border-emerald-500/45 bg-emerald-500/20 text-emerald-300'
                       : 'border-white/[0.08] bg-white/[0.04] text-zinc-400 hover:text-zinc-100'
@@ -443,11 +443,11 @@ export function MusicView({
                 </button>
               </div>
 
-              <div className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-2.5 py-1.5">
+              <div className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-1.5 w-full sm:w-auto">
                 <button
                   type="button"
                   onClick={player.toggleMute}
-                  className="text-zinc-300 hover:text-zinc-100"
+                  className="text-zinc-300 hover:text-zinc-100 p-1 select-none"
                 >
                   {player.muted || player.volume === 0 ? (
                     <VolumeX className="h-4 w-4 text-red-300" />
@@ -462,8 +462,8 @@ export function MusicView({
                   step={0.02}
                   value={player.muted ? 0 : player.volume}
                   onChange={(e) => player.setVolume(Number(e.target.value))}
-                  className="w-20 accent-emerald-500 cursor-pointer"
-                  style={{ touchAction: 'none' }}
+                  className="flex-1 sm:w-20 accent-emerald-500 cursor-pointer"
+                  style={{ touchAction: 'pan-y' }}
                   aria-label="Volume"
                 />
               </div>
@@ -471,14 +471,14 @@ export function MusicView({
 
             {/* Loudness + Sala de Concertos + Subão Trio Goiano quick bar */}
             <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
-                <span className="text-zinc-400 font-medium mr-1">Loudness:</span>
+              <div className="flex flex-nowrap overflow-x-auto no-scrollbar sm:flex-wrap items-center gap-1.5 text-[10.5px] pb-0.5">
+                <span className="shrink-0 text-zinc-400 font-medium mr-1">Loudness:</span>
                 {LOUDNESS_ORDER.map((lm) => (
                   <button
                     key={lm}
                     type="button"
                     onClick={() => player.setLoudness(lm)}
-                    className={`rounded-full border px-2.5 py-0.5 font-medium transition ${
+                    className={`shrink-0 rounded-full border px-2.5 py-1 sm:py-0.5 font-medium transition select-none active:scale-95 ${
                       player.eqState.loudness === lm
                         ? themeColors.isLight
                           ? 'border-amber-600/45 bg-amber-500/20 text-amber-900'
@@ -490,14 +490,14 @@ export function MusicView({
                   </button>
                 ))}
                 {player.eqState.loudness === 'auto' && player.volume >= 0.96 && (
-                  <span className={`text-[10px] ml-1 ${themeColors.isLight ? 'text-amber-700' : 'text-amber-200/80'}`}>
+                  <span className={`shrink-0 text-[10px] ml-1 ${themeColors.isLight ? 'text-amber-700' : 'text-amber-200/80'}`}>
                     Abaixe o volume do player (ou use Fixo no celular)
                   </span>
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
-                <span className="inline-flex items-center gap-1 text-zinc-400 font-medium mr-0.5">
+              <div className="flex flex-nowrap overflow-x-auto no-scrollbar sm:flex-wrap items-center gap-1.5 text-[10.5px] pb-0.5">
+                <span className="shrink-0 inline-flex items-center gap-1 text-zinc-400 font-medium mr-0.5">
                   <Sparkles className="h-3 w-3 text-sky-400" />
                   Ambiente:
                 </span>
@@ -516,7 +516,7 @@ export function MusicView({
                           concertHall: opt.id,
                         })
                       }
-                      className={`rounded-full border px-2 py-0.5 font-medium transition ${
+                      className={`shrink-0 rounded-full border px-2.5 sm:px-2 py-1 sm:py-0.5 font-medium transition select-none active:scale-95 ${
                         active || (!player.dspState.enabled && opt.id === 'off')
                           ? themeColors.isLight
                             ? 'border-sky-600/45 bg-sky-500/15 text-sky-800'
@@ -524,11 +524,11 @@ export function MusicView({
                           : 'border-white/[0.08] bg-white/[0.04] text-zinc-400 hover:text-zinc-100'
                       }`}
                     >
-                      {opt.label === 'Sala de Concertos' ? 'Concertos' : opt.label}
+                      {opt.label === 'Sala de Concertos' ? 'Concertos' : opt.label === 'Salão / Auditório' ? 'Auditório' : opt.label}
                     </button>
                   );
                 })}
-                <span className="text-zinc-400 font-medium ml-1.5">Subão:</span>
+                <span className="shrink-0 text-zinc-400 font-medium ml-1.5">Subão:</span>
                 {SUBAO_OPTIONS.filter((o) => o.id !== 'off').map((opt) => {
                   const active =
                     player.dspState.enabled && player.dspState.subaoMode === opt.id;
@@ -544,7 +544,7 @@ export function MusicView({
                           subaoMode: active ? 'off' : opt.id,
                         })
                       }
-                      className={`rounded-full border px-2 py-0.5 font-medium transition ${
+                      className={`shrink-0 rounded-full border px-2.5 sm:px-2 py-1 sm:py-0.5 font-medium transition select-none active:scale-95 ${
                         active
                           ? themeColors.isLight
                             ? 'border-amber-600/45 bg-amber-500/20 text-amber-900'
@@ -568,7 +568,7 @@ export function MusicView({
                 : 'border-white/[0.08] bg-black/30'
             }`}
           >
-            <div className="flex flex-wrap gap-1 border-b border-white/[0.07] pb-2">
+            <div className="flex flex-nowrap overflow-x-auto no-scrollbar sm:flex-wrap gap-1 border-b border-white/[0.07] pb-2">
               {(
                 [
                   { id: 'queue', label: `Fila (${player.queue.length})`, icon: ListMusic },
@@ -581,7 +581,7 @@ export function MusicView({
                   key={id}
                   type="button"
                   onClick={() => setPanelTab(id)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                  className={`shrink-0 min-h-[36px] sm:min-h-0 inline-flex items-center gap-1.5 rounded-lg border px-3 sm:px-2.5 py-1.5 sm:py-1 text-[11.5px] sm:text-[11px] font-medium transition select-none active:scale-95 ${
                     panelTab === id
                       ? 'border-emerald-500/45 bg-emerald-500/20 text-emerald-300'
                       : 'border-transparent text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
@@ -728,7 +728,44 @@ export function MusicView({
                   )}
                 </div>
 
-                <div className="grid grid-cols-5 sm:grid-cols-10 gap-2 pt-1">
+                {/* Mobile: horizontal touch-friendly EQ sliders */}
+                <div className="sm:hidden space-y-1.5 pt-1">
+                  {EQ_FREQS.map((freq, idx) => {
+                    const g = player.eqState.gains[idx];
+                    return (
+                      <label key={freq} className="flex items-center gap-2.5 font-mono text-[11px]">
+                        <span className="w-8 shrink-0 text-zinc-400">{EQ_LABELS[idx]}</span>
+                        <input
+                          type="range"
+                          min={-12}
+                          max={12}
+                          step={0.5}
+                          value={g}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            player.setEqState((prev) => {
+                              const gains = [...prev.gains];
+                              gains[idx] = val;
+                              return { ...prev, enabled: true, preset: 'custom', gains };
+                            });
+                          }}
+                          className="flex-1 accent-emerald-500"
+                          style={{ touchAction: 'pan-y' }}
+                        />
+                        <span
+                          className={`w-11 shrink-0 text-right tabular-nums ${
+                            g > 0 ? 'text-emerald-400 font-semibold' : g < 0 ? 'text-sky-400 font-semibold' : 'text-zinc-500'
+                          }`}
+                        >
+                          {g > 0 ? `+${g.toFixed(1)}` : g.toFixed(1)}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop: classic vertical mixer faders */}
+                <div className="hidden sm:grid sm:grid-cols-10 gap-2 pt-1">
                   {EQ_FREQS.map((freq, idx) => {
                     const g = player.eqState.gains[idx];
                     return (
@@ -750,7 +787,7 @@ export function MusicView({
                               return { ...prev, enabled: true, preset: 'custom', gains };
                             });
                           }}
-                          className="w-16 sm:w-20 accent-emerald-500"
+                          className="w-20 accent-emerald-500"
                           style={{
                             transform: 'rotate(-90deg)',
                             margin: '26px -22px',
@@ -957,9 +994,9 @@ export function MusicView({
             </div>
           </div>
 
-          {/* Quick folder shortcuts */}
-          <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
-            <span className="text-zinc-400 mr-0.5">Atalhos:</span>
+          {/* Quick folder shortcuts (1-row horizontal scroll on mobile) */}
+          <div className="flex flex-nowrap overflow-x-auto no-scrollbar sm:flex-wrap items-center gap-1.5 text-[10.5px] pb-0.5">
+            <span className="shrink-0 text-zinc-400 mr-0.5">Atalhos:</span>
             {[
               { label: 'Downloads', path: '~/Downloads' },
               { label: 'Mídia', path: '~/Downloads/media' },
@@ -973,7 +1010,7 @@ export function MusicView({
                   setCustomPath(sc.path);
                   loadLibrary(sc.path);
                 }}
-                className="inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-0.5 font-medium text-zinc-300 hover:border-emerald-500/40 hover:text-emerald-300 transition"
+                className="shrink-0 inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 sm:py-0.5 font-medium text-zinc-300 hover:border-emerald-500/40 hover:text-emerald-300 transition select-none active:scale-95"
               >
                 <FolderOpen className="h-3 w-3 text-amber-400" />
                 {sc.label}

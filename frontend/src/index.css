@@ -960,3 +960,18 @@ video.sub-size-md::cue {
 video.sub-size-lg::cue {
   font-size: 1.32rem;
 }
+
+/* Ergonomia de toque para sliders em celulares/tablets */
+@media (pointer: coarse) {
+  input[type='range'] {
+    min-height: 28px;
+  }
+  input[type='range']::-webkit-slider-thumb {
+    width: 20px;
+    height: 20px;
+  }
+  input[type='range']::-moz-range-thumb {
+    width: 20px;
+    height: 20px;
+  }
+}

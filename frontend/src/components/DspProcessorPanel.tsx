@@ -139,14 +139,14 @@ function LogFreqControl({
           <button
             type="button"
             onClick={() => onChange(clamp(value - step))}
-            className={`flex h-5 w-5 items-center justify-center rounded border text-[10px] transition ${
+            className={`flex h-9 w-9 sm:h-6 sm:w-6 items-center justify-center rounded-lg sm:rounded border text-xs sm:text-[10px] transition select-none active:scale-95 ${
               isLight
                 ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
                 : 'border-white/[0.12] bg-white/[0.06] text-zinc-200 hover:bg-white/[0.12]'
             }`}
             title={`-${step} Hz`}
           >
-            <Minus className="h-2.5 w-2.5" />
+            <Minus className="h-3.5 w-3.5 sm:h-2.5 sm:w-2.5" />
           </button>
           <input
             type="text"
@@ -173,25 +173,25 @@ function LogFreqControl({
                 }
               }
             }}
-            className={`w-16 rounded border px-1.5 py-0.5 text-center font-mono text-[10.5px] tabular-nums outline-none ${
+            className={`w-[72px] sm:w-16 rounded-lg sm:rounded border px-2 sm:px-1.5 py-1.5 sm:py-0.5 text-center font-mono text-base sm:text-[10.5px] tabular-nums outline-none ${
               isLight
                 ? 'border-slate-300 bg-white text-slate-900 focus:border-emerald-500'
                 : 'border-white/[0.14] bg-black/40 text-zinc-100 focus:border-emerald-500'
             }`}
             aria-label={label ? `${label} (Hz)` : 'Frequência (Hz)'}
           />
-          <span className={`font-mono text-[9.5px] ${isLight ? 'text-slate-500' : 'text-zinc-400'}`}>Hz</span>
+          <span className={`font-mono text-[10px] sm:text-[9.5px] ${isLight ? 'text-slate-500' : 'text-zinc-400'}`}>Hz</span>
           <button
             type="button"
             onClick={() => onChange(clamp(value + step))}
-            className={`flex h-5 w-5 items-center justify-center rounded border text-[10px] transition ${
+            className={`flex h-9 w-9 sm:h-6 sm:w-6 items-center justify-center rounded-lg sm:rounded border text-xs sm:text-[10px] transition select-none active:scale-95 ${
               isLight
                 ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
                 : 'border-white/[0.12] bg-white/[0.06] text-zinc-200 hover:bg-white/[0.12]'
             }`}
             title={`+${step} Hz`}
           >
-            <Plus className="h-2.5 w-2.5" />
+            <Plus className="h-3.5 w-3.5 sm:h-2.5 sm:w-2.5" />
           </button>
         </div>
       </div>
@@ -203,7 +203,7 @@ function LogFreqControl({
         value={freqToLogPos(value, min, max)}
         onChange={(e) => onChange(logPosToFreq(Number(e.target.value), min, max))}
         className={`w-full cursor-pointer ${accentClass}`}
-        style={{ touchAction: 'none' }}
+        style={{ touchAction: 'pan-y' }}
       />
     </div>
   );
@@ -628,15 +628,15 @@ export function DspProcessorPanel({
         </div>
       </div>
 
-      {/* Quick DSP presets */}
-      <div className="flex flex-wrap gap-1.5">
+      {/* Quick DSP presets (scrollable 1-row on mobile) */}
+      <div className="flex flex-nowrap overflow-x-auto no-scrollbar sm:flex-wrap gap-1.5 pb-0.5">
         {DSP_PRESETS.map((p) => (
           <button
             key={p.id}
             type="button"
             onClick={() => onChange(p.state())}
             title={p.desc}
-            className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium transition ${chipOff}`}
+            className={`shrink-0 min-h-[34px] sm:min-h-0 rounded-full border px-3 sm:px-2.5 py-1 sm:py-0.5 text-[11px] sm:text-[10px] font-medium transition select-none active:scale-95 ${chipOff}`}
           >
             {p.label}
           </button>
@@ -662,9 +662,9 @@ export function DspProcessorPanel({
         )}
       </div>
 
-      {/* Compact Section Menu (only 1 open at a time) */}
+      {/* Compact Section Menu (1-row horizontal scroll on mobile) */}
       <div
-        className={`flex flex-wrap gap-1 rounded-xl border p-1 ${
+        className={`flex flex-nowrap overflow-x-auto no-scrollbar sm:flex-wrap gap-1 rounded-xl border p-1 ${
           isLight ? 'border-slate-900/10 bg-slate-900/[0.04]' : 'border-white/[0.08] bg-black/30'
         }`}
       >
@@ -675,7 +675,7 @@ export function DspProcessorPanel({
               key={id}
               type="button"
               onClick={() => setActiveSection(id)}
-              className={`flex-1 min-w-[74px] inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[10.5px] font-medium transition ${
+              className={`shrink-0 sm:flex-1 min-w-[78px] min-h-[36px] sm:min-h-0 inline-flex items-center justify-center gap-1 rounded-lg border px-2.5 sm:px-2 py-1.5 text-[11px] sm:text-[10.5px] font-medium transition select-none active:scale-95 ${
                 isAct
                   ? isLight
                     ? 'border-emerald-600/35 bg-white text-emerald-700 shadow-sm'
@@ -804,7 +804,7 @@ export function DspProcessorPanel({
                       <button
                         type="button"
                         onClick={() => patchWay(idx, { solo: !w.solo })}
-                        className={`rounded-md border px-1.5 py-1 font-mono text-[9.5px] font-bold transition ${
+                        className={`min-h-[34px] min-w-[34px] sm:min-h-0 sm:min-w-0 rounded-lg sm:rounded-md border px-2.5 sm:px-1.5 py-1 font-mono text-[10.5px] sm:text-[9.5px] font-bold transition select-none active:scale-95 ${
                           w.solo
                             ? 'border-amber-400 bg-amber-500/25 text-amber-400'
                             : chipOff
@@ -816,7 +816,7 @@ export function DspProcessorPanel({
                       <button
                         type="button"
                         onClick={() => patchWay(idx, { enabled: !w.enabled, solo: false })}
-                        className={`rounded-md border px-2 py-1 font-mono text-[9.5px] font-semibold transition ${
+                        className={`min-h-[34px] sm:min-h-0 rounded-lg sm:rounded-md border px-2.5 sm:px-2 py-1 font-mono text-[10.5px] sm:text-[9.5px] font-semibold transition select-none active:scale-95 ${
                           w.enabled
                             ? isLight
                               ? 'border-emerald-600/40 bg-emerald-500/15 text-emerald-700'
@@ -829,16 +829,35 @@ export function DspProcessorPanel({
                       <button
                         type="button"
                         onClick={() => setExpandedWay(isOpen ? null : w.id)}
-                        className={`p-1 rounded ${subText} hover:text-zinc-100`}
+                        className={`p-1.5 sm:p-1 rounded-lg ${subText} hover:text-zinc-100 select-none`}
                         aria-label={`Configurar ${w.label}`}
                       >
-                        <ChevronDown className={`h-3.5 w-3.5 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+                        <ChevronDown className={`h-4 w-4 sm:h-3.5 sm:w-3.5 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
                       </button>
                     </div>
 
                     {isOpen && (
                       <div className={`border-t px-2.5 py-2.5 space-y-2.5 ${isLight ? 'border-slate-900/10' : 'border-white/[0.06]'}`}>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={`text-[11px] font-semibold ${heading}`}>{w.label}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onChange({
+                                ...dspState,
+                                ways: dspState.ways.map((item, i) =>
+                                  i === idx ? { ...DEFAULT_WAYS[idx] } : item
+                                ),
+                              })
+                            }
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 sm:py-0.5 text-[10px] font-medium transition select-none active:scale-95 ${chipOff}`}
+                            title={`Resetar ${w.label} para o padrão Paredão Nordeste`}
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            Resetar via
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div className="space-y-1">
                             <div className="flex items-center justify-between text-[10px]">
                               <span className={`font-medium ${heading}`}>HPF</span>
@@ -892,22 +911,22 @@ export function DspProcessorPanel({
                           </div>
                         </div>
 
-                        <div className={`grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[9.5px] ${subText}`}>
+                        <div className={`grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-2 font-mono text-[10px] sm:text-[9.5px] ${subText}`}>
                           <label className="space-y-0.5">
                             <span className="flex justify-between"><span>Ganho</span><span className={heading}>{w.gainDb > 0 ? `+${w.gainDb}` : w.gainDb}dB</span></span>
-                            <input type="range" min={-12} max={6} step={0.5} value={w.gainDb} onChange={(e) => patchWay(idx, { gainDb: Number(e.target.value) })} className="w-full accent-emerald-500" style={{ touchAction: 'none' }} />
+                            <input type="range" min={-12} max={6} step={0.5} value={w.gainDb} onChange={(e) => patchWay(idx, { gainDb: Number(e.target.value) })} className="w-full accent-emerald-500" style={{ touchAction: 'pan-y' }} />
                           </label>
                           <label className="space-y-0.5">
                             <span className="flex justify-between"><span>Thresh</span><span className={heading}>{w.limiterThreshold.toFixed(1)}dB</span></span>
-                            <input type="range" min={-24} max={0} step={0.5} value={w.limiterThreshold} onChange={(e) => patchWay(idx, { limiterEnabled: true, limiterThreshold: Number(e.target.value) })} className="w-full accent-amber-500" style={{ touchAction: 'none' }} />
+                            <input type="range" min={-24} max={0} step={0.5} value={w.limiterThreshold} onChange={(e) => patchWay(idx, { limiterEnabled: true, limiterThreshold: Number(e.target.value) })} className="w-full accent-amber-500" style={{ touchAction: 'pan-y' }} />
                           </label>
                           <label className="space-y-0.5">
                             <span className="flex justify-between"><span>Ratio</span><span className={heading}>{w.limiterRatio}:1</span></span>
-                            <input type="range" min={2} max={20} step={1} value={w.limiterRatio} onChange={(e) => patchWay(idx, { limiterEnabled: true, limiterRatio: Number(e.target.value) })} className="w-full accent-amber-500" style={{ touchAction: 'none' }} />
+                            <input type="range" min={2} max={20} step={1} value={w.limiterRatio} onChange={(e) => patchWay(idx, { limiterEnabled: true, limiterRatio: Number(e.target.value) })} className="w-full accent-amber-500" style={{ touchAction: 'pan-y' }} />
                           </label>
                           <label className="space-y-0.5">
                             <span className="flex justify-between"><span>Rel</span><span className={heading}>{Math.round(w.limiterRelease * 1000)}ms</span></span>
-                            <input type="range" min={0.03} max={0.5} step={0.01} value={w.limiterRelease} onChange={(e) => patchWay(idx, { limiterEnabled: true, limiterRelease: Number(e.target.value) })} className="w-full accent-amber-500" style={{ touchAction: 'none' }} />
+                            <input type="range" min={0.03} max={0.5} step={0.01} value={w.limiterRelease} onChange={(e) => patchWay(idx, { limiterEnabled: true, limiterRelease: Number(e.target.value) })} className="w-full accent-amber-500" style={{ touchAction: 'pan-y' }} />
                           </label>
                         </div>
                       </div>
@@ -1035,24 +1054,42 @@ export function DspProcessorPanel({
                   {dspState.enabled && dspState.tucEnabled ? 'ON' : 'OFF'}
                 </button>
               </div>
-              <div className="flex flex-wrap gap-1">
-                {TUC_QUICK.map((hz) => (
-                  <button
-                    key={hz}
-                    type="button"
-                    onClick={() => patch({ enabled: true, tucEnabled: true, tucFreq: hz })}
-                    className={`rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] ${
-                      dspState.tucFreq === hz && dspState.tucEnabled
-                        ? isLight
-                          ? 'border-amber-600/60 bg-amber-500/25 text-amber-950 font-semibold'
-                          : 'border-amber-400/55 bg-amber-500/25 text-amber-200'
-                        : chipOff
-                    }`}
-                  >
-                    {hz}Hz
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    patch({
+                      tucEnabled: false,
+                      tucFreq: DEFAULT_DSP_STATE.tucFreq,
+                      tucGain: DEFAULT_DSP_STATE.tucGain,
+                      tucQ: DEFAULT_DSP_STATE.tucQ,
+                    })
+                  }
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 sm:py-0.5 text-[10px] font-medium transition select-none active:scale-95 ${chipOff}`}
+                  title="Resetar Tuc-Tuc para o padrão"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Reset
+                </button>
               </div>
+            </div>
+            <div className="flex flex-nowrap overflow-x-auto no-scrollbar sm:flex-wrap gap-1.5">
+              {TUC_QUICK.map((hz) => (
+                <button
+                  key={hz}
+                  type="button"
+                  onClick={() => patch({ enabled: true, tucEnabled: true, tucFreq: hz })}
+                  className={`shrink-0 rounded-lg sm:rounded-md border px-2.5 sm:px-1.5 py-1.5 sm:py-0.5 font-mono text-[10.5px] sm:text-[9.5px] select-none active:scale-95 ${
+                    dspState.tucFreq === hz && dspState.tucEnabled
+                      ? isLight
+                        ? 'border-amber-600/60 bg-amber-500/25 text-amber-950 font-semibold'
+                        : 'border-amber-400/55 bg-amber-500/25 text-amber-200'
+                      : chipOff
+                  }`}
+                >
+                  {hz}Hz
+                </button>
+              ))}
             </div>
             <p className={`text-[10px] ${isLight ? 'text-amber-900/80' : 'text-amber-100/75'}`}>
               160–200 Hz: médio encorpado (12&quot;/15&quot;) · 250–315 Hz: tuc-tuc seco clássico dos paredões.
@@ -1066,20 +1103,20 @@ export function DspProcessorPanel({
               isLight={isLight}
               onChange={(hz) => patch({ enabled: true, tucEnabled: true, tucFreq: hz })}
             />
-            <div className={`grid grid-cols-2 gap-3 font-mono text-[10px] ${isLight ? 'text-amber-950' : 'text-zinc-300'}`}>
+            <div className={`grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono text-[10.5px] sm:text-[10px] ${isLight ? 'text-amber-950' : 'text-zinc-300'}`}>
               <label className="space-y-1">
                 <span className="flex justify-between">
                   <span>Ganho</span>
                   <span>{dspState.tucGain > 0 ? `+${dspState.tucGain.toFixed(1)}` : dspState.tucGain.toFixed(1)} dB</span>
                 </span>
-                <input type="range" min={-6} max={10} step={0.5} value={dspState.tucGain} onChange={(e) => patch({ enabled: true, tucEnabled: true, tucGain: Number(e.target.value) })} className="w-full accent-amber-500" style={{ touchAction: 'none' }} />
+                <input type="range" min={-6} max={10} step={0.5} value={dspState.tucGain} onChange={(e) => patch({ enabled: true, tucEnabled: true, tucGain: Number(e.target.value) })} className="w-full accent-amber-500" style={{ touchAction: 'pan-y' }} />
               </label>
               <label className="space-y-1">
                 <span className="flex justify-between">
                   <span>Q (foco)</span>
                   <span>{dspState.tucQ.toFixed(1)}</span>
                 </span>
-                <input type="range" min={0.8} max={5.0} step={0.1} value={dspState.tucQ} onChange={(e) => patch({ enabled: true, tucEnabled: true, tucQ: Number(e.target.value) })} className="w-full accent-amber-500" style={{ touchAction: 'none' }} />
+                <input type="range" min={0.8} max={5.0} step={0.1} value={dspState.tucQ} onChange={(e) => patch({ enabled: true, tucEnabled: true, tucQ: Number(e.target.value) })} className="w-full accent-amber-500" style={{ touchAction: 'pan-y' }} />
               </label>
             </div>
           </div>
