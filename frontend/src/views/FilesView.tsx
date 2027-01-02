@@ -69,6 +69,7 @@ import { ExtractArchiveModal } from '../components/ExtractArchiveModal';
 import { FileEntryIcon, formatShortDate, VIDEO_EXTS } from '../components/FileEntryIcon';
 import { ImageUpscaleModal } from '../components/ImageUpscaleModal';
 import { MediaMetadataModal } from '../components/MediaMetadataModal';
+import { MoveDestPicker } from '../components/MoveDestPicker';
 import { MoveJobsModal } from '../components/MoveJobsModal';
 import { StorageManagerModal } from '../components/StorageManagerModal';
 import { ContinueWatchingStrip } from '../components/ContinueWatchingStrip';
@@ -2602,29 +2603,17 @@ export function FilesView({
               </button>
             </div>
             <div>
-              <label className="mb-1 block text-xs text-zinc-400">
-                Caminho completo de destino (ou pasta existente)
+              <label className="mb-1.5 block text-xs text-zinc-400">
+                Caminho completo de destino (ou escolha a pasta abaixo)
               </label>
-              <input
-                autoFocus
-                className="input-dark font-mono text-xs"
+              <MoveDestPicker
                 value={moveDest}
-                onChange={(e) => setMoveDest(e.target.value)}
+                onChange={setMoveDest}
+                bookmarks={bookmarks}
+                appendFilename={moving.name}
+                placeholder="/caminho/da/pasta/arquivo"
+                autoFocus
               />
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {bookmarks
-                .filter((b) => ['Filmes', 'Séries', 'Mídia', 'Downloads'].includes(b.label))
-                .map((b) => (
-                  <button
-                    key={b.path}
-                    type="button"
-                    onClick={() => setMoveDest(`${b.path}/${moving.name}`)}
-                    className="rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-white/[0.09]"
-                  >
-                    → {b.label}
-                  </button>
-                ))}
             </div>
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setMoving(null)} className="btn-secondary text-xs">
@@ -2836,27 +2825,13 @@ export function FilesView({
             <h3 className="text-sm font-semibold text-zinc-100">
               Mover {selectedPaths.size} item(ns) para...
             </h3>
-            <input
-              autoFocus
-              className="input-dark font-mono text-xs"
+            <MoveDestPicker
               value={batchMoveDest}
-              onChange={(e) => setBatchMoveDest(e.target.value)}
+              onChange={setBatchMoveDest}
+              bookmarks={bookmarks}
               placeholder="/caminho/da/pasta-destino"
+              autoFocus
             />
-            {bookmarks.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {bookmarks.map((bm) => (
-                  <button
-                    key={bm.path}
-                    type="button"
-                    onClick={() => setBatchMoveDest(bm.path)}
-                    className="rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[11px] text-zinc-300 hover:bg-white/[0.08]"
-                  >
-                    {bm.label}
-                  </button>
-                ))}
-              </div>
-            )}
             <div className="space-y-1.5">
               <div className="text-[11px] font-medium text-zinc-400">Se houver conflito de nome:</div>
               <div className="grid grid-cols-2 gap-1.5 text-[11px]">

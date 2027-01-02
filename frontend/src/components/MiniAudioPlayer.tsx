@@ -24,7 +24,7 @@ export function MiniAudioPlayer({ onOpenMusic }: { onOpenMusic: () => void }) {
   const showCover = coverUrl && failedCover !== coverUrl;
 
   return (
-    <div className="fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom,0px))] inset-x-3 sm:left-auto sm:right-5 sm:bottom-5 sm:w-[390px] z-40">
+    <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] inset-x-3 md:left-auto md:right-5 md:bottom-5 md:w-[390px] z-[39]">
       <div className="glass-card relative overflow-hidden rounded-2xl border border-white/[0.14] shadow-2xl">
         {/* Live progress bar on top edge */}
         <div className="h-[2.5px] w-full bg-white/[0.08]">

@@ -607,7 +607,7 @@ export default function App() {
       </aside>
 
       {/* Main Content */}
-      <div className="flex-1 min-w-0 flex flex-col pb-24 md:pb-8">
+      <div className="flex-1 min-w-0 flex flex-col pb-36 md:pb-8">
         <header className="glass-chrome sticky top-0 z-30 flex items-center justify-between border-b px-4 sm:px-6 h-14 sm:h-16">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="md:hidden flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 border border-emerald-500/30">
@@ -874,7 +874,7 @@ export default function App() {
       {/* Toast */}
       {toast && (
         <div
-          className={`fixed bottom-20 md:bottom-6 right-4 z-50 rounded-xl border px-4 py-2.5 text-xs font-medium shadow-xl backdrop-blur-xl ${
+          className={`fixed bottom-24 md:bottom-6 right-4 z-50 rounded-xl border px-4 py-2.5 text-xs font-medium shadow-xl backdrop-blur-xl ${
             toast.type === 'ok'
               ? 'bg-emerald-950/90 border-emerald-500/35 text-emerald-200'
               : 'bg-red-950/90 border-red-500/35 text-red-200'

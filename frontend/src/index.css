@@ -400,13 +400,13 @@ html[data-motion='reduced'] * {
 
   /* ---- Barra lateral, topo e navegação inferior ---- */
   .glass-chrome {
-    background: rgba(11, 14, 21, 0.78);
+    background: rgba(11, 14, 21, 0.92);
     backdrop-filter: blur(var(--chrome-blur)) saturate(var(--chrome-sat));
     -webkit-backdrop-filter: blur(var(--chrome-blur)) saturate(var(--chrome-sat));
     border-color: rgba(255, 255, 255, 0.08);
   }
   html.light .glass-chrome {
-    background: rgba(255, 255, 255, 0.80);
+    background: rgba(255, 255, 255, 0.92);
     border-color: rgba(15, 23, 42, 0.08);
   }
   html.dark[data-surface='midnight'] .glass-chrome {
@@ -430,10 +430,10 @@ html[data-motion='reduced'] * {
     border-color: rgba(68, 56, 40, 0.10);
   }
   html.dark[data-surface='oled'] .glass-chrome {
-    background: rgba(0, 0, 0, 0.88);
+    background: #000000;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
-    border-color: rgba(255, 255, 255, 0.10);
+    border-color: rgba(255, 255, 255, 0.12);
   }
   html[data-surface='minimal'] .glass-chrome {
     background: #101218;
