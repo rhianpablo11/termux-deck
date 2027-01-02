@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ChevronDown,
+  HelpCircle,
   Minus,
   Plus,
   Radio,
@@ -224,8 +225,10 @@ export function DspProcessorPanel({
   const rtaPeakRef = useRef<Float32Array>(new Float32Array(CURVE_POINTS));
   const cachedCurveRef = useRef<Float32Array>(new Float32Array(CURVE_POINTS));
   const cachedWayCurvesRef = useRef<Float32Array[]>([]);
+  const limHistoryRef = useRef<{ peakDb: number; grDb: number; clipping: boolean }[]>([]);
 
   const [activeSection, setActiveSection] = useState<DspSection>('ways');
+  const [showGuide, setShowGuide] = useState(false);
   const [expandedWay, setExpandedWay] = useState<string | null>(null);
   const [selectedParamIdx, setSelectedParamIdx] = useState<number>(0);
   const [wayGrs, setWayGrs] = useState<number[]>([0, 0, 0, 0, 0]);
@@ -256,14 +259,18 @@ export function DspProcessorPanel({
     let rafId: number | null = null;
     let lastDiagTs = 0;
 
-    const drawScope = (samples: Float32Array | null, peakClipping: boolean, threshDb: number, limOn: boolean) => {
+    const drawLimiterMonitor = (
+      hist: { peakDb: number; grDb: number; clipping: boolean }[],
+      threshDb: number,
+      limOn: boolean
+    ) => {
       const sc = scopeCanvasRef.current;
       if (!sc) return;
       const ctx = sc.getContext('2d');
       if (!ctx) return;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const w = sc.clientWidth || 300;
-      const h = sc.clientHeight || 56;
+      const h = sc.clientHeight || 108;
       if (sc.width !== Math.round(w * dpr) || sc.height !== Math.round(h * dpr)) {
         sc.width = Math.round(w * dpr);
         sc.height = Math.round(h * dpr);
@@ -272,40 +279,136 @@ export function DspProcessorPanel({
       ctx.fillStyle = '#060A10';
       ctx.fillRect(0, 0, w, h);
 
-      ctx.strokeStyle = 'rgba(148,163,184,0.18)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(0, h / 2);
-      ctx.lineTo(w, h / 2);
-      ctx.stroke();
+      const padL = 28;
+      const padR = 8;
+      const padT = 16;
+      const padB = 8;
+      const iw = w - padL - padR;
+      const ih = h - padT - padB;
+      const minDb = -48;
+      const yForDb = (db: number) =>
+        padT + ((0 - Math.max(minDb, Math.min(0, db))) / (0 - minDb)) * ih;
 
+      // Danger zone tint above Threshold
       if (limOn) {
-        const threshLin = Math.pow(10, threshDb / 20);
-        const yOff = Math.min(h * 0.46, threshLin * (h * 0.46));
-        ctx.strokeStyle = 'rgba(248,113,113,0.72)';
-        ctx.setLineDash([4, 3]);
+        const yT = yForDb(threshDb);
+        ctx.fillStyle = 'rgba(248,113,113,0.10)';
+        ctx.fillRect(padL, padT, iw, Math.max(0, yT - padT));
+      }
+
+      // Calibrated dBFS grid
+      ctx.font = '8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      for (const db of [0, -6, -12, -24, -36]) {
+        const y = Math.round(yForDb(db)) + 0.5;
+        ctx.strokeStyle = db === 0 ? 'rgba(248,113,113,0.28)' : 'rgba(148,163,184,0.13)';
+        ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(0, h / 2 - yOff);
-        ctx.lineTo(w, h / 2 - yOff);
-        ctx.moveTo(0, h / 2 + yOff);
-        ctx.lineTo(w, h / 2 + yOff);
+        ctx.moveTo(padL, y);
+        ctx.lineTo(padL + iw, y);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(148,163,184,0.72)';
+        ctx.fillText(db === 0 ? ' 0' : `${db}`, 2, y + 3);
+      }
+
+      // Rolling signal envelope (bottom-up from -48 dBFS)
+      const maxPts = 140;
+      const colW = iw / (maxPts - 1);
+      if (hist.length > 1) {
+        const startOffset = maxPts - hist.length;
+        const sigGrad = ctx.createLinearGradient(0, padT, 0, padT + ih);
+        sigGrad.addColorStop(0, 'rgba(52,211,153,0.48)');
+        sigGrad.addColorStop(1, 'rgba(52,211,153,0.06)');
+
+        ctx.beginPath();
+        ctx.moveTo(padL + startOffset * colW, padT + ih);
+        for (let i = 0; i < hist.length; i++) {
+          const x = padL + (startOffset + i) * colW;
+          const y = yForDb(hist[i].peakDb);
+          ctx.lineTo(x, y);
+        }
+        ctx.lineTo(padL + (maxPts - 1) * colW, padT + ih);
+        ctx.closePath();
+        ctx.fillStyle = sigGrad;
+        ctx.fill();
+
+        // Envelope outline (turns red where clipping happened)
+        ctx.lineWidth = 1.6;
+        for (let i = 1; i < hist.length; i++) {
+          const x0 = padL + (startOffset + i - 1) * colW;
+          const y0 = yForDb(hist[i - 1].peakDb);
+          const x1 = padL + (startOffset + i) * colW;
+          const y1 = yForDb(hist[i].peakDb);
+          ctx.strokeStyle = hist[i].clipping
+            ? '#f87171'
+            : hist[i].grDb > 0.3
+            ? '#fbbf24'
+            : '#34d399';
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.stroke();
+        }
+
+        // Amber/Red Gain-Reduction (GR) curtain dropping DOWN from 0 dB!
+        const grGrad = ctx.createLinearGradient(0, padT, 0, padT + ih * 0.7);
+        grGrad.addColorStop(0, 'rgba(251,191,36,0.62)');
+        grGrad.addColorStop(1, 'rgba(248,113,113,0.18)');
+        ctx.beginPath();
+        ctx.moveTo(padL + startOffset * colW, padT);
+        let anyGr = false;
+        for (let i = 0; i < hist.length; i++) {
+          const g = hist[i].grDb;
+          if (g > 0.15) anyGr = true;
+          const x = padL + (startOffset + i) * colW;
+          const y = padT + Math.min(ih, (g / 24) * ih);
+          ctx.lineTo(x, y);
+        }
+        ctx.lineTo(padL + (maxPts - 1) * colW, padT);
+        ctx.closePath();
+        if (anyGr) {
+          ctx.fillStyle = grGrad;
+          ctx.fill();
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          for (let i = 0; i < hist.length; i++) {
+            const x = padL + (startOffset + i) * colW;
+            const y = padT + Math.min(ih, (hist[i].grDb / 24) * ih);
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        }
+      } else {
+        ctx.fillStyle = 'rgba(148,163,184,0.55)';
+        ctx.font = '10px ui-sans-serif, system-ui, sans-serif';
+        ctx.fillText('Reproduza uma música para ver o sinal e a atuação do Limiter...', padL + 10, padT + ih / 2 + 3);
+      }
+
+      // Threshold dashed line + clear tag
+      if (limOn) {
+        const yT = Math.round(yForDb(threshDb)) + 0.5;
+        ctx.strokeStyle = 'rgba(248,113,113,0.88)';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([5, 3]);
+        ctx.beginPath();
+        ctx.moveTo(padL, yT);
+        ctx.lineTo(padL + iw, yT);
         ctx.stroke();
         ctx.setLineDash([]);
+        ctx.font = '8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillStyle = '#fca5a5';
+        ctx.fillText(`Teto ${threshDb.toFixed(1)} dB`, padL + 4, Math.max(padT + 9, yT - 3));
       }
 
-      if (!samples || samples.length < 2) return;
-      ctx.beginPath();
-      const step = samples.length / w;
-      for (let x = 0; x < w; x++) {
-        const idx = Math.min(samples.length - 1, Math.floor(x * step));
-        const s = Math.max(-1, Math.min(1, samples[idx]));
-        const y = h / 2 - s * (h * 0.46);
-        if (x === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.strokeStyle = peakClipping ? '#f87171' : '#34d399';
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
+      // Top-right legend
+      ctx.font = '8px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = '#34d399';
+      ctx.fillText('SINAL', w - 122, 11);
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillText('GR (ATUAÇÃO)', w - 88, 11);
+      ctx.fillStyle = '#f87171';
+      ctx.fillText('TETO', w - 28, 11);
     };
 
     const drawSmaart = (freqData: Uint8Array | null) => {
@@ -488,7 +591,7 @@ export function DspProcessorPanel({
 
     if (!playing || !engine) {
       drawSmaart(null);
-      drawScope(null, false, dspState.limiterThreshold, dspState.enabled && dspState.limiterEnabled);
+      drawLimiterMonitor(limHistoryRef.current, dspState.limiterThreshold, dspState.enabled && dspState.limiterEnabled);
       setDiag({ grDb: 0, peakDb: -90, status: 'clean' });
       setWayGrs([0, 0, 0, 0, 0]);
       return;
@@ -500,6 +603,7 @@ export function DspProcessorPanel({
       window.matchMedia('(pointer: coarse)').matches;
     const minFrameMs = isCoarse ? 33 : 0; // ~30 FPS on phones to prevent audio stutter
     let lastFrameTs = 0;
+    let lastHistTs = 0;
 
     const freqData = new Uint8Array(engine.analyser.frequencyBinCount);
     const loop = (ts: number) => {
@@ -516,11 +620,26 @@ export function DspProcessorPanel({
       if (eng) {
         eng.analyser.getByteFrequencyData(freqData);
         drawSmaart(freqData);
-        const needDiag = ts - lastDiagTs > 130;
+        const needDiag = ts - lastDiagTs > 120;
+        const needHist = ts - lastHistTs > 45;
         if (sec === 'limiter' || needDiag) {
           const d = eng.getLimiterDiagnostics();
+          if (needHist) {
+            lastHistTs = ts;
+            const hist = limHistoryRef.current;
+            hist.push({
+              peakDb: Math.max(-48, Math.min(0, d.peakDb)),
+              grDb: Math.max(0, Math.min(24, d.grDb)),
+              clipping: d.clipping,
+            });
+            if (hist.length > 140) hist.shift();
+          }
           if (sec === 'limiter') {
-            drawScope(d.samples, d.clipping, dsp.limiterThreshold, dsp.enabled && dsp.limiterEnabled);
+            drawLimiterMonitor(
+              limHistoryRef.current,
+              dsp.limiterThreshold,
+              dsp.enabled && dsp.limiterEnabled
+            );
           }
           if (needDiag) {
             lastDiagTs = ts;
@@ -647,8 +766,23 @@ export function DspProcessorPanel({
           </span>
           <button
             type="button"
+            onClick={() => setShowGuide((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-sans font-medium transition select-none active:scale-95 ${
+              showGuide
+                ? isLight
+                  ? 'border-sky-600/45 bg-sky-500/15 text-sky-800'
+                  : 'border-sky-500/45 bg-sky-500/20 text-sky-200'
+                : chipOff
+            }`}
+            title="Como regular cada ajuste do DSP"
+          >
+            <HelpCircle className="h-3 w-3" />
+            Guia
+          </button>
+          <button
+            type="button"
             onClick={handleResetDsp}
-            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-sans font-medium transition ${chipOff}`}
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-sans font-medium transition select-none active:scale-95 ${chipOff}`}
             title="Resetar todas as configurações do DSP"
           >
             <RotateCcw className="h-3 w-3" />
@@ -656,6 +790,47 @@ export function DspProcessorPanel({
           </button>
         </div>
       </div>
+
+      {/* Collapsible DSP & Limiter Tuning Guide */}
+      {showGuide && (
+        <div
+          className={`rounded-xl border p-3 space-y-2 text-[10.5px] leading-relaxed ${
+            isLight
+              ? 'border-sky-600/25 bg-sky-500/[0.07] text-slate-700'
+              : 'border-sky-500/25 bg-sky-500/[0.08] text-zinc-200'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className={`font-semibold ${isLight ? 'text-sky-900' : 'text-sky-200'}`}>
+              Guia rápido: como regular o DSP &amp; Limiter
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowGuide(false)}
+              className={`text-[10px] underline ${subText}`}
+            >
+              Fechar
+            </button>
+          </div>
+          <ul className="space-y-1.5 list-disc pl-4">
+            <li>
+              <b>5 Vias &amp; Crossover:</b> <b>HPF</b> corta graves abaixo da frequência (protege drivers/tweeters). <b>LPF</b> corta agudos acima (limpa o grave). Use <b>24 dB</b> (Linkwitz-Riley) para corte mais firme sem pico extra. Na Mesa 5 Vias, toque em <b>S</b> para ouvir uma via isolada.
+            </li>
+            <li>
+              <b>Tuc-Tuc &amp; Subão:</b> <b>160–200 Hz</b> reforça o médio encorpado (12&quot;/15&quot;); <b>250–315 Hz</b> entrega o estalo seco clássico dos paredões. O <b>Q</b> controla a largura (Q alto = mais focado/seco).
+            </li>
+            <li>
+              <b>Paramétrico (6 Bandas):</b> ajuste fino livre de 20 Hz a 20 kHz. Use <b>Ganho negativo</b> (ex.: -3 dB) para limpar voz embolada ou excesso de chiado antes de aumentar o grave.
+            </li>
+            <li>
+              <b>Ambiente / Reverb:</b> <b>Pre-delay</b> segura o eco por alguns ms para não perder a nitidez da voz; o slider <b>Mix %</b> controla a quantidade de salão.
+            </li>
+            <li>
+              <b>Limiter (Teto / Trava / Soltura):</b> <b>Threshold (Teto)</b> define em qual dB o limiter começa a segurar os picos; <b>Ratio (Trava)</b> define a força (16:1–20:1 protege como parede); <b>Release (Soltura)</b> define o tempo p/ voltar ao normal (lento no grave ~200 ms, rápido no agudo ~65 ms). No gráfico, a <b>faixa âmbar descendo do topo (GR)</b> mostra exatamente quando o limiter atuou.
+            </li>
+          </ul>
+        </div>
+      )}
 
       {/* Quick DSP presets (scrollable 1-row on mobile) */}
       <div className="flex flex-nowrap overflow-x-auto no-scrollbar sm:flex-wrap gap-1.5 pb-0.5">
@@ -1423,31 +1598,60 @@ export function DspProcessorPanel({
             <span className="w-12 text-right tabular-nums text-amber-400">-{diag.grDb.toFixed(1)}dB</span>
           </div>
 
-          <div className="preserve-dark rounded-lg border border-white/[0.08] bg-[#060A10] p-1">
-            <canvas ref={scopeCanvasRef} className="w-full h-[56px] block rounded" />
+          <div className="preserve-dark rounded-xl border border-white/[0.1] bg-[#060A10] p-1.5 space-y-1.5">
+            <canvas ref={scopeCanvasRef} className="w-full h-[108px] block rounded-lg" />
+            <div className="flex items-center justify-between gap-2 px-1 text-[10px]">
+              <span
+                className={`inline-flex items-center gap-1.5 font-medium ${
+                  diag.status === 'clipping'
+                    ? 'text-red-400'
+                    : diag.status === 'limiting'
+                    ? 'text-amber-300'
+                    : 'text-emerald-300'
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    diag.status === 'clipping'
+                      ? 'bg-red-500 animate-pulse'
+                      : diag.status === 'limiting'
+                      ? 'bg-amber-400'
+                      : 'bg-emerald-400'
+                  }`}
+                />
+                {diag.status === 'clipping'
+                  ? 'Atenção: sinal no limite / onda quadrada — reduza Pré-amp ou EQ'
+                  : diag.status === 'limiting'
+                  ? `Limiter atuando (-${diag.grDb.toFixed(1)} dB) — segurando picos com segurança`
+                  : 'Sinal limpo — abaixo do teto (sem compressão)'}
+              </span>
+            </div>
           </div>
 
-          <div className={`grid grid-cols-3 gap-2 font-mono text-[10px] ${subText}`}>
+          <div className={`grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-2 font-mono text-[10px] ${subText}`}>
             <label className="space-y-1">
               <span className="flex justify-between">
-                <span>Thresh</span>
+                <span>Teto (Thresh)</span>
                 <span className={heading}>{dspState.limiterThreshold.toFixed(1)}dB</span>
               </span>
-              <input type="range" min={-24} max={0} step={0.5} value={dspState.limiterThreshold} onChange={(e) => patch({ enabled: true, limiterEnabled: true, limiterThreshold: Number(e.target.value) })} className="w-full accent-emerald-500" style={{ touchAction: 'none' }} />
+              <input type="range" min={-24} max={0} step={0.5} value={dspState.limiterThreshold} onChange={(e) => patch({ enabled: true, limiterEnabled: true, limiterThreshold: Number(e.target.value) })} className="w-full accent-emerald-500" style={{ touchAction: 'pan-y' }} />
+              <span className="block font-sans text-[9px] opacity-80">Onde começa a segurar os picos</span>
             </label>
             <label className="space-y-1">
               <span className="flex justify-between">
-                <span>Ratio</span>
+                <span>Trava (Ratio)</span>
                 <span className={heading}>{dspState.limiterRatio}:1</span>
               </span>
-              <input type="range" min={2} max={20} step={1} value={dspState.limiterRatio} onChange={(e) => patch({ enabled: true, limiterEnabled: true, limiterRatio: Number(e.target.value) })} className="w-full accent-emerald-500" style={{ touchAction: 'none' }} />
+              <input type="range" min={2} max={20} step={1} value={dspState.limiterRatio} onChange={(e) => patch({ enabled: true, limiterEnabled: true, limiterRatio: Number(e.target.value) })} className="w-full accent-emerald-500" style={{ touchAction: 'pan-y' }} />
+              <span className="block font-sans text-[9px] opacity-80">Força do bloqueio (20:1 = máximo)</span>
             </label>
             <label className="space-y-1">
               <span className="flex justify-between">
-                <span>Release</span>
+                <span>Soltura (Release)</span>
                 <span className={heading}>{Math.round(dspState.limiterRelease * 1000)}ms</span>
               </span>
-              <input type="range" min={0.03} max={0.5} step={0.01} value={dspState.limiterRelease} onChange={(e) => patch({ enabled: true, limiterEnabled: true, limiterRelease: Number(e.target.value) })} className="w-full accent-emerald-500" style={{ touchAction: 'none' }} />
+              <input type="range" min={0.03} max={0.5} step={0.01} value={dspState.limiterRelease} onChange={(e) => patch({ enabled: true, limiterEnabled: true, limiterRelease: Number(e.target.value) })} className="w-full accent-emerald-500" style={{ touchAction: 'pan-y' }} />
+              <span className="block font-sans text-[9px] opacity-80">Tempo p/ voltar ao volume normal</span>
             </label>
           </div>
         </div>
