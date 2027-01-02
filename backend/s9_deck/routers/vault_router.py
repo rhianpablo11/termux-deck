@@ -19,6 +19,7 @@ from starlette.background import BackgroundTask
 from .. import __version__
 from .. import (
     archives,
+    audio_meta,
     dup_jobs,
     image_upscaler,
     move_jobs,
@@ -382,6 +383,41 @@ def api_vault_open_delete_watch_progress(
     vault.require_unlocked_key(user["username"], _vault_sid(request))
     key = path.replace("\\", "/").strip("/") if path and path.strip() else None
     return watch_history.delete_progress(user["username"], key, is_vault=True)
+
+
+@router.get("/api/vault/open/audio-meta")
+def api_vault_open_audio_meta(
+    request: Request,
+    path: str = Query(...),
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+) -> Dict[str, Any]:
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    target = vault._resolve_open_path(path)
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Arquivo de áudio não encontrado no Cofre.")
+    return audio_meta.extract_audio_info(target)
+
+
+@router.get("/api/vault/open/audio-cover")
+def api_vault_open_audio_cover(
+    request: Request,
+    path: str = Query(...),
+    user: Dict[str, Any] = Depends(require_permission("vault")),
+):
+    vault.require_unlocked_key(user["username"], _vault_sid(request))
+    target = vault._resolve_open_path(path)
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Arquivo de áudio não encontrado no Cofre.")
+    cover = audio_meta.extract_audio_cover(
+        target, cache_dir=vault.VAULT_CACHE_DIR, file_mode=0o600
+    )
+    if cover is None:
+        raise HTTPException(status_code=404, detail="Capa não encontrada.")
+    return FastFileResponse(
+        str(cover),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @router.get("/api/vault/open/dirs")

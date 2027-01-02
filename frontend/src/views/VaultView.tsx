@@ -64,7 +64,7 @@ import { TextEditorModal } from '../components/TextEditorModal';
 import { TrashModal } from '../components/TrashModal';
 import { UpscaleModal, formatUpscaleEta } from '../components/UpscaleModal';
 import { clearVaultPreviewCache, VideoHoverThumb } from '../components/VideoHoverThumb';
-import type { DupBgScanStatus, FileBookmark, FileEntry, MoveJobsResponse, MovePolicy, SubtitleTrack, UpscalePreviewStatus, UpscaleStatus, VaultEncryptedEntry, VaultNavTarget, VaultStatus, WatchHistoryItem } from '../lib/types';
+import type { AudioQueueItem, DupBgScanStatus, FileBookmark, FileEntry, MoveJobsResponse, MovePolicy, SubtitleTrack, UpscalePreviewStatus, UpscaleStatus, VaultEncryptedEntry, VaultNavTarget, VaultStatus, WatchHistoryItem } from '../lib/types';
 
 interface Props {
   canFiles?: boolean;
@@ -1316,6 +1316,33 @@ export function VaultView({
         is_audio: e.is_audio,
         inlineUrl: api.vaultEncFileUrl(e.id, true),
         downloadUrl: api.vaultEncFileUrl(e.id, false),
+      }));
+  }, [mode, filteredOpenEntries, filteredEncEntries]);
+
+  const vaultAudioQueue: AudioQueueItem[] = useMemo(() => {
+    if (mode === 'open') {
+      return filteredOpenEntries
+        .filter((e) => !e.is_dir && e.is_audio)
+        .map((e) => ({
+          key: `open:${e.path}`,
+          title: e.name,
+          subtitle: `${formatBytes(e.size)} · Cofre`,
+          src: api.vaultOpenDownloadUrl(e.path, true),
+          downloadUrl: api.vaultOpenDownloadUrl(e.path, false),
+          coverUrl: api.vaultOpenAudioCoverUrl(e.path),
+          metaUrl: api.vaultOpenAudioMetaUrl(e.path),
+        }));
+    }
+    return filteredEncEntries
+      .filter((e) => e.is_audio)
+      .map((e) => ({
+        key: `enc:${e.id}`,
+        title: e.name,
+        subtitle: `${formatBytes(e.size)} · Cofre AES`,
+        src: api.vaultEncFileUrl(e.id, true),
+        downloadUrl: api.vaultEncFileUrl(e.id, false),
+        coverUrl: null,
+        metaUrl: null,
       }));
   }, [mode, filteredOpenEntries, filteredEncEntries]);
 
@@ -3374,6 +3401,22 @@ export function VaultView({
                   title={activeMedia.name}
                   subtitle={`${formatBytes(activeMedia.size)} · Cofre`}
                   downloadUrl={activeMedia.downloadUrl}
+                  coverUrl={
+                    mode === 'open' && activeMedia.key.startsWith('open:')
+                      ? api.vaultOpenAudioCoverUrl(activeMedia.key.slice(5))
+                      : null
+                  }
+                  metaUrl={
+                    mode === 'open' && activeMedia.key.startsWith('open:')
+                      ? api.vaultOpenAudioMetaUrl(activeMedia.key.slice(5))
+                      : null
+                  }
+                  queue={vaultAudioQueue}
+                  activeIndex={vaultAudioQueue.findIndex((q) => q.key === activeMedia.key)}
+                  onSelectIndex={(idx) => {
+                    const item = vaultAudioQueue[idx];
+                    if (item) setActiveMediaKey(item.key);
+                  }}
                   hasPrev={mediaItems.length > 1}
                   hasNext={mediaItems.length > 1}
                   onPrev={goPrev}

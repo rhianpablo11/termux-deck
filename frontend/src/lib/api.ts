@@ -473,6 +473,12 @@ export const api = {
     `/api/files/thumb?path=${encodeURIComponent(path)}&w=${w}&v=5${
       sig ? `&m=${encodeURIComponent(sig)}` : ''
     }${_ceSuffix()}`,
+  audioMetaUrl: (path: string) =>
+    `/api/files/audio-meta?path=${encodeURIComponent(path)}`,
+  audioCoverUrl: (path: string, sig?: string) =>
+    `/api/files/audio-cover?path=${encodeURIComponent(path)}${
+      sig ? `&m=${encodeURIComponent(sig)}` : ''
+    }`,
   videoPreviewUrl: (path: string, sig?: string) =>
     `/api/files/video-preview?path=${encodeURIComponent(path)}&v=5${
       sig ? `&m=${encodeURIComponent(sig)}` : ''
@@ -719,6 +725,10 @@ export const api = {
     `/api/vault/open/download?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
   vaultOpenThumbUrl: (path: string, w = 480) =>
     `/api/vault/open/thumb?path=${encodeURIComponent(path)}&w=${w}&v=5`,
+  vaultOpenAudioMetaUrl: (path: string) =>
+    `/api/vault/open/audio-meta?path=${encodeURIComponent(path)}`,
+  vaultOpenAudioCoverUrl: (path: string) =>
+    `/api/vault/open/audio-cover?path=${encodeURIComponent(path)}`,
   vaultOpenVideoPreviewUrl: (path: string) =>
     `/api/vault/open/video-preview?path=${encodeURIComponent(path)}&v=5`,
   vaultOpenReadContent: (path: string) =>

@@ -89,6 +89,7 @@ import type {
   VaultStatus,
   VideoInfo,
   WatchHistoryItem,
+  AudioQueueItem,
 } from '../lib/types';
 
 interface Props {
@@ -565,6 +566,22 @@ export function FilesView({
       filteredEntries.filter(
         (e) => !e.is_dir && (e.is_image || e.is_video || e.is_audio)
       ),
+    [filteredEntries]
+  );
+
+  const audioQueue: AudioQueueItem[] = useMemo(
+    () =>
+      filteredEntries
+        .filter((e) => !e.is_dir && e.is_audio)
+        .map((e) => ({
+          key: e.path,
+          title: e.name,
+          subtitle: formatBytes(e.size),
+          src: api.downloadUrl(e.path, true),
+          downloadUrl: api.downloadUrl(e.path),
+          coverUrl: api.audioCoverUrl(e.path, `${e.modified}_${e.size}`),
+          metaUrl: api.audioMetaUrl(e.path),
+        })),
     [filteredEntries]
   );
 
@@ -3543,6 +3560,17 @@ export function FilesView({
                   title={activeMedia.name}
                   subtitle={formatBytes(activeMedia.size)}
                   downloadUrl={api.downloadUrl(activeMedia.path)}
+                  coverUrl={api.audioCoverUrl(
+                    activeMedia.path,
+                    `${activeMedia.modified}_${activeMedia.size}`
+                  )}
+                  metaUrl={api.audioMetaUrl(activeMedia.path)}
+                  queue={audioQueue}
+                  activeIndex={audioQueue.findIndex((q) => q.key === activeMedia.path)}
+                  onSelectIndex={(idx) => {
+                    const item = audioQueue[idx];
+                    if (item) setActiveMediaPath(item.key);
+                  }}
                   hasPrev={mediaEntries.length > 1}
                   hasNext={mediaEntries.length > 1}
                   onPrev={goPrev}

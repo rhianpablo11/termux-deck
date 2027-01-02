@@ -215,6 +215,27 @@ export interface WatchHistoryItem {
   modified?: number;
 }
 
+export interface AudioMetadata {
+  title: string;
+  artist: string;
+  album: string;
+  genre: string;
+  duration: number;
+  has_embedded_cover: boolean;
+  has_folder_cover: boolean;
+  has_cover: boolean;
+}
+
+export interface AudioQueueItem {
+  key: string;
+  title: string;
+  subtitle?: string;
+  src: string;
+  downloadUrl?: string;
+  coverUrl?: string | null;
+  metaUrl?: string | null;
+}
+
 export interface FileListResponse {
   path: string;
   parent: string | null;

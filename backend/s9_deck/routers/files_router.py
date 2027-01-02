@@ -19,6 +19,7 @@ from starlette.background import BackgroundTask
 from .. import __version__
 from .. import (
     archives,
+    audio_meta,
     dup_jobs,
     image_upscaler,
     move_jobs,
@@ -336,6 +337,47 @@ def files_video_info(
 ) -> Dict[str, Any]:
     scope, root = _user_files_access(user)
     return get_video_info(path, scope=scope, custom_root=root)
+
+
+@router.get("/api/files/audio-meta")
+def files_audio_meta(
+    path: str = Query(...),
+    user: Dict[str, Any] = Depends(require_permission("files")),
+) -> Dict[str, Any]:
+    scope, root = _user_files_access(user)
+    target = resolve_download_path(
+        path, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin")
+    )
+    return audio_meta.extract_audio_info(target)
+
+
+@router.get("/api/files/audio-cover")
+def files_audio_cover(
+    path: str = Query(...),
+    m: Optional[str] = Query(default=None),
+    user: Dict[str, Any] = Depends(require_permission("files")),
+):
+    scope, root = _user_files_access(user)
+    target = resolve_download_path(
+        path, scope=scope, custom_root=root, is_admin=(user.get("role") == "admin")
+    )
+    cover = audio_meta.extract_audio_cover(
+        target, cache_dir=THUMB_CACHE_DIR, file_mode=0o644
+    )
+    if cover is None:
+        raise HTTPException(status_code=404, detail="Capa não encontrada.")
+    st = target.stat()
+    real_m = f"{int(st.st_mtime)}_{st.st_size}"
+    cache_hdr = (
+        "private, max-age=604800, immutable"
+        if (m and m == real_m)
+        else "private, max-age=3600"
+    )
+    return FastFileResponse(
+        str(cover),
+        media_type="image/jpeg",
+        headers={"Cache-Control": cache_hdr},
+    )
 
 
 @router.get("/api/files/thumb")
