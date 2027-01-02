@@ -705,3 +705,19 @@ class FtpConfigUpdate(BaseModel):
         if not val or "\x00" in val or "\n" in val or "\r" in val:
             raise ValueError("Diretório FTP inválido.")
         return val
+
+
+class SuaMusicaSearchRequest(BaseModel):
+    query: str = Field(..., min_length=2, max_length=160)
+    limit: int = Field(default=8, ge=1, le=20)
+
+
+class SuaMusicaApplyRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1500)
+    title: str = Field(default="", max_length=200)
+    artist: str = Field(default="", max_length=200)
+    album: str = Field(default="", max_length=200)
+    genre: str = Field(default="", max_length=100)
+    cover_url: str = Field(default="", max_length=1000)
+    save_folder_cover: bool = True
+    write_id3: bool = True

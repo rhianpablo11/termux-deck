@@ -46,6 +46,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
+import { useAudioPlayer } from '../lib/audioPlayerContext';
 import {
   getCachedBookmarks,
   getCachedDir,
@@ -116,6 +117,7 @@ export function FilesView({
 }: Props) {
   const [highlightName, setHighlightName] = useState<string | null>(null);
   const lastTargetTsRef = useRef<number>(0);
+  const audioPlayer = useAudioPlayer();
   const pendingAutoOpenRef = useRef<string | null>(null);
   const [continueItems, setContinueItems] = useState<WatchHistoryItem[]>([]);
   const gridPrefs = useGridPrefs();
@@ -581,6 +583,7 @@ export function FilesView({
           downloadUrl: api.downloadUrl(e.path),
           coverUrl: api.audioCoverUrl(e.path, `${e.modified}_${e.size}`),
           metaUrl: api.audioMetaUrl(e.path),
+          filePath: e.path,
         })),
     [filteredEntries]
   );
@@ -3565,11 +3568,20 @@ export function FilesView({
                     `${activeMedia.modified}_${activeMedia.size}`
                   )}
                   metaUrl={api.audioMetaUrl(activeMedia.path)}
+                  filePath={activeMedia.path}
                   queue={audioQueue}
                   activeIndex={audioQueue.findIndex((q) => q.key === activeMedia.path)}
                   onSelectIndex={(idx) => {
                     const item = audioQueue[idx];
                     if (item) setActiveMediaPath(item.key);
+                  }}
+                  onSendToMiniPlayer={() => {
+                    const idx = audioQueue.findIndex((q) => q.key === activeMedia.path);
+                    if (audioQueue.length > 0 && idx >= 0) {
+                      audioPlayer.loadQueue(audioQueue, idx, true);
+                      setActiveMediaPath(null);
+                      onNotify('ok', 'Tocando no Mini-Player!');
+                    }
                   }}
                   hasPrev={mediaEntries.length > 1}
                   hasNext={mediaEntries.length > 1}

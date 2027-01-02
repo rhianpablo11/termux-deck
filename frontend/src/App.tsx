@@ -13,6 +13,7 @@ import {
   LogOut,
   Monitor,
   Moon,
+  Music,
   ScrollText,
   Server,
   Settings,
@@ -22,9 +23,11 @@ import {
 import { DeckLogo } from './components/DeckLogo';
 import { LogDrawer } from './components/LogDrawer';
 import { LoginScreen } from './components/LoginScreen';
+import { MiniAudioPlayer } from './components/MiniAudioPlayer';
 import { clearAllPreviewCache } from './components/VideoHoverThumb';
 import { WelcomeGuideModal } from './components/WelcomeGuideModal';
 import { api, ApiError } from './lib/api';
+import { AudioPlayerProvider } from './lib/audioPlayerContext';
 import { clearClientCache } from './lib/clientCache';
 import { useTheme } from './lib/theme';
 import type {
@@ -44,6 +47,9 @@ const ServicesView = lazy(() =>
 );
 const CinemaView = lazy(() =>
   import('./views/CinemaView').then((m) => ({ default: m.CinemaView }))
+);
+const MusicView = lazy(() =>
+  import('./views/MusicView').then((m) => ({ default: m.MusicView }))
 );
 const DownloaderView = lazy(() =>
   import('./views/DownloaderView').then((m) => ({ default: m.DownloaderView }))
@@ -77,7 +83,7 @@ function ViewFallback() {
 
 const NAV_SECTIONS: { title: string; ids: NavTab[] }[] = [
   { title: 'Geral', ids: ['dashboard', 'services'] },
-  { title: 'Mídia & Arquivos', ids: ['cinema', 'downloader', 'torrents', 'files', 'vault'] },
+  { title: 'Mídia & Arquivos', ids: ['cinema', 'music', 'downloader', 'torrents', 'files', 'vault'] },
   { title: 'Sistema', ids: ['terminal', 'logs', 'system'] },
 ];
 
@@ -85,6 +91,7 @@ const NAV_ITEMS: { id: NavTab; label: string; icon: typeof LayoutDashboard }[] =
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'services', label: 'Serviços', icon: Server },
   { id: 'cinema', label: 'Cinema', icon: Film },
+  { id: 'music', label: 'Música', icon: Music },
   { id: 'downloader', label: 'Downloader', icon: Download },
   { id: 'torrents', label: 'Torrents', icon: ArrowDownUp },
   { id: 'files', label: 'Arquivos', icon: FolderOpen },
@@ -161,6 +168,11 @@ export default function App() {
     (perm: NavTab) => {
       if (!auth?.authenticated) return false;
       if (auth.role === 'admin') return true;
+      if (perm === 'music') {
+        return auth.permissions?.music !== undefined
+          ? Boolean(auth.permissions.music)
+          : Boolean(auth.permissions?.files);
+      }
       return Boolean(auth.permissions?.[perm]);
     },
     [auth]
@@ -467,6 +479,7 @@ export default function App() {
   };
 
   return (
+    <AudioPlayerProvider>
     <div className="min-h-screen flex flex-col md:flex-row">
       {/* Sidebar Desktop */}
       <aside className="glass-chrome hidden md:flex md:w-[244px] md:shrink-0 flex-col justify-between border-r p-4 sticky top-0 h-screen">
@@ -717,6 +730,9 @@ export default function App() {
               onLogs={(id) => setLogDrawerId(id)}
             />
           )}
+          {tab === 'music' && can('music') && (
+            <MusicView onNotify={notify} />
+          )}
           {tab === 'downloader' && can('downloader') && (
             <DownloaderView
               onAuthRequired={forceRelogin}
@@ -850,6 +866,11 @@ export default function App() {
         onClose={handleCloseGuide}
       />
 
+      {/* Mini-player contínuo fora da aba Música */}
+      {tab !== 'music' && (
+        <MiniAudioPlayer onOpenMusic={() => setTab('music')} />
+      )}
+
       {/* Toast */}
       {toast && (
         <div
@@ -863,5 +884,6 @@ export default function App() {
         </div>
       )}
     </div>
+    </AudioPlayerProvider>
   );
 }

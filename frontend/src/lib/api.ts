@@ -20,11 +20,13 @@ import type {
   MoveJob,
   MoveJobsResponse,
   MovePolicy,
+  MusicLibraryResponse,
   OnlineSubtitleCandidate,
   ServiceDiscoveryResult,
   ServiceFormPayload,
   ServiceItem,
   StorageAnalysis,
+  SuaMusicaCandidate,
   SubtitleTrack,
   TelemetryData,
   TorrentLimits,
@@ -479,6 +481,34 @@ export const api = {
     `/api/files/audio-cover?path=${encodeURIComponent(path)}${
       sig ? `&m=${encodeURIComponent(sig)}` : ''
     }`,
+  getMusicLibrary: (path?: string) => {
+    const q = path ? `?path=${encodeURIComponent(path)}` : '';
+    return request<MusicLibraryResponse>(`/api/music/library${q}`);
+  },
+  searchSuaMusica: (query: string, limit = 8) =>
+    request<{ items: SuaMusicaCandidate[] }>('/api/music/suamusica/search', {
+      method: 'POST',
+      body: JSON.stringify({ query, limit }),
+    }),
+  applySuaMusica: (payload: {
+    path: string;
+    title?: string;
+    artist?: string;
+    album?: string;
+    genre?: string;
+    cover_url?: string;
+    save_folder_cover?: boolean;
+    write_id3?: boolean;
+  }) =>
+    request<{
+      ok: boolean;
+      folder_cover_saved: boolean;
+      folder_cover_path: string;
+      id3_written: boolean;
+    }>('/api/music/suamusica/apply', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   videoPreviewUrl: (path: string, sig?: string) =>
     `/api/files/video-preview?path=${encodeURIComponent(path)}&v=5${
       sig ? `&m=${encodeURIComponent(sig)}` : ''

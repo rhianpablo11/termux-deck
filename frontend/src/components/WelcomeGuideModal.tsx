@@ -11,6 +11,7 @@ import {
   FolderOpen,
   LayoutDashboard,
   Lock,
+  Music,
   Palette,
   ScrollText,
   Server,
@@ -82,6 +83,17 @@ const TAB_TOUR_MAP: Record<NavTab, Omit<TourStep, 'id' | 'tab'>> = {
     tips: [
       'Organize seus arquivos em ~/Downloads/media/filmes e ~/Downloads/media/series.',
       'Quando terminar de assistir, clique em parar para liberar memória imediatamente.',
+    ],
+  },
+  music: {
+    badge: 'Áudio',
+    title: 'Música & Processador DSP',
+    icon: Music,
+    summary:
+      'Biblioteca de músicas com álbuns em grade, Mini-Player contínuo, Loudness Auto/Fixo, presets Paredão Nordeste, Processador DSP (HPF/LPF, Paramétrico, Tuc-Tuc e Limiter) e capas via Sua Música.',
+    tips: [
+      'Use Loudness Fixo Suave/Forte quando controlar o volume pelos botões físicos do celular.',
+      'No painel DSP você ajusta o ataque seco dos médios ("Tuc-Tuc" em 180–220 Hz) e vê a curva real de resposta em tempo real.',
     ],
   },
   downloader: {

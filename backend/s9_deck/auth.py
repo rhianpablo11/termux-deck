@@ -30,6 +30,7 @@ ALL_ADMIN_PERMISSIONS: Dict[str, Any] = {
     "downloader": True,
     "torrents": True,
     "files": True,
+    "music": True,
     "files_scope": "full",  # "media" | "custom" | "full"
     "files_root": None,
     "terminal": True,
@@ -46,6 +47,7 @@ DEFAULT_USER_PERMISSIONS: Dict[str, Any] = {
     "downloader": False,
     "torrents": False,
     "files": True,
+    "music": True,
     "files_scope": "media",
     "files_root": None,
     "terminal": False,
@@ -62,6 +64,7 @@ _PERM_BOOL_KEYS = (
     "downloader",
     "torrents",
     "files",
+    "music",
     "terminal",
     "logs",
     "vault",
@@ -105,6 +108,9 @@ def normalize_permissions(perms: Optional[Dict[str, Any]], role: str = "user") -
     for k in _PERM_BOOL_KEYS:
         if k in src:
             out[k] = bool(src[k])
+    # Retrocompatibilidade: contas criadas antes da aba 'music' herdam acesso de 'files'
+    if "music" not in src:
+        out["music"] = bool(out.get("files"))
     scope = src.get("files_scope", out["files_scope"])
     if scope not in ("full", "media", "custom"):
         scope = "media"

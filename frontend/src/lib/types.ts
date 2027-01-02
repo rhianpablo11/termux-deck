@@ -4,6 +4,7 @@ export type NavTab =
   | 'dashboard'
   | 'services'
   | 'cinema'
+  | 'music'
   | 'downloader'
   | 'torrents'
   | 'files'
@@ -16,6 +17,7 @@ export interface UserPermissions {
   dashboard: boolean;
   services: boolean;
   cinema: boolean;
+  music?: boolean;
   downloader: boolean;
   torrents: boolean;
   files: boolean;
@@ -234,6 +236,45 @@ export interface AudioQueueItem {
   downloadUrl?: string;
   coverUrl?: string | null;
   metaUrl?: string | null;
+  filePath?: string | null;
+}
+
+export interface MusicAlbum {
+  name: string;
+  path: string;
+  track_count: number;
+  cover_url: string;
+}
+
+export interface MusicTrack {
+  path: string;
+  name: string;
+  parent: string;
+  album_folder: string;
+  size: number;
+  modified: number;
+  inline_url: string;
+  download_url: string;
+  cover_url: string;
+  meta_url: string;
+}
+
+export interface MusicLibraryResponse {
+  root: string;
+  track_count: number;
+  truncated: boolean;
+  albums: MusicAlbum[];
+  tracks: MusicTrack[];
+}
+
+export interface SuaMusicaCandidate {
+  title: string;
+  artist: string;
+  album: string;
+  cover_url: string;
+  album_url: string;
+  genre: string;
+  score: number;
 }
 
 export interface FileListResponse {

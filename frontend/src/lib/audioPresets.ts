@@ -1,5 +1,5 @@
-export type LoudnessMode = 'off' | 'soft' | 'strong';
-export type VisualizerMode = 'bars' | 'peaks' | 'wave' | 'mirror' | 'off';
+export type LoudnessMode = 'off' | 'auto' | 'fixed_soft' | 'fixed_strong';
+export type VisualizerMode = 'bars' | 'peaks' | 'wave' | 'radial' | 'off';
 
 export interface EqPreset {
   id: string;
@@ -9,6 +9,9 @@ export interface EqPreset {
   custom?: boolean;
   group?: 'paredao' | 'padrao' | 'custom';
 }
+
+export const EQ_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
+export const EQ_LABELS = ['32', '64', '125', '250', '500', '1k', '2k', '4k', '8k', '16k'] as const;
 
 export const BUILTIN_EQ_PRESETS: EqPreset[] = [
   { id: 'flat', label: 'Flat', preamp: 0, gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], group: 'padrao' },
@@ -106,38 +109,40 @@ export function deleteCustomPreset(id: string): EqPreset[] {
 }
 
 /**
- * Calcula reforço dinâmico de graves (75 Hz) e agudos (10 kHz) estilo Loudness
- * (curva de Fletcher-Munson): máximo em volume baixo, caindo a 0 dB em 100%.
+ * Calcula reforço de graves (75 Hz) e agudos (10 kHz) estilo Loudness.
+ * - `auto`: varia inversamente com o slider de volume do player (0 dB em 100%).
+ * - `fixed_soft` / `fixed_strong`: ganho fixo ideal para quem controla o volume
+ *   pelos botões físicos do celular (navegador não expõe o volume do hardware).
  */
 export function computeDynamicLoudness(
   mode: LoudnessMode,
   volume: number
 ): { lowDb: number; highDb: number } {
+  if (mode === 'off') return { lowDb: 0, highDb: 0 };
+  if (mode === 'fixed_soft') return { lowDb: 4.5, highDb: 2.2 };
+  if (mode === 'fixed_strong') return { lowDb: 8.0, highDb: 4.0 };
   const v = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 1));
-  if (mode === 'off' || v >= 0.98) return { lowDb: 0, highDb: 0 };
+  if (v >= 0.98) return { lowDb: 0, highDb: 0 };
   const factor = Math.pow(1 - v, 1.35);
-  if (mode === 'soft') {
-    return {
-      lowDb: Math.round(5.5 * factor * 10) / 10,
-      highDb: Math.round(2.8 * factor * 10) / 10,
-    };
-  }
   return {
-    lowDb: Math.round(9.0 * factor * 10) / 10,
-    highDb: Math.round(4.5 * factor * 10) / 10,
+    lowDb: Math.round(8.5 * factor * 10) / 10,
+    highDb: Math.round(4.2 * factor * 10) / 10,
   };
 }
 
 export const LOUDNESS_LABELS: Record<LoudnessMode, string> = {
   off: 'Off',
-  soft: 'Suave',
-  strong: 'Forte',
+  auto: 'Auto',
+  fixed_soft: 'Fixo Suave',
+  fixed_strong: 'Fixo Forte',
 };
+
+export const LOUDNESS_ORDER: LoudnessMode[] = ['off', 'auto', 'fixed_soft', 'fixed_strong'];
 
 export const VISUALIZER_MODES: { id: VisualizerMode; label: string }[] = [
   { id: 'bars', label: 'Barras' },
-  { id: 'peaks', label: 'Picos' },
+  { id: 'peaks', label: 'Mesa VU' },
   { id: 'wave', label: 'Onda' },
-  { id: 'mirror', label: 'Espelho' },
+  { id: 'radial', label: 'Radial' },
   { id: 'off', label: 'Off' },
 ];
