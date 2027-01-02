@@ -198,6 +198,7 @@ def api_music_suamusica_apply(
             album=body.album,
             genre=body.genre,
             cover_url=body.cover_url,
+            album_url=body.album_url,
             save_folder_cover=body.save_folder_cover,
             write_id3=body.write_id3,
         )
@@ -208,6 +209,7 @@ def api_music_suamusica_apply(
         album=body.album,
         genre=body.genre,
         cover_url=body.cover_url,
+        album_url=body.album_url,
         save_folder_cover=body.save_folder_cover,
         write_id3=body.write_id3,
     )

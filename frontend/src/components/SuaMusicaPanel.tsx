@@ -59,6 +59,7 @@ export function SuaMusicaPanel({
         album: cand.album || cand.title,
         genre: cand.genre,
         cover_url: cand.cover_url,
+        album_url: cand.album_url,
         save_folder_cover: saveFolderCover,
         write_id3: writeId3,
         apply_folder: applyFolder,

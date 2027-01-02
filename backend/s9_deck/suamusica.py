@@ -114,10 +114,18 @@ def sanitize_filename(name: str, fallback: str = "arquivo") -> str:
     return s[:120] if s else fallback
 
 
-def _upgrade_cover_url(url: str) -> str:
-    u = str(url or "").strip()
-    if "images.suamusica.com.br" in u and "/240x240/" in u:
-        return u.replace("/240x240/", "/500x500/")
+def _resolve_best_cover_url(cover_url: str, album_url: str = "") -> str:
+    """Usa bigCover (500x500 assinado) quando album_url está disponível, preservando HMAC."""
+    u = str(cover_url or "").strip()
+    a_url = str(album_url or "").strip()
+    if a_url and is_suamusica_album_url(a_url):
+        try:
+            alb = fetch_suamusica_album(a_url)
+            bc = str(alb.get("cover_url") or "").strip()
+            if bc.startswith("http"):
+                return bc
+        except Exception as exc:
+            logger.debug("suamusica bigCover lookup fallback to %s: %s", u, exc)
     return u
 
 
@@ -333,7 +341,7 @@ def search_suamusica(query: str, limit: int = 8) -> List[Dict[str, Any]]:
             continue
         if any(tok in raw_cover.lower() for tok in _BAD_COVER_TOKENS):
             continue
-        cover_url = _upgrade_cover_url(raw_cover)
+        cover_url = raw_cover
 
         dedup_key = (normalizar_texto(title), normalizar_texto(artist))
         if dedup_key in seen:
@@ -431,7 +439,7 @@ def fetch_suamusica_album(url: str) -> Dict[str, Any]:
     title = str(alb.get("title") or "").strip()
     artist = _extract_artist(alb, title=title)
     genre = str(alb.get("catName") or alb.get("genre") or "").strip()
-    cover_url = _upgrade_cover_url(str(alb.get("bigCover") or alb.get("cover") or ""))
+    cover_url = str(alb.get("bigCover") or alb.get("cover") or "").strip()
     username = str(alb.get("userName") or alb.get("username") or "").strip("/")
     slug = str(alb.get("slug") or "").strip("/")
     album_url = (
@@ -639,6 +647,7 @@ def apply_suamusica_metadata(
     album: str = "",
     genre: str = "",
     cover_url: str = "",
+    album_url: str = "",
     cover_bytes: Optional[bytes] = None,
     save_folder_cover: bool = True,
     write_id3: bool = True,
@@ -649,9 +658,11 @@ def apply_suamusica_metadata(
     jpg_bytes: Optional[bytes] = None
     if cover_bytes:
         jpg_bytes = convert_cover_jpeg(cover_bytes)
-    elif cover_url and cover_url.strip():
-        raw_img = download_cover_bytes(cover_url.strip())
-        jpg_bytes = convert_cover_jpeg(raw_img)
+    elif (cover_url and cover_url.strip()) or (album_url and album_url.strip()):
+        best_url = _resolve_best_cover_url(cover_url, album_url)
+        if best_url:
+            raw_img = download_cover_bytes(best_url)
+            jpg_bytes = convert_cover_jpeg(raw_img)
 
     folder_cover_saved = False
     folder_cover_path = ""
@@ -689,6 +700,7 @@ def apply_suamusica_to_folder(
     album: str = "",
     genre: str = "",
     cover_url: str = "",
+    album_url: str = "",
     cover_bytes: Optional[bytes] = None,
     save_folder_cover: bool = True,
     write_id3: bool = True,
@@ -700,9 +712,11 @@ def apply_suamusica_to_folder(
     jpg_bytes: Optional[bytes] = None
     if cover_bytes:
         jpg_bytes = convert_cover_jpeg(cover_bytes)
-    elif cover_url and cover_url.strip():
-        raw_img = download_cover_bytes(cover_url.strip())
-        jpg_bytes = convert_cover_jpeg(raw_img)
+    elif (cover_url and cover_url.strip()) or (album_url and album_url.strip()):
+        best_url = _resolve_best_cover_url(cover_url, album_url)
+        if best_url:
+            raw_img = download_cover_bytes(best_url)
+            jpg_bytes = convert_cover_jpeg(raw_img)
 
     folder_cover_saved = False
     folder_cover_path = ""
@@ -939,6 +953,7 @@ class SuaMusicaBatchManager:
                             album=best.get("album") or best.get("title") or folder.name,
                             genre=best.get("genre") or "",
                             cover_url=best.get("cover_url") or "",
+                            album_url=best.get("album_url") or "",
                             save_folder_cover=save_folder_cover,
                             write_id3=write_id3,
                         )

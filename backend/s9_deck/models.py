@@ -719,6 +719,7 @@ class SuaMusicaApplyRequest(BaseModel):
     album: str = Field(default="", max_length=200)
     genre: str = Field(default="", max_length=100)
     cover_url: str = Field(default="", max_length=1000)
+    album_url: str = Field(default="", max_length=1000)
     save_folder_cover: bool = True
     write_id3: bool = True
     apply_folder: bool = False

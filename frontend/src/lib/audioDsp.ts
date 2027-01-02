@@ -1,13 +1,35 @@
 import { computeDynamicLoudness, EQ_FREQS, type LoudnessMode } from './audioPresets';
 
-export type ConcertHallMode = 'off' | 'studio' | 'hall' | 'arena';
+export type ConcertHallMode = 'off' | 'studio' | 'hall' | 'cathedral' | 'arena';
 export type SubaoMode = 'off' | 'trio_goiano' | 'subao_extremo';
+export type WayId = 'sub' | 'woofer' | 'mid' | 'driver' | 'tweeter';
 
 export interface ParametricBand {
   enabled: boolean;
   freq: number;
   gain: number;
   q: number;
+}
+
+export interface WayChannel {
+  id: WayId;
+  label: string;
+  shortLabel: string;
+  color: string;
+  enabled: boolean;
+  solo: boolean;
+  hpfEnabled: boolean;
+  hpfFreq: number;
+  hpfSlope: 12 | 24;
+  lpfEnabled: boolean;
+  lpfFreq: number;
+  lpfSlope: 12 | 24;
+  gainDb: number;
+  limiterEnabled: boolean;
+  limiterThreshold: number;
+  limiterRatio: number;
+  limiterAttack: number;
+  limiterRelease: number;
 }
 
 export interface LimiterDiagnostics {
@@ -32,13 +54,16 @@ export interface DspState {
   tucFreq: number;
   tucGain: number;
   tucQ: number;
-  parametric: [ParametricBand, ParametricBand, ParametricBand];
+  parametric: ParametricBand[];
   concertHall: ConcertHallMode;
+  concertHallMix: number;
   subaoMode: SubaoMode;
   limiterEnabled: boolean;
   limiterThreshold: number;
   limiterRatio: number;
   limiterRelease: number;
+  multiWayEnabled: boolean;
+  ways: WayChannel[];
 }
 
 export interface EqState {
@@ -52,11 +77,126 @@ export interface EqState {
 export const EQ_STORAGE_KEY = 'termux-deck-audio-eq-v1';
 export const DSP_STORAGE_KEY = 'termux-deck-audio-dsp-v1';
 
+export const DEFAULT_PARAMETRIC_BANDS: ParametricBand[] = [
+  { enabled: false, freq: 48, gain: 0, q: 1.4 },
+  { enabled: false, freq: 140, gain: 0, q: 1.4 },
+  { enabled: false, freq: 315, gain: 0, q: 1.6 },
+  { enabled: false, freq: 1000, gain: 0, q: 1.5 },
+  { enabled: false, freq: 3500, gain: 0, q: 1.4 },
+  { enabled: false, freq: 10000, gain: 0, q: 1.2 },
+];
+
+export const PARAMETRIC_ROLE_LABELS = ['Sub', 'Grave', 'Médio-G', 'Médio', 'Presença', 'Brilho'];
+
+export const DEFAULT_WAYS: WayChannel[] = [
+  {
+    id: 'sub',
+    label: 'Via 1: Sub-Grave (Subão)',
+    shortLabel: 'Sub',
+    color: '#f43f5e',
+    enabled: true,
+    solo: false,
+    hpfEnabled: true,
+    hpfFreq: 32,
+    hpfSlope: 24,
+    lpfEnabled: true,
+    lpfFreq: 85,
+    lpfSlope: 24,
+    gainDb: 0,
+    limiterEnabled: true,
+    limiterThreshold: -3.0,
+    limiterRatio: 16,
+    limiterAttack: 0.015,
+    limiterRelease: 0.22,
+  },
+  {
+    id: 'woofer',
+    label: 'Via 2: Grave / Woofer',
+    shortLabel: 'Grave',
+    color: '#fb923c',
+    enabled: true,
+    solo: false,
+    hpfEnabled: true,
+    hpfFreq: 85,
+    hpfSlope: 24,
+    lpfEnabled: true,
+    lpfFreq: 220,
+    lpfSlope: 24,
+    gainDb: 0,
+    limiterEnabled: true,
+    limiterThreshold: -2.5,
+    limiterRatio: 14,
+    limiterAttack: 0.01,
+    limiterRelease: 0.16,
+  },
+  {
+    id: 'mid',
+    label: 'Via 3: Médio-Grave (Tuc-Tuc)',
+    shortLabel: 'Médio',
+    color: '#facc15',
+    enabled: true,
+    solo: false,
+    hpfEnabled: true,
+    hpfFreq: 220,
+    hpfSlope: 24,
+    lpfEnabled: true,
+    lpfFreq: 1200,
+    lpfSlope: 24,
+    gainDb: 0,
+    limiterEnabled: true,
+    limiterThreshold: -2.0,
+    limiterRatio: 12,
+    limiterAttack: 0.006,
+    limiterRelease: 0.12,
+  },
+  {
+    id: 'driver',
+    label: 'Via 4: Driver / Corneta',
+    shortLabel: 'Driver',
+    color: '#38bdf8',
+    enabled: true,
+    solo: false,
+    hpfEnabled: true,
+    hpfFreq: 1200,
+    hpfSlope: 24,
+    lpfEnabled: true,
+    lpfFreq: 6500,
+    lpfSlope: 24,
+    gainDb: 0,
+    limiterEnabled: true,
+    limiterThreshold: -4.0,
+    limiterRatio: 16,
+    limiterAttack: 0.002,
+    limiterRelease: 0.09,
+  },
+  {
+    id: 'tweeter',
+    label: 'Via 5: Super Tweeter',
+    shortLabel: 'Tweeter',
+    color: '#c084fc',
+    enabled: true,
+    solo: false,
+    hpfEnabled: true,
+    hpfFreq: 6500,
+    hpfSlope: 24,
+    lpfEnabled: false,
+    lpfFreq: 20000,
+    lpfSlope: 12,
+    gainDb: 0,
+    limiterEnabled: true,
+    limiterThreshold: -5.0,
+    limiterRatio: 20,
+    limiterAttack: 0.001,
+    limiterRelease: 0.07,
+  },
+];
+
 export const CONCERT_HALL_OPTIONS: { id: ConcertHallMode; label: string; desc: string }[] = [
   { id: 'off', label: 'Off', desc: 'Sem ambiência (som direto)' },
-  { id: 'studio', label: 'Estúdio', desc: 'Reflexões curtas e controladas (0.75s)' },
-  { id: 'hall', label: 'Sala de Concertos', desc: 'Salão amplo e envolvente (1.85s)' },
-  { id: 'arena', label: 'Show / Arena', desc: 'Palco aberto com cauda longa (2.9s)' },
+  { id: 'studio', label: 'Estúdio', desc: 'Sala tratada, reflexões curtas (14 ms pre-delay · 0.8s)' },
+  { id: 'hall', label: 'Sala de Concertos', desc: 'Acústica ampla e envolvente (24 ms pre-delay · 2.1s)' },
+  { id: 'cathedral', label: 'Salão / Auditório', desc: 'Salão grande com cauda quente (30 ms pre-delay · 3.1s)' },
+  { id: 'arena', label: 'Show / Arena', desc: 'Palco aberto com profundidade longa (34 ms pre-delay · 3.6s)' },
 ];
 
 export const SUBAO_OPTIONS: { id: SubaoMode; label: string; desc: string }[] = [
@@ -74,13 +214,41 @@ export const CROSSOVER_WAY_PRESETS: {
   lpfEnabled: boolean;
   lpfFreq: number;
   lpfSlope: 12 | 24;
+  limiterThreshold: number;
+  limiterRatio: number;
+  limiterRelease: number;
 }[] = [
-  { id: 'full', label: 'Full Range', hpfEnabled: false, hpfFreq: 40, hpfSlope: 24, lpfEnabled: false, lpfFreq: 18000, lpfSlope: 12 },
-  { id: 'sub', label: 'Sub (35–100)', hpfEnabled: true, hpfFreq: 35, hpfSlope: 24, lpfEnabled: true, lpfFreq: 100, lpfSlope: 24 },
-  { id: 'mid', label: 'Médio (120–1.2k)', hpfEnabled: true, hpfFreq: 120, hpfSlope: 24, lpfEnabled: true, lpfFreq: 1200, lpfSlope: 24 },
-  { id: 'driver', label: 'Driver (900–6k)', hpfEnabled: true, hpfFreq: 900, hpfSlope: 24, lpfEnabled: true, lpfFreq: 6000, lpfSlope: 12 },
-  { id: 'tweeter', label: 'Tweeter (5k–20k)', hpfEnabled: true, hpfFreq: 5000, hpfSlope: 24, lpfEnabled: false, lpfFreq: 20000, lpfSlope: 12 },
+  { id: 'full', label: 'Full Range', hpfEnabled: false, hpfFreq: 32, hpfSlope: 24, lpfEnabled: false, lpfFreq: 20000, lpfSlope: 12, limiterThreshold: -1.5, limiterRatio: 12, limiterRelease: 0.15 },
+  { id: 'sub', label: 'V1 Sub (32–85)', hpfEnabled: true, hpfFreq: 32, hpfSlope: 24, lpfEnabled: true, lpfFreq: 85, lpfSlope: 24, limiterThreshold: -3.0, limiterRatio: 16, limiterRelease: 0.22 },
+  { id: 'woofer', label: 'V2 Grave (85–220)', hpfEnabled: true, hpfFreq: 85, hpfSlope: 24, lpfEnabled: true, lpfFreq: 220, lpfSlope: 24, limiterThreshold: -2.5, limiterRatio: 14, limiterRelease: 0.16 },
+  { id: 'mid', label: 'V3 Médio (220–1.2k)', hpfEnabled: true, hpfFreq: 220, hpfSlope: 24, lpfEnabled: true, lpfFreq: 1200, lpfSlope: 24, limiterThreshold: -2.0, limiterRatio: 12, limiterRelease: 0.12 },
+  { id: 'driver', label: 'V4 Driver (1.2k–6.5k)', hpfEnabled: true, hpfFreq: 1200, hpfSlope: 24, lpfEnabled: true, lpfFreq: 6500, lpfSlope: 24, limiterThreshold: -4.0, limiterRatio: 16, limiterRelease: 0.09 },
+  { id: 'tweeter', label: 'V5 Tweeter (6.5k+)', hpfEnabled: true, hpfFreq: 6500, hpfSlope: 24, lpfEnabled: false, lpfFreq: 20000, lpfSlope: 12, limiterThreshold: -5.0, limiterRatio: 20, limiterRelease: 0.07 },
 ];
+
+export const LIMITER_WAY_PRESETS: {
+  id: string;
+  label: string;
+  desc: string;
+  threshold: number;
+  ratio: number;
+  release: number;
+}[] = [
+  { id: 'safe_full', label: 'Full / Fone Seguro', desc: 'Proteção geral limpa contra picos', threshold: -1.5, ratio: 12, release: 0.15 },
+  { id: 'v1_sub', label: 'Via 1 · Sub', desc: 'Release lento evita distorcer excursão', threshold: -3.0, ratio: 16, release: 0.22 },
+  { id: 'v2_woofer', label: 'Via 2 · Grave', desc: 'Segura pancada forte mantendo corpo', threshold: -2.5, ratio: 14, release: 0.16 },
+  { id: 'v3_mid', label: 'Via 3 · Médio', desc: 'Equilíbrio de ataque no Tuc-Tuc', threshold: -2.0, ratio: 12, release: 0.12 },
+  { id: 'v4_driver', label: 'Via 4 · Driver', desc: 'Trava rápida p/ proteger diafragma', threshold: -4.0, ratio: 16, release: 0.09 },
+  { id: 'v5_tweeter', label: 'Via 5 · Tweeter', desc: 'Proteção máxima contra agudo excessivo', threshold: -5.0, ratio: 20, release: 0.07 },
+];
+
+function cloneWays(src: WayChannel[] = DEFAULT_WAYS): WayChannel[] {
+  return src.map((w) => ({ ...w }));
+}
+
+function cloneParametric(src: ParametricBand[] = DEFAULT_PARAMETRIC_BANDS): ParametricBand[] {
+  return src.map((b) => ({ ...b }));
+}
 
 export const DEFAULT_DSP_STATE: DspState = {
   enabled: false,
@@ -94,24 +262,23 @@ export const DEFAULT_DSP_STATE: DspState = {
   tucFreq: 250,
   tucGain: 4.5,
   tucQ: 2.0,
-  parametric: [
-    { enabled: false, freq: 55, gain: 0, q: 1.4 },
-    { enabled: false, freq: 850, gain: 0, q: 1.6 },
-    { enabled: false, freq: 6500, gain: 0, q: 1.2 },
-  ],
+  parametric: cloneParametric(DEFAULT_PARAMETRIC_BANDS),
   concertHall: 'off',
+  concertHallMix: 0.42,
   subaoMode: 'off',
   limiterEnabled: true,
   limiterThreshold: -1.5,
   limiterRatio: 12,
   limiterRelease: 0.15,
+  multiWayEnabled: false,
+  ways: cloneWays(DEFAULT_WAYS),
 };
 
 export interface DspPreset {
   id: string;
   label: string;
   desc: string;
-  state: DspState;
+  state: () => DspState;
 }
 
 export const DSP_PRESETS: DspPreset[] = [
@@ -119,95 +286,110 @@ export const DSP_PRESETS: DspPreset[] = [
     id: 'bypass',
     label: 'Bypass',
     desc: 'Processador desligado',
-    state: { ...DEFAULT_DSP_STATE },
+    state: () => ({ ...DEFAULT_DSP_STATE, parametric: cloneParametric(), ways: cloneWays() }),
   },
   {
     id: 'paredao_completo',
     label: 'Paredão Completo',
-    desc: 'HPF 42Hz 24dB + Tuc-Tuc 250Hz',
-    state: {
-      ...DEFAULT_DSP_STATE,
-      enabled: true,
-      hpfEnabled: true,
-      hpfFreq: 42,
-      hpfSlope: 24,
-      lpfEnabled: true,
-      lpfFreq: 17500,
-      lpfSlope: 12,
-      tucEnabled: true,
-      tucFreq: 250,
-      tucGain: 5.0,
-      tucQ: 2.1,
-      parametric: [
-        { enabled: true, freq: 62, gain: 3.5, q: 1.5 },
-        { enabled: true, freq: 780, gain: -2.0, q: 1.8 },
-        { enabled: true, freq: 9500, gain: 2.5, q: 1.1 },
-      ],
-      concertHall: 'off',
-      subaoMode: 'off',
-      limiterEnabled: true,
-      limiterThreshold: -2.0,
-      limiterRatio: 14,
-      limiterRelease: 0.12,
+    desc: 'HPF 42Hz LR24 + Tuc-Tuc 250Hz + 6B',
+    state: () => {
+      const p = cloneParametric();
+      p[0] = { enabled: true, freq: 62, gain: 3.5, q: 1.5 };
+      p[3] = { enabled: true, freq: 780, gain: -2.0, q: 1.8 };
+      p[5] = { enabled: true, freq: 9500, gain: 2.5, q: 1.1 };
+      return {
+        ...DEFAULT_DSP_STATE,
+        enabled: true,
+        hpfEnabled: true,
+        hpfFreq: 42,
+        hpfSlope: 24,
+        lpfEnabled: true,
+        lpfFreq: 17500,
+        lpfSlope: 12,
+        tucEnabled: true,
+        tucFreq: 250,
+        tucGain: 5.0,
+        tucQ: 2.1,
+        parametric: p,
+        limiterEnabled: true,
+        limiterThreshold: -2.0,
+        limiterRatio: 14,
+        limiterRelease: 0.12,
+        ways: cloneWays(),
+      };
     },
   },
   {
     id: 'rachao_seco',
     label: 'Rachão Seco',
-    desc: 'HPF 55Hz 24dB + Tuc-Tuc 315Hz',
-    state: {
-      ...DEFAULT_DSP_STATE,
-      enabled: true,
-      hpfEnabled: true,
-      hpfFreq: 55,
-      hpfSlope: 24,
-      lpfEnabled: false,
-      tucEnabled: true,
-      tucFreq: 315,
-      tucGain: 6.0,
-      tucQ: 2.4,
-      parametric: [
-        { enabled: true, freq: 80, gain: 4.0, q: 1.6 },
-        { enabled: true, freq: 600, gain: -2.5, q: 1.5 },
-        { enabled: true, freq: 5200, gain: 2.5, q: 1.3 },
-      ],
-      concertHall: 'off',
-      subaoMode: 'off',
-      limiterEnabled: true,
-      limiterThreshold: -1.5,
-      limiterRatio: 16,
-      limiterRelease: 0.1,
+    desc: 'HPF 55Hz LR24 + Tuc-Tuc 315Hz',
+    state: () => {
+      const p = cloneParametric();
+      p[1] = { enabled: true, freq: 85, gain: 3.5, q: 1.6 };
+      p[3] = { enabled: true, freq: 650, gain: -2.5, q: 1.5 };
+      p[4] = { enabled: true, freq: 5200, gain: 2.5, q: 1.3 };
+      return {
+        ...DEFAULT_DSP_STATE,
+        enabled: true,
+        hpfEnabled: true,
+        hpfFreq: 55,
+        hpfSlope: 24,
+        tucEnabled: true,
+        tucFreq: 315,
+        tucGain: 6.0,
+        tucQ: 2.4,
+        parametric: p,
+        limiterEnabled: true,
+        limiterThreshold: -1.5,
+        limiterRatio: 16,
+        limiterRelease: 0.1,
+        ways: cloneWays(),
+      };
     },
   },
   {
     id: 'trio_goiano',
     label: 'Subão Trio Goiano',
     desc: 'Subão redondo 44Hz + harmônico quente + HPF 28Hz',
-    state: {
+    state: () => {
+      const p = cloneParametric();
+      p[0] = { enabled: true, freq: 50, gain: 2.5, q: 1.3 };
+      p[3] = { enabled: true, freq: 900, gain: -1.5, q: 1.4 };
+      p[5] = { enabled: true, freq: 11000, gain: 2.0, q: 1.0 };
+      return {
+        ...DEFAULT_DSP_STATE,
+        enabled: true,
+        hpfEnabled: true,
+        hpfFreq: 28,
+        hpfSlope: 24,
+        lpfEnabled: true,
+        lpfFreq: 17000,
+        lpfSlope: 12,
+        tucEnabled: true,
+        tucFreq: 200,
+        tucGain: 2.5,
+        tucQ: 1.8,
+        parametric: p,
+        subaoMode: 'trio_goiano',
+        limiterEnabled: true,
+        limiterThreshold: -2.5,
+        limiterRatio: 12,
+        limiterRelease: 0.18,
+        ways: cloneWays(),
+      };
+    },
+  },
+  {
+    id: 'mesa_5_vias',
+    label: 'Mesa 5 Vias',
+    desc: 'Ativa os 5 canais paralelos (Sub, Grave, Médio, Driver, Tweeter)',
+    state: () => ({
       ...DEFAULT_DSP_STATE,
       enabled: true,
-      hpfEnabled: true,
-      hpfFreq: 28,
-      hpfSlope: 24,
-      lpfEnabled: true,
-      lpfFreq: 17000,
-      lpfSlope: 12,
-      tucEnabled: true,
-      tucFreq: 200,
-      tucGain: 2.5,
-      tucQ: 1.8,
-      parametric: [
-        { enabled: true, freq: 50, gain: 2.5, q: 1.3 },
-        { enabled: true, freq: 900, gain: -1.5, q: 1.4 },
-        { enabled: true, freq: 11000, gain: 2.0, q: 1.0 },
-      ],
-      concertHall: 'off',
-      subaoMode: 'trio_goiano',
-      limiterEnabled: true,
-      limiterThreshold: -2.5,
-      limiterRatio: 12,
-      limiterRelease: 0.18,
-    },
+      multiWayEnabled: true,
+      parametric: cloneParametric(),
+      ways: cloneWays(),
+    }),
   },
 ];
 
@@ -242,8 +424,9 @@ export function loadEqState(): EqState {
 export function loadDspState(): DspState {
   try {
     const raw = localStorage.getItem(DSP_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_DSP_STATE };
+    if (!raw) return { ...DEFAULT_DSP_STATE, parametric: cloneParametric(), ways: cloneWays() };
     const p = JSON.parse(raw) as Partial<DspState>;
+
     const normParam = (b: unknown, fb: ParametricBand): ParametricBand => {
       if (!b || typeof b !== 'object') return { ...fb };
       const o = b as Partial<ParametricBand>;
@@ -254,13 +437,47 @@ export function loadDspState(): DspState {
         q: Math.max(0.4, Math.min(8, Number(o.q) || fb.q)),
       };
     };
-    const arr = Array.isArray(p.parametric) ? p.parametric : [];
+
+    // Migrate legacy 3-band parametric array into 6 bands cleanly
+    const rawArr = Array.isArray(p.parametric) ? p.parametric : [];
+    const parametric: ParametricBand[] = DEFAULT_PARAMETRIC_BANDS.map((fb, idx) =>
+      normParam(rawArr[idx], fb)
+    );
+
+    // Load or initialize 5-way channel rack
+    const rawWays = Array.isArray(p.ways) ? p.ways : [];
+    const ways: WayChannel[] = DEFAULT_WAYS.map((fw, idx) => {
+      const rw = rawWays.find((x) => x && x.id === fw.id) || rawWays[idx];
+      if (!rw || typeof rw !== 'object') return { ...fw };
+      const o = rw as Partial<WayChannel>;
+      return {
+        ...fw,
+        enabled: o.enabled !== false,
+        solo: Boolean(o.solo),
+        hpfEnabled: Boolean(o.hpfEnabled ?? fw.hpfEnabled),
+        hpfFreq: Math.max(20, Math.min(16000, Number(o.hpfFreq) || fw.hpfFreq)),
+        hpfSlope: o.hpfSlope === 12 ? 12 : 24,
+        lpfEnabled: Boolean(o.lpfEnabled ?? fw.lpfEnabled),
+        lpfFreq: Math.max(40, Math.min(20000, Number(o.lpfFreq) || fw.lpfFreq)),
+        lpfSlope: o.lpfSlope === 12 ? 12 : 24,
+        gainDb: Math.max(-12, Math.min(6, Number(o.gainDb) || 0)),
+        limiterEnabled: o.limiterEnabled !== false,
+        limiterThreshold: Math.max(-24, Math.min(0, Number(o.limiterThreshold) ?? fw.limiterThreshold)),
+        limiterRatio: Math.max(2, Math.min(20, Number(o.limiterRatio) || fw.limiterRatio)),
+        limiterAttack: Math.max(0.001, Math.min(0.05, Number(o.limiterAttack) || fw.limiterAttack)),
+        limiterRelease: Math.max(0.03, Math.min(0.5, Number(o.limiterRelease) || fw.limiterRelease)),
+      };
+    });
+
     const rawHall = String(p.concertHall || 'off');
     const concertHall: ConcertHallMode =
-      rawHall === 'studio' || rawHall === 'hall' || rawHall === 'arena' ? rawHall : 'off';
+      rawHall === 'studio' || rawHall === 'hall' || rawHall === 'cathedral' || rawHall === 'arena'
+        ? rawHall
+        : 'off';
     const rawSub = String(p.subaoMode || 'off');
     const subaoMode: SubaoMode =
       rawSub === 'trio_goiano' || rawSub === 'subao_extremo' ? rawSub : 'off';
+
     return {
       enabled: Boolean(p.enabled),
       hpfEnabled: Boolean(p.hpfEnabled),
@@ -273,20 +490,19 @@ export function loadDspState(): DspState {
       tucFreq: Math.max(100, Math.min(450, Number(p.tucFreq) || 250)),
       tucGain: Math.max(-6, Math.min(10, Number(p.tucGain) ?? 4.5)),
       tucQ: Math.max(0.8, Math.min(5.0, Number(p.tucQ) || 2.0)),
-      parametric: [
-        normParam(arr[0], DEFAULT_DSP_STATE.parametric[0]),
-        normParam(arr[1], DEFAULT_DSP_STATE.parametric[1]),
-        normParam(arr[2], DEFAULT_DSP_STATE.parametric[2]),
-      ],
+      parametric,
       concertHall,
+      concertHallMix: Math.max(0.1, Math.min(0.85, Number(p.concertHallMix) || 0.42)),
       subaoMode,
       limiterEnabled: p.limiterEnabled !== false,
       limiterThreshold: Math.max(-24, Math.min(0, Number(p.limiterThreshold) ?? -1.5)),
       limiterRatio: Math.max(2, Math.min(20, Number(p.limiterRatio) || 12)),
       limiterRelease: Math.max(0.03, Math.min(0.5, Number(p.limiterRelease) || 0.15)),
+      multiWayEnabled: Boolean(p.multiWayEnabled),
+      ways,
     };
   } catch {
-    return { ...DEFAULT_DSP_STATE };
+    return { ...DEFAULT_DSP_STATE, parametric: cloneParametric(), ways: cloneWays() };
   }
 }
 
@@ -306,20 +522,24 @@ function getSubaoParams(mode: SubaoMode): {
   return { guardHz: 10, shelfDb: 0, peakHz: 44, peakDb: 0, harmMix: 0 };
 }
 
-function getHallParams(mode: ConcertHallMode): {
+function getHallParams(mode: ConcertHallMode, mix: number): {
+  preDelayMs: number;
   duration: number;
   decay: number;
   dry: number;
   wet: number;
   lpfHz: number;
+  damping: number;
 } {
-  if (mode === 'studio') return { duration: 0.75, decay: 3.4, dry: 0.92, wet: 0.22, lpfHz: 7500 };
-  if (mode === 'hall') return { duration: 1.85, decay: 2.35, dry: 0.85, wet: 0.36, lpfHz: 6200 };
-  if (mode === 'arena') return { duration: 2.9, decay: 1.95, dry: 0.78, wet: 0.48, lpfHz: 5200 };
-  return { duration: 0, decay: 2, dry: 1.0, wet: 0.0, lpfHz: 6500 };
+  const m = Math.max(0.1, Math.min(0.85, mix));
+  if (mode === 'studio') return { preDelayMs: 14, duration: 0.8, decay: 3.3, dry: 1 - m * 0.25, wet: m * 0.65, lpfHz: 8200, damping: 0.42 };
+  if (mode === 'hall') return { preDelayMs: 24, duration: 2.1, decay: 2.35, dry: 1 - m * 0.35, wet: m * 0.92, lpfHz: 6600, damping: 0.56 };
+  if (mode === 'cathedral') return { preDelayMs: 30, duration: 3.1, decay: 2.05, dry: 1 - m * 0.42, wet: m * 1.05, lpfHz: 5600, damping: 0.65 };
+  if (mode === 'arena') return { preDelayMs: 34, duration: 3.6, decay: 1.85, dry: 1 - m * 0.46, wet: m * 1.12, lpfHz: 5200, damping: 0.68 };
+  return { preDelayMs: 0, duration: 0, decay: 2, dry: 1.0, wet: 0.0, lpfHz: 6500, damping: 0.5 };
 }
 
-function createWarmSatCurve(amount = 2.4): Float32Array<ArrayBuffer> {
+function createWarmSatCurve(amount = 2.2): Float32Array<ArrayBuffer> {
   const n = 512;
   const buf = new ArrayBuffer(n * 4);
   const curve = new Float32Array(buf);
@@ -332,55 +552,78 @@ function createWarmSatCurve(amount = 2.4): Float32Array<ArrayBuffer> {
 }
 
 /**
- * Gera Impulse Response estéreo procedural para o modo "Sala de Concertos"
- * (sem arquivos externos: early reflections + cauda difusa estéreo descorrelacionada).
+ * Gera Impulse Response estéreo procedural com pre-delay real, múltiplas
+ * reflexões iniciais descorrelacionadas e absorção progressiva de agudos.
  */
 function createConcertImpulse(ctx: AudioContext, mode: Exclude<ConcertHallMode, 'off'>): AudioBuffer {
-  const cfg = getHallParams(mode);
+  const cfg = getHallParams(mode, 0.5);
   const sr = ctx.sampleRate || 48000;
-  const len = Math.max(1024, Math.floor(sr * cfg.duration));
+  const preDelaySamples = Math.floor((cfg.preDelayMs / 1000) * sr);
+  const tailLen = Math.max(1024, Math.floor(sr * cfg.duration));
+  const len = preDelaySamples + tailLen;
   const buffer = ctx.createBuffer(2, len, sr);
-  const earlyTapsMs = mode === 'studio' ? [11, 19, 27] : mode === 'hall' ? [14, 23, 33, 45, 62] : [18, 31, 47, 68, 92, 121];
+  const earlyTapsMs =
+    mode === 'studio'
+      ? [9, 15, 22, 31]
+      : mode === 'hall'
+      ? [12, 19, 28, 39, 52, 68]
+      : mode === 'cathedral'
+      ? [16, 26, 39, 55, 74, 96, 122]
+      : [18, 31, 47, 68, 92, 121, 154];
 
   for (let ch = 0; ch < 2; ch++) {
     const data = buffer.getChannelData(ch);
-    // Seeded pseudo-random noise per channel for stereo width
     let seed = ch === 0 ? 13371 : 98765;
     const rand = () => {
       seed = (seed * 1664525 + 1013904223) >>> 0;
       return (seed / 0xffffffff) * 2 - 1;
     };
     let lpState = 0;
-    const damp = mode === 'arena' ? 0.62 : mode === 'hall' ? 0.54 : 0.42;
 
-    for (let i = 0; i < len; i++) {
-      const t = i / len;
-      const env = Math.pow(1 - t, cfg.decay);
-      // Smooth attack envelope (avoid abrupt click)
-      const atk = Math.min(1, i / (sr * 0.012));
-      const white = rand();
-      // Simple 1-pole lowpass damping to emulate hall air absorption
-      lpState = lpState * damp + white * (1 - damp);
-      data[i] = lpState * env * atk * 0.58;
-    }
-
-    // Add distinct early reflections
+    // Early reflections right after initial gap
     earlyTapsMs.forEach((ms, idx) => {
-      const offset = Math.floor(((ms + (ch === 1 ? 3.5 : 0)) / 1000) * sr);
+      const spread = ch === 1 ? 3.2 : 0;
+      const offset = Math.floor(((ms + spread) / 1000) * sr);
       if (offset > 0 && offset < len - 1) {
-        data[offset] += (ch === 0 ? 1 : -1) * (0.42 / (idx + 1.2));
+        data[offset] += (idx % 2 === ch ? 1 : -0.85) * (0.48 / (idx + 1.15));
       }
     });
+
+    // Diffuse tail after pre-delay with progressive high-frequency absorption
+    for (let i = 0; i < tailLen; i++) {
+      const t = i / tailLen;
+      const env = Math.pow(1 - t, cfg.decay);
+      const atk = Math.min(1, i / (sr * 0.018));
+      const dynDamp = Math.min(0.88, cfg.damping + t * 0.24);
+      const white = rand();
+      lpState = lpState * dynDamp + white * (1 - dynDamp);
+      data[preDelaySamples + i] += lpState * env * atk * 0.56;
+    }
   }
   return buffer;
 }
 
+interface WayNodeBank {
+  hpf1: BiquadFilterNode;
+  hpf2: BiquadFilterNode;
+  lpf1: BiquadFilterNode;
+  lpf2: BiquadFilterNode;
+  gain: GainNode;
+  limiter: DynamicsCompressorNode;
+  mute: GainNode;
+}
+
 /**
  * Grafo completo Web Audio API:
- * source -> preamp -> hpf1 -> hpf2 -> lpf1 -> lpf2 -> subSonicGuard -> subShelf -> subPeak
- * -> loudLow -> loudHigh -> 10-band EQ -> tucTuc -> param[0..2]
- * -> [paralelo Subão Harmônico (<95Hz)] + [paralelo Sala de Concertos (Convolver)]
- * -> preLimiterSum -> limiter -> postLimiterAnalyser -> masterGain -> analyser -> destination
+ * source -> preamp -> hpf1/2(Q=0) -> lpf1/2(Q=0) -> subSonicGuard(Q=0) -> subShelf -> subPeak
+ * -> loudLow -> loudHigh -> 10-band EQ -> tucTuc -> param[0..5] -> postEqBus
+ * -> [Subão Harmônico <95Hz] + [Dry/Sala de Concertos Convolver] -> routerBus
+ * -> (singleRouteGain OU 5 Bancos Paralelos CH1..CH5 com LR24 + Limiter individual)
+ * -> preLimiterSum -> masterLimiter -> postLimiterAnalyser -> masterGain -> analyser -> destination
+ *
+ * IMPORTANTE: Em Web Audio API, BiquadFilterNode.Q para 'highpass' e 'lowpass' é em dB!
+ * Q=0 produz resposta Butterworth plana (-3.01 dB no corte, 0 dB na banda passante).
+ * Dois estágios em série com Q=0 produzem Linkwitz-Riley 24 dB/oct (-6.02 dB no corte, ZERO pico!).
  */
 export class AudioEngineGraph {
   readonly ctx: AudioContext;
@@ -409,6 +652,9 @@ export class AudioEngineGraph {
   private readonly convolver: ConvolverNode;
   private readonly reverbLpf: BiquadFilterNode;
   private readonly wetGain: GainNode;
+  private readonly routerBus: GainNode;
+  private readonly singleRouteGain: GainNode;
+  private readonly wayBanks: WayNodeBank[];
   private readonly preLimiterSum: GainNode;
   private readonly limiter: DynamicsCompressorNode;
   private readonly masterGain: GainNode;
@@ -418,6 +664,8 @@ export class AudioEngineGraph {
   private currentHallMode: ConcertHallMode = 'off';
   private readonly limSamplesBuf: Float32Array<ArrayBuffer>;
   private readonly limByteBuf: Uint8Array<ArrayBuffer>;
+  private lastWayStates: WayChannel[] = cloneWays();
+  private lastMultiWay = false;
 
   constructor(el: HTMLAudioElement) {
     const AudioCtx =
@@ -435,31 +683,32 @@ export class AudioEngineGraph {
     this.srcNode = this.ctx.createMediaElementSource(el);
     this.preamp = this.ctx.createGain();
 
+    // Master crossover filters: Q = 0 dB (Butterworth flat, zero resonant bump!)
     this.hpf1 = this.ctx.createBiquadFilter();
     this.hpf1.type = 'highpass';
     this.hpf1.frequency.value = 5;
-    this.hpf1.Q.value = 0.707;
+    this.hpf1.Q.value = 0;
 
     this.hpf2 = this.ctx.createBiquadFilter();
     this.hpf2.type = 'highpass';
     this.hpf2.frequency.value = 5;
-    this.hpf2.Q.value = 0.707;
+    this.hpf2.Q.value = 0;
 
     this.lpf1 = this.ctx.createBiquadFilter();
     this.lpf1.type = 'lowpass';
     this.lpf1.frequency.value = 22050;
-    this.lpf1.Q.value = 0.707;
+    this.lpf1.Q.value = 0;
 
     this.lpf2 = this.ctx.createBiquadFilter();
     this.lpf2.type = 'lowpass';
     this.lpf2.frequency.value = 22050;
-    this.lpf2.Q.value = 0.707;
+    this.lpf2.Q.value = 0;
 
     // Subão Trio Goiano chain
     this.subSonicGuard = this.ctx.createBiquadFilter();
     this.subSonicGuard.type = 'highpass';
     this.subSonicGuard.frequency.value = 5;
-    this.subSonicGuard.Q.value = 0.707;
+    this.subSonicGuard.Q.value = 0;
 
     this.subShelf = this.ctx.createBiquadFilter();
     this.subShelf.type = 'lowshelf';
@@ -475,7 +724,7 @@ export class AudioEngineGraph {
     this.subHarmLpf = this.ctx.createBiquadFilter();
     this.subHarmLpf.type = 'lowpass';
     this.subHarmLpf.frequency.value = 95;
-    this.subHarmLpf.Q.value = 0.707;
+    this.subHarmLpf.Q.value = 0;
 
     this.subHarmShaper = this.ctx.createWaveShaper();
     this.subHarmShaper.curve = createWarmSatCurve(2.2);
@@ -509,7 +758,8 @@ export class AudioEngineGraph {
     this.tucFilter.Q.value = 2.0;
     this.tucFilter.gain.value = 0;
 
-    this.paramFilters = DEFAULT_DSP_STATE.parametric.map((b) => {
+    // 6-band Parametric EQ
+    this.paramFilters = DEFAULT_PARAMETRIC_BANDS.map((b) => {
       const f = this.ctx.createBiquadFilter();
       f.type = 'peaking';
       f.frequency.value = b.freq;
@@ -525,19 +775,53 @@ export class AudioEngineGraph {
     // Sala de Concertos parallel bus
     this.reverbHpf = this.ctx.createBiquadFilter();
     this.reverbHpf.type = 'highpass';
-    this.reverbHpf.frequency.value = 140;
-    this.reverbHpf.Q.value = 0.707;
+    this.reverbHpf.frequency.value = 160;
+    this.reverbHpf.Q.value = 0;
 
     this.convolver = this.ctx.createConvolver();
     this.convolver.normalize = true;
 
     this.reverbLpf = this.ctx.createBiquadFilter();
     this.reverbLpf.type = 'lowpass';
-    this.reverbLpf.frequency.value = 6200;
-    this.reverbLpf.Q.value = 0.707;
+    this.reverbLpf.frequency.value = 6600;
+    this.reverbLpf.Q.value = 0;
 
     this.wetGain = this.ctx.createGain();
     this.wetGain.gain.value = 0;
+
+    this.routerBus = this.ctx.createGain();
+    this.singleRouteGain = this.ctx.createGain();
+    this.singleRouteGain.gain.value = 1;
+
+    // 5 parallel way banks (CH1..CH5)
+    this.wayBanks = DEFAULT_WAYS.map((w) => {
+      const hpf1 = this.ctx.createBiquadFilter();
+      hpf1.type = 'highpass';
+      hpf1.frequency.value = w.hpfFreq;
+      hpf1.Q.value = 0;
+      const hpf2 = this.ctx.createBiquadFilter();
+      hpf2.type = 'highpass';
+      hpf2.frequency.value = w.hpfFreq;
+      hpf2.Q.value = 0;
+      const lpf1 = this.ctx.createBiquadFilter();
+      lpf1.type = 'lowpass';
+      lpf1.frequency.value = w.lpfFreq;
+      lpf1.Q.value = 0;
+      const lpf2 = this.ctx.createBiquadFilter();
+      lpf2.type = 'lowpass';
+      lpf2.frequency.value = w.lpfFreq;
+      lpf2.Q.value = 0;
+      const gain = this.ctx.createGain();
+      const limiter = this.ctx.createDynamicsCompressor();
+      limiter.knee.value = 3;
+      limiter.threshold.value = w.limiterThreshold;
+      limiter.ratio.value = w.limiterRatio;
+      limiter.attack.value = w.limiterAttack;
+      limiter.release.value = w.limiterRelease;
+      const mute = this.ctx.createGain();
+      mute.gain.value = 0;
+      return { hpf1, hpf2, lpf1, lpf2, gain, limiter, mute };
+    });
 
     this.preLimiterSum = this.ctx.createGain();
 
@@ -588,19 +872,35 @@ export class AudioEngineGraph {
     this.postEqBus.connect(this.subHarmLpf);
     this.subHarmLpf.connect(this.subHarmShaper);
     this.subHarmShaper.connect(this.subHarmGain);
-    this.subHarmGain.connect(this.preLimiterSum);
+    this.subHarmGain.connect(this.routerBus);
 
     // Parallel Dry + Sala de Concertos Reverb
     this.postEqBus.connect(this.dryGain);
-    this.dryGain.connect(this.preLimiterSum);
+    this.dryGain.connect(this.routerBus);
 
     this.postEqBus.connect(this.reverbHpf);
     this.reverbHpf.connect(this.convolver);
     this.convolver.connect(this.reverbLpf);
     this.reverbLpf.connect(this.wetGain);
-    this.wetGain.connect(this.preLimiterSum);
+    this.wetGain.connect(this.routerBus);
 
-    // Limiter -> postLimiterAnalyser -> masterGain -> analyser -> destination
+    // Single-way direct bypass
+    this.routerBus.connect(this.singleRouteGain);
+    this.singleRouteGain.connect(this.preLimiterSum);
+
+    // 5-way parallel banks
+    for (const bank of this.wayBanks) {
+      this.routerBus.connect(bank.hpf1);
+      bank.hpf1.connect(bank.hpf2);
+      bank.hpf2.connect(bank.lpf1);
+      bank.lpf1.connect(bank.lpf2);
+      bank.lpf2.connect(bank.gain);
+      bank.gain.connect(bank.limiter);
+      bank.limiter.connect(bank.mute);
+      bank.mute.connect(this.preLimiterSum);
+    }
+
+    // Master Limiter -> postLimiterAnalyser -> masterGain -> analyser -> destination
     this.preLimiterSum.connect(this.limiter);
     this.limiter.connect(this.postLimiterAnalyser);
     this.postLimiterAnalyser.connect(this.masterGain);
@@ -635,9 +935,12 @@ export class AudioEngineGraph {
 
     const active: BiquadFilterNode[] = [];
     const maxFreq = Math.min(22050, (this.ctx.sampleRate || 48000) * 0.49);
+    const multiOn = dsp.enabled && dsp.multiWayEnabled;
+    this.lastMultiWay = multiOn;
+    this.lastWayStates = dsp.ways;
 
-    // Crossover HPF
-    const hpfOn = dsp.enabled && dsp.hpfEnabled;
+    // Master Crossover HPF/LPF (disabled automatically when 5-way parallel rack is ON)
+    const hpfOn = dsp.enabled && !multiOn && dsp.hpfEnabled;
     const safeHpf = Math.min(maxFreq, Math.max(15, dsp.hpfFreq));
     this.hpf1.frequency.setTargetAtTime(hpfOn ? safeHpf : 5, now, 0.02);
     this.hpf2.frequency.setTargetAtTime(hpfOn && dsp.hpfSlope === 24 ? safeHpf : 5, now, 0.02);
@@ -646,8 +949,7 @@ export class AudioEngineGraph {
       if (dsp.hpfSlope === 24) active.push(this.hpf2);
     }
 
-    // Crossover LPF
-    const lpfOn = dsp.enabled && dsp.lpfEnabled;
+    const lpfOn = dsp.enabled && !multiOn && dsp.lpfEnabled;
     const safeLpf = Math.min(maxFreq, Math.max(30, dsp.lpfFreq));
     this.lpf1.frequency.setTargetAtTime(lpfOn ? safeLpf : maxFreq, now, 0.02);
     this.lpf2.frequency.setTargetAtTime(lpfOn && dsp.lpfSlope === 24 ? safeLpf : maxFreq, now, 0.02);
@@ -690,22 +992,22 @@ export class AudioEngineGraph {
     this.tucFilter.gain.setTargetAtTime(tucOn ? dsp.tucGain : 0, now, 0.02);
     if (tucOn && Math.abs(dsp.tucGain) > 0.05) active.push(this.tucFilter);
 
-    // 3-band parametric EQ
-    for (let i = 0; i < 3; i++) {
+    // 6-band parametric EQ
+    for (let i = 0; i < this.paramFilters.length; i++) {
       const b = dsp.parametric[i];
       const f = this.paramFilters[i];
-      const on = dsp.enabled && b.enabled;
-      f.frequency.setTargetAtTime(Math.min(maxFreq, Math.max(20, b.freq)), now, 0.02);
-      f.Q.setTargetAtTime(Math.max(0.4, Math.min(8, b.q)), now, 0.02);
+      const on = Boolean(dsp.enabled && b && b.enabled);
+      f.frequency.setTargetAtTime(Math.min(maxFreq, Math.max(20, b?.freq || 1000)), now, 0.02);
+      f.Q.setTargetAtTime(Math.max(0.4, Math.min(8, b?.q || 1.4)), now, 0.02);
       f.gain.setTargetAtTime(on ? b.gain : 0, now, 0.02);
-      if (on && Math.abs(b.gain) > 0.05) active.push(f);
+      if (on && b && Math.abs(b.gain) > 0.05) active.push(f);
     }
 
     this.activeFilterNodes = active;
 
     // Sala de Concertos (reverb bus)
     const hallMode: ConcertHallMode = dsp.enabled ? dsp.concertHall : 'off';
-    const hallCfg = getHallParams(hallMode);
+    const hallCfg = getHallParams(hallMode, dsp.concertHallMix ?? 0.42);
     if (hallMode !== 'off') {
       try {
         this.ensureImpulse(hallMode);
@@ -714,10 +1016,35 @@ export class AudioEngineGraph {
       }
       this.reverbLpf.frequency.setTargetAtTime(hallCfg.lpfHz, now, 0.05);
     }
-    this.dryGain.gain.setTargetAtTime(hallCfg.dry, now, 0.05);
-    this.wetGain.gain.setTargetAtTime(hallCfg.wet, now, 0.05);
+    this.dryGain.gain.setTargetAtTime(hallCfg.dry, now, 0.04);
+    this.wetGain.gain.setTargetAtTime(hallCfg.wet, now, 0.04);
 
-    // Limiter
+    // 5-Way Parallel Rack routing
+    this.singleRouteGain.gain.setTargetAtTime(multiOn ? 0 : 1, now, 0.02);
+    const anySolo = multiOn && dsp.ways.some((w) => w.solo);
+    for (let i = 0; i < this.wayBanks.length; i++) {
+      const bank = this.wayBanks[i];
+      const w = dsp.ways[i];
+      if (!multiOn || !w) {
+        bank.mute.gain.setTargetAtTime(0, now, 0.02);
+        continue;
+      }
+      const audible = anySolo ? w.solo : w.enabled;
+      const whpf = Math.min(maxFreq, Math.max(15, w.hpfFreq));
+      const wlpf = Math.min(maxFreq, Math.max(30, w.lpfFreq));
+      bank.hpf1.frequency.setTargetAtTime(w.hpfEnabled ? whpf : 5, now, 0.02);
+      bank.hpf2.frequency.setTargetAtTime(w.hpfEnabled && w.hpfSlope === 24 ? whpf : 5, now, 0.02);
+      bank.lpf1.frequency.setTargetAtTime(w.lpfEnabled ? wlpf : maxFreq, now, 0.02);
+      bank.lpf2.frequency.setTargetAtTime(w.lpfEnabled && w.lpfSlope === 24 ? wlpf : maxFreq, now, 0.02);
+      bank.gain.gain.setTargetAtTime(Math.pow(10, w.gainDb / 20), now, 0.02);
+      bank.limiter.threshold.setTargetAtTime(w.limiterEnabled ? w.limiterThreshold : 0, now, 0.02);
+      bank.limiter.ratio.setTargetAtTime(w.limiterEnabled ? w.limiterRatio : 1, now, 0.02);
+      bank.limiter.attack.setTargetAtTime(w.limiterAttack, now, 0.02);
+      bank.limiter.release.setTargetAtTime(w.limiterRelease, now, 0.02);
+      bank.mute.gain.setTargetAtTime(audible ? 1 : 0, now, 0.02);
+    }
+
+    // Master Limiter
     const limOn = dsp.enabled && dsp.limiterEnabled;
     this.limiter.threshold.setTargetAtTime(limOn ? dsp.limiterThreshold : 0, now, 0.02);
     this.limiter.ratio.setTargetAtTime(limOn ? dsp.limiterRatio : 1, now, 0.02);
@@ -730,6 +1057,13 @@ export class AudioEngineGraph {
 
   getLimiterReductionDb(): number {
     return Number.isFinite(this.limiter.reduction) ? Math.min(0, this.limiter.reduction) : 0;
+  }
+
+  getWayReductionsDb(): number[] {
+    if (!this.lastMultiWay) return [0, 0, 0, 0, 0];
+    return this.wayBanks.map((b) =>
+      Number.isFinite(b.limiter.reduction) ? Math.abs(Math.min(0, b.limiter.reduction)) : 0
+    );
   }
 
   getLimiterDiagnostics(): LimiterDiagnostics {
@@ -772,9 +1106,9 @@ export class AudioEngineGraph {
   }
 
   computeResponseCurve(freqs: Float32Array<ArrayBuffer>): Float32Array<ArrayBuffer> {
-    const outDb = new Float32Array(freqs.length);
-    const mag = new Float32Array(freqs.length);
-    const phase = new Float32Array(freqs.length);
+    const outDb = new Float32Array(new ArrayBuffer(freqs.length * 4));
+    const mag = new Float32Array(new ArrayBuffer(freqs.length * 4));
+    const phase = new Float32Array(new ArrayBuffer(freqs.length * 4));
     for (const node of this.activeFilterNodes) {
       try {
         node.getFrequencyResponse(freqs, mag, phase);
@@ -789,6 +1123,37 @@ export class AudioEngineGraph {
     return outDb;
   }
 
+  computeWayCurves(freqs: Float32Array<ArrayBuffer>): Float32Array<ArrayBuffer>[] {
+    const mag = new Float32Array(new ArrayBuffer(freqs.length * 4));
+    const phase = new Float32Array(new ArrayBuffer(freqs.length * 4));
+    return this.wayBanks.map((bank, idx) => {
+      const w = this.lastWayStates[idx];
+      const outDb = new Float32Array(new ArrayBuffer(freqs.length * 4));
+      if (!w) return outDb;
+      for (let i = 0; i < freqs.length; i++) outDb[i] = w.gainDb;
+      const nodes: BiquadFilterNode[] = [];
+      if (w.hpfEnabled) {
+        nodes.push(bank.hpf1);
+        if (w.hpfSlope === 24) nodes.push(bank.hpf2);
+      }
+      if (w.lpfEnabled) {
+        nodes.push(bank.lpf1);
+        if (w.lpfSlope === 24) nodes.push(bank.lpf2);
+      }
+      for (const n of nodes) {
+        try {
+          n.getFrequencyResponse(freqs, mag, phase);
+          for (let i = 0; i < freqs.length; i++) {
+            outDb[i] += 20 * Math.log10(Math.max(1e-4, mag[i]));
+          }
+        } catch {
+          // ignore
+        }
+      }
+      return outDb;
+    });
+  }
+
   dispose(): void {
     this.impulseCache.clear();
     this.ctx.close().catch(() => {});
@@ -796,9 +1161,30 @@ export class AudioEngineGraph {
 }
 
 /**
- * Calcula curva de resposta aproximada puramente em JS quando o AudioContext
- * ainda não foi iniciado (ex.: antes do primeiro play).
+ * Calcula curva de resposta Butterworth / Linkwitz-Riley exata (sem AudioContext).
  */
+export function estimateWayCurveDb(freqs: Float32Array, w: WayChannel): Float32Array {
+  const out = new Float32Array(freqs.length);
+  for (let i = 0; i < freqs.length; i++) {
+    const f = freqs[i];
+    let db = w.gainDb;
+    if (w.hpfEnabled) {
+      const order = w.hpfSlope === 24 ? 2 : 1;
+      const ratio = Math.max(1, w.hpfFreq / Math.max(1, f));
+      const bw = 1 / Math.sqrt(1 + Math.pow(w.hpfFreq / Math.max(1, f), 4));
+      db += order * 20 * Math.log10(Math.max(1e-4, bw));
+      void ratio;
+    }
+    if (w.lpfEnabled) {
+      const order = w.lpfSlope === 24 ? 2 : 1;
+      const bw = 1 / Math.sqrt(1 + Math.pow(f / Math.max(1, w.lpfFreq), 4));
+      db += order * 20 * Math.log10(Math.max(1e-4, bw));
+    }
+    out[i] = Math.max(-24, Math.min(24, db));
+  }
+  return out;
+}
+
 export function estimateResponseCurveDb(
   freqs: Float32Array,
   eq: EqState,
@@ -809,21 +1195,23 @@ export function estimateResponseCurveDb(
   const loud = computeDynamicLoudness(eq.loudness, volume);
   const subOn = dsp.enabled && dsp.subaoMode !== 'off';
   const subP = getSubaoParams(subOn ? dsp.subaoMode : 'off');
+  const multiOn = dsp.enabled && dsp.multiWayEnabled;
   for (let i = 0; i < freqs.length; i++) {
     const f = freqs[i];
     let db = 0;
-    if (dsp.enabled && dsp.hpfEnabled && f < dsp.hpfFreq) {
-      const oct = Math.log2(dsp.hpfFreq / Math.max(10, f));
-      db -= oct * dsp.hpfSlope;
+    if (dsp.enabled && !multiOn && dsp.hpfEnabled) {
+      const order = dsp.hpfSlope === 24 ? 2 : 1;
+      const bw = 1 / Math.sqrt(1 + Math.pow(dsp.hpfFreq / Math.max(1, f), 4));
+      db += order * 20 * Math.log10(Math.max(1e-4, bw));
     }
-    if (dsp.enabled && dsp.lpfEnabled && f > dsp.lpfFreq) {
-      const oct = Math.log2(f / dsp.lpfFreq);
-      db -= oct * dsp.lpfSlope;
+    if (dsp.enabled && !multiOn && dsp.lpfEnabled) {
+      const order = dsp.lpfSlope === 24 ? 2 : 1;
+      const bw = 1 / Math.sqrt(1 + Math.pow(f / Math.max(1, dsp.lpfFreq), 4));
+      db += order * 20 * Math.log10(Math.max(1e-4, bw));
     }
     if (subOn) {
-      if (f < subP.guardHz) {
-        db -= Math.log2(subP.guardHz / Math.max(10, f)) * 12;
-      }
+      const bwSub = 1 / Math.sqrt(1 + Math.pow(subP.guardHz / Math.max(1, f), 4));
+      db += 20 * Math.log10(Math.max(1e-4, bwSub));
       if (f < 120) {
         db += subP.shelfDb * Math.max(0, 1 - Math.log2(Math.max(20, f) / 40) / 1.7);
       }

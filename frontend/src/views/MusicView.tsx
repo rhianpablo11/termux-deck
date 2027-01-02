@@ -236,9 +236,11 @@ export function MusicView({
           <div className="lg:col-span-6 space-y-4">
             <div className="flex flex-col sm:flex-row items-center sm:items-end gap-4">
               <div
-                className={`relative aspect-square w-40 sm:w-44 shrink-0 overflow-hidden rounded-2xl border border-white/15 bg-[#0A0C12] shadow-2xl transition-transform duration-300 ${
-                  player.playing ? 'scale-100' : 'scale-[0.95]'
-                }`}
+                className={`relative aspect-square w-40 sm:w-44 shrink-0 overflow-hidden rounded-2xl border shadow-xl transition-transform duration-300 ${
+                  themeColors.isLight
+                    ? 'border-slate-900/10 bg-slate-100'
+                    : 'border-white/15 bg-[#0A0C12]'
+                } ${player.playing ? 'scale-100' : 'scale-[0.95]'}`}
               >
                 {showCover && player.coverUrl ? (
                   <img
@@ -248,7 +250,13 @@ export function MusicView({
                     className="h-full w-full object-cover"
                   />
                 ) : (
-                  <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-emerald-500/20 via-sky-500/10 to-black/60 text-emerald-300">
+                  <div
+                    className={`flex h-full w-full items-center justify-center ${
+                      themeColors.isLight
+                        ? 'bg-gradient-to-br from-emerald-500/15 via-slate-50 to-slate-200/90 text-emerald-600'
+                        : 'bg-gradient-to-br from-emerald-500/20 via-sky-500/10 to-black/60 text-emerald-300'
+                    }`}
+                  >
                     <Music className="h-14 w-14 opacity-80" />
                   </div>
                 )}
@@ -913,14 +921,22 @@ export function MusicView({
               />
             </div>
 
-            <div className="inline-flex rounded-xl border border-white/[0.08] bg-white/[0.03] p-0.5 text-xs">
+            <div
+              className={`inline-flex rounded-xl border p-0.5 text-xs ${
+                themeColors.isLight
+                  ? 'border-slate-900/10 bg-slate-900/[0.04]'
+                  : 'border-white/[0.08] bg-white/[0.03]'
+              }`}
+            >
               <button
                 type="button"
                 onClick={() => setLibTab('albums')}
                 className={`rounded-lg px-2.5 py-1 transition ${
                   libTab === 'albums'
-                    ? 'bg-emerald-500/20 text-emerald-300 font-medium'
-                    : 'text-zinc-400 hover:text-zinc-100'
+                    ? themeColors.isLight
+                      ? 'bg-white text-emerald-700 font-semibold shadow-sm'
+                      : 'bg-emerald-500/20 text-emerald-300 font-medium'
+                    : 'text-zinc-500 hover:text-zinc-200'
                 }`}
               >
                 Álbuns
@@ -930,8 +946,10 @@ export function MusicView({
                 onClick={() => setLibTab('tracks')}
                 className={`rounded-lg px-2.5 py-1 transition ${
                   libTab === 'tracks'
-                    ? 'bg-emerald-500/20 text-emerald-300 font-medium'
-                    : 'text-zinc-400 hover:text-zinc-100'
+                    ? themeColors.isLight
+                      ? 'bg-white text-emerald-700 font-semibold shadow-sm'
+                      : 'bg-emerald-500/20 text-emerald-300 font-medium'
+                    : 'text-zinc-500 hover:text-zinc-200'
                 }`}
               >
                 Faixas
@@ -992,9 +1010,19 @@ export function MusicView({
                       setSelectedAlbum(alb.path);
                       setLibTab('tracks');
                     }}
-                    className="group rounded-2xl border border-white/[0.08] bg-white/[0.03] p-2.5 text-left transition hover:border-white/[0.18] hover:bg-white/[0.06]"
+                    className={`group rounded-2xl border p-2.5 text-left transition ${
+                      themeColors.isLight
+                        ? 'border-slate-900/10 bg-white/85 hover:bg-white hover:border-emerald-600/35 hover:shadow-md'
+                        : 'border-white/[0.08] bg-white/[0.03] hover:border-white/[0.18] hover:bg-white/[0.06]'
+                    }`}
                   >
-                    <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-[#0A0C12] border border-white/[0.06] mb-2">
+                    <div
+                      className={`relative aspect-square w-full overflow-hidden rounded-xl border mb-2 ${
+                        themeColors.isLight
+                          ? 'bg-slate-100 border-slate-900/10'
+                          : 'bg-[#0A0C12] border-white/[0.06]'
+                      }`}
+                    >
                       {!failed ? (
                         <img
                           src={alb.cover_url}
@@ -1006,8 +1034,14 @@ export function MusicView({
                           className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
                         />
                       ) : (
-                        <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-emerald-500/15 to-black/50 text-emerald-300/70">
-                          <Disc3 className="h-9 w-9" />
+                        <div
+                          className={`flex h-full w-full items-center justify-center ${
+                            themeColors.isLight
+                              ? 'bg-gradient-to-br from-emerald-500/12 via-slate-50 to-slate-200/90 text-emerald-600/80'
+                              : 'bg-gradient-to-br from-emerald-500/15 via-[#101623] to-[#090C13] text-emerald-300/70'
+                          }`}
+                        >
+                          <Disc3 className="h-10 w-10" />
                         </div>
                       )}
                     </div>

@@ -190,7 +190,8 @@ def test_suamusica_filters_news_and_extracts_artist(monkeypatch: pytest.MonkeyPa
     assert first["artist"] == "TOQUE DEZ"
     assert first["genre"] == "Arrocha"
     assert first["track_count"] == 20
-    assert "/500x500/" in first["cover_url"]
+    # Signed Thumbor URL must NOT be altered (changing 240x240->500x500 breaks HMAC)
+    assert "/240x240/" in first["cover_url"]
     second = by_title["Banda Exemplo - Ao Vivo 2027"]
     assert second["artist"] == "Banda Exemplo"
 

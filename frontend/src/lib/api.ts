@@ -498,6 +498,7 @@ export const api = {
     album?: string;
     genre?: string;
     cover_url?: string;
+    album_url?: string;
     save_folder_cover?: boolean;
     write_id3?: boolean;
     apply_folder?: boolean;
